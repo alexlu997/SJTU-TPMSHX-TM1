@@ -1,4 +1,3 @@
-"""Run the shared Quick Design selection and refinement workflow."""
 from __future__ import annotations
 
 import math
@@ -16,8 +15,6 @@ from .sizing import Design, K_STEEL, RHO_S
 DEFAULT_ARRANGEMENT = 'cross'
 DEFAULT_PROP_MODEL = 'mean'
 
-
-# A study records the source context one time, also for the runs of its workers.
 @study_source()
 def run_design(
     cases,
@@ -39,14 +36,6 @@ def run_design(
     completed: list | None = None,
     provenance: dict | None = None,
 ) -> tuple[list[Design], Design | None]:
-    """Run fixed sizing or auto enumeration with optional warm-start refinement.
-
-    Append completed candidates to ``completed`` when given. Callers keep
-    finished work if an error or cancellation stops the run.
-    Put the source snapshot of this study into ``provenance`` when given.
-    n_jobs None selects the automatic process count (see select.enumerate_select).
-    max_span_m and max_length_m override the default 0.450 m build envelope limits.
-    """
     if provenance is not None:
         provenance.update(source_context())
     if mode not in ('auto', 'fixed'):
@@ -123,9 +112,7 @@ def run_design(
         raise select.SelectionCancelled(results) from exc
     return results, best
 
-
 def _arguments(args):
-    """Return the run_design options of the route arguments."""
     cell, nodes = args.get('cell'), args.get('nodes')
     values = dict(
         mode=args['mode'], arrangement=args['arrangement'],
@@ -141,7 +128,6 @@ def _arguments(args):
         values['df_mode'] = args['df_mode']
     return values
 
-
 def _failure(error):
     diagnostic = getattr(error, 'diagnostic', None)
     if diagnostic is not None:
@@ -149,9 +135,7 @@ def _failure(error):
     return dict(code='internal.error', message=str(error),
                 details=dict(type=type(error).__name__, notes=getattr(error, '__notes__', [])))
 
-
 def _publish_workbook(path, designs, best, cases, termination_reason, *, verification_3d=None):
-    """Write the CLI workbook and print its summary lines. A cancelled search writes no workbook."""
     from collections import Counter
     from .report import cid, warning_text, write_xlsx
     if termination_reason == 'cancelled':
@@ -190,17 +174,13 @@ def _publish_workbook(path, designs, best, cases, termination_reason, *, verific
         print(f"3D 复核结论: {label}" + (f" ({rec_id})" if rec_id else ''))
     return dict(workbook=str(path))
 
-
 def _record_options(args):
-    """Return the validated option mapping written into quick_design.json."""
     return {
         key: value for key, value in args.items()
         if key not in ('cases_file', 'output_dir', 'workbook_file', 'record_file')
     }
 
-
 def _resolve_screening_drag_basis(designs, args) -> tuple[str, bool, str]:
-    """Validate that all candidates in a screening record share one drag basis and return it."""
     requested_quick = args.get('df_mode') or 'cfd_smooth'
     if not designs:
         return requested_quick, False, ''
@@ -251,9 +231,7 @@ def _resolve_screening_drag_basis(designs, args) -> tuple[str, bool, str]:
             )
     return effective_modes[0], stayed_smooth, stayed_reason
 
-
 def _run_verification_3d(designs, cases, args, control, *, artifact_dir=None):
-    """Execute optional Top-K 3D verification from validated route arguments."""
     spec = args.get('verify_3d')
     if not spec or not spec.get('enabled', True):
         return None
@@ -309,9 +287,7 @@ def _run_verification_3d(designs, cases, args, control, *, artifact_dir=None):
         artifact_dir=artifact_dir,
     )
 
-
 def _verify_screening(args, directory, control):
-    """Verify the recorded shortlist without loading the case table or sizing the core again."""
     from . import record
 
     saved = record.read(args['screening_record'])
@@ -329,15 +305,7 @@ def _verify_screening(args, directory, control):
                  verification_3d=result)
     return dict(state='completed', outputs=dict(record=str(path)), summary={}, error=None)
 
-
 def search(args, context):
-    """Run the quick_design.search route and publish its record (worker) or workbook (CLI).
-
-    The worker form creates the new output_dir and writes only quick_design.json there. The worker submit
-    rejects the CLI form (workbook_file) before it registers the job. The stop points:
-    no record before load_cases returns; after it, a partial record with the decoded cases, and with the
-    source snapshot and the finished rows after run_design has taken its snapshot.
-    """
     from . import record
     from .cases import load_cases
     started = perf_counter()

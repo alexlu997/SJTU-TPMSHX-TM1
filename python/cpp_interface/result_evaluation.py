@@ -1,4 +1,3 @@
-"""Read independent result reports from the native result module."""
 import json
 
 from . import _native_result as core, extensions
@@ -12,7 +11,6 @@ APPLICABILITY = 1
 PHYSICAL_BALANCE = 2
 QUALIFICATION = 3
 
-
 def _result_error(status, cause, message):
     operation = 'tpmshx_result_stage_query_v3'
     if status == 4 and cause == 6:
@@ -22,9 +20,7 @@ def _result_error(status, cause, message):
     return native_error('result', operation, status, message or f'native result stage failed with status {status}',
                         cause=cause)
 
-
 def query_result(result, query, declaration_dimension, raw_field_names, *, metric_spec=None, metrics=None):
-    """Return the report and metric rows in their recorded order."""
     module = extensions.load('result').module
     packed = _Evidence()
     try:

@@ -1,4 +1,3 @@
-"""Canvas-area builder: Style P2 floating toolbar, colormap popover, and canvas cards."""
 from __future__ import annotations
 
 from PySide6.QtCore import QSize, Qt, QTimer
@@ -53,9 +52,7 @@ _QTY_LABELS = {
 _QTY_KEYS = ("temperature", "speed", "pressure", "design")
 _PHASE_CODE_FOR_VAL = {0: "A", 1: "B", 2: "solid"}
 
-
 def _active_3d_panel(window):
-    """Return the currently displayed 3D panel (main results or optimization preview)."""
     tab = window.workbench.active_tab
     if tab == "3d":
         return getattr(window, "canvas_3d", None)
@@ -65,13 +62,11 @@ def _active_3d_panel(window):
             return opt.volume_panel
     return None
 
-
 def _available_3d_panel_fields(window) -> set[str]:
     panel = _active_3d_panel(window)
     if panel is None:
         return set()
     return set(panel.available_fields())
-
 
 def _resolve_3d_panel_field(
     avail: set[str],
@@ -90,7 +85,6 @@ def _resolve_3d_panel_field(
         if pkey in avail and spec.quantity == quantity:
             return pkey
     return None
-
 
 def _select_3d_header_field(
     window,
@@ -124,7 +118,6 @@ def _select_3d_header_field(
     window.result_export.refresh_export_button()
     return ok
 
-
 def _active_cmap_quantity(window) -> tuple[str, str]:
     panel = _active_3d_panel(window)
     if panel is not None:
@@ -137,9 +130,7 @@ def _active_cmap_quantity(window) -> tuple[str, str]:
     card = window.workbench.resolve_2d_view_card()
     return _TAB_TO_QUANTITY.get(card, ("temperature", "温度"))
 
-
 def _apply_colormap_refresh(window) -> None:
-    """Propagate an accepted colormap update to 2D fields, 2D thumbnail, and 3D views."""
     from .layout_drawer import refresh_last_2d_thumbnail
     from .plot_2d_results import redraw_result_fields
 
@@ -153,9 +144,7 @@ def _apply_colormap_refresh(window) -> None:
     if opt_panel is not None and hasattr(opt_panel, "refresh_colormaps"):
         opt_panel.refresh_colormaps()
 
-
 def _sync_colormap_popover_range(window, pop: ColormapPopover) -> None:
-    """Sync the 色阶 popover range mode and custom Min/Max inputs to the active 3D panel."""
     panel = _active_3d_panel(window)
     field_key = panel.active_field() if panel is not None else None
     if panel is None or field_key not in PANEL_FIELD_SPECS:
@@ -175,9 +164,7 @@ def _sync_colormap_popover_range(window, pop: ColormapPopover) -> None:
         unit=spec.display_unit,
     )
 
-
 def _open_colormap_popover(window) -> None:
-    """Open the Style P2 ColormapPopover below the 色阶 toolbar button."""
     qty_key, qty_label = _active_cmap_quantity(window)
     pop = getattr(window, "_colormap_popover", None)
     if pop is None:
@@ -254,7 +241,6 @@ def _open_colormap_popover(window) -> None:
     _sync_colormap_popover_range(window, pop)
     pop.popup_below(window.btn_colormap)
 
-
 def _attach_canvas_menu(window, btn, key: str) -> None:
     btn.setContextMenuPolicy(Qt.ContextMenuPolicy.CustomContextMenu)
 
@@ -271,9 +257,7 @@ def _attach_canvas_menu(window, btn, key: str) -> None:
 
     btn.customContextMenuRequested.connect(_open_ctx)
 
-
 def _build_canvas_toolbar(window, vlay, t, theme):
-    """Build Style P2 floating canvas controls for case layout and results."""
     _t = theme
 
     toolbar_host = ResponsiveRow(threshold=680, spacing=8)
@@ -312,7 +296,6 @@ def _build_canvas_toolbar(window, vlay, t, theme):
         f"QPushButton:disabled {{ color: {_t['tab_disabled_fg']}; }}"
     )
 
-    # Hidden 2D-field combo remains the shared state source for 2D field routing.
     window.combo_2d_field = QComboBox(window)
     window.combo_2d_field.addItems(["Temperature", "Velocity |U|", "Pressure"])
     window.combo_2d_field.setEnabled(False)
@@ -325,7 +308,6 @@ def _build_canvas_toolbar(window, vlay, t, theme):
 
     window.combo_2d_field.currentIndexChanged.connect(_on_2d_field_changed)
 
-    # Segmented quantity selector: 温度 | 速度 | 压力 (plus 3D-only 胞元 L button)
     field_seg = QFrame()
     field_seg.setStyleSheet(seg_shell_qss)
     seg_lay = QHBoxLayout(field_seg)
@@ -396,7 +378,6 @@ def _build_canvas_toolbar(window, vlay, t, theme):
     window._paint_2d_seg = _paint_2d_seg
     field_seg.hide()
 
-    # Segmented phase selector: 流体 A | 流体 B | 固体 | 全部
     window._field_phase = getattr(window, "_field_phase", None)
     window._field_phase_seg = QFrame()
     window._field_phase_seg.setStyleSheet(seg_shell_qss)
@@ -430,7 +411,6 @@ def _build_canvas_toolbar(window, vlay, t, theme):
     window._phase_styles = (seg_on_qss, seg_off_qss)
     window._field_phase_seg.hide()
 
-    # Segmented result view switch: 场图 | 三维
     rv_seg = QFrame()
     window._result_view_switch = rv_seg
     rv_seg.setObjectName("resultViewSwitch")
@@ -489,7 +469,6 @@ def _build_canvas_toolbar(window, vlay, t, theme):
     window._paint_result_seg = _paint_result_seg
     rv_seg.hide()
 
-    # Hidden pressure-scale & temp-sync state checkboxes controlled via ColormapPopover.
     window.chk_shared_pressure_scale = QCheckBox("压力共用色阶", window)
     window.chk_shared_pressure_scale.setChecked(True)
     window.chk_shared_pressure_scale.hide()
@@ -516,7 +495,6 @@ def _build_canvas_toolbar(window, vlay, t, theme):
 
     window.chk_sync_colorbar_T.toggled.connect(_set_temp_scale_sync)
 
-    # Colormap popover trigger (色阶)
     window.btn_colormap = QPushButton("色阶 ▾")
     window.btn_colormap.setFixedHeight(28)
     window.btn_colormap.setCursor(Qt.CursorShape.PointingHandCursor)
@@ -525,7 +503,6 @@ def _build_canvas_toolbar(window, vlay, t, theme):
     window.btn_colormap.clicked.connect(lambda: _open_colormap_popover(window))
     window.btn_colormap.hide()
 
-    # Case-layout quick jump to results ("查看计算结果")
     window.btn_view_result = QPushButton("查看计算结果")
     window.btn_view_result.setFixedHeight(28)
     window.btn_view_result.setCursor(Qt.CursorShape.PointingHandCursor)
@@ -607,9 +584,7 @@ def _build_canvas_toolbar(window, vlay, t, theme):
 
     vlay.addWidget(toolbar_host)
 
-
 def refresh_field_controls(window):
-    """Refresh floating toolbar controls for the active workbench page."""
     tab = window.workbench.active_tab
     optimizing = tab == "pareto"
     is_result = tab in ("temp", "pres", "vel", "3d")
@@ -722,9 +697,7 @@ def refresh_field_controls(window):
     if slice_controls is not None:
         slice_controls.setVisible(is_field and result is not None)
 
-
 def _build_compute_progress(window, vlay, theme):
-    """Build the slim top progress line."""
     window.progress = QProgressBar()
     window.progress.setFixedHeight(3)
     window.progress.setTextVisible(False)
@@ -736,9 +709,7 @@ def _build_compute_progress(window, vlay, theme):
     window.progress.hide()
     vlay.addWidget(window.progress)
 
-
 def _build_canvas_content(window, vlay, t):
-    """Build scrollable plot cards inside the Style P2 sheet."""
     _t = get_theme()
 
     window._canvas_scroll = QScrollArea()
@@ -846,25 +817,6 @@ def _build_canvas_content(window, vlay, t):
             c.setSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Expanding)
             card_lay.addWidget(c)
 
-        if key == "3d":
-            try:
-                from .skeleton import Skeleton as _Sk
-
-                skel = _Sk(parent=c)
-                skel.setGeometry(0, 0, max(1, c.width()), max(1, c.height()))
-                prev_resize = c.resizeEvent
-
-                def _on_resize(ev, s=skel, cv=c, prev=prev_resize):
-                    s.setGeometry(0, 0, max(1, cv.width()), max(1, cv.height()))
-                    if prev is not None:
-                        prev(ev)
-
-                c.resizeEvent = _on_resize
-                skel.start()
-                window._3d_skeleton = skel
-            except Exception:
-                pass
-
         if key == "pareto":
             card.setMinimumHeight(460)
         else:
@@ -936,9 +888,7 @@ def _build_canvas_content(window, vlay, t):
     body.addWidget(window._run_status_card)
     vlay.addLayout(body, 1)
 
-
 def _connect_canvas_interactions(window, vlay, theme):
-    """Attach viewport sizing and hover coordinate readout."""
     _t = theme
 
     def _fit_3d_card_to_viewport():
@@ -1017,9 +967,7 @@ def _connect_canvas_interactions(window, vlay, theme):
         c.mpl_connect("motion_notify_event", window.workbench.on_hover)
         c.mpl_connect("button_press_event", window.workbench.on_canvas_click)
 
-
 def build_canvas_area(window):
-    """Build the canvas stack hosted inside the Style P2 workbench sheet."""
     from .field_factory import default_factory
 
     f = default_factory()
@@ -1038,9 +986,7 @@ def build_canvas_area(window):
     _connect_canvas_interactions(window, vlay, _t)
     return w
 
-
 def _layout_split_cards(window, keys):
-    """Place exactly two tab keys side-by-side and hide the rest."""
     lay = getattr(window, "_canvas_lay", None)
     order = getattr(window, "_canvas_card_order", None)
     if lay is None or order is None or not keys:
@@ -1061,9 +1007,7 @@ def _layout_split_cards(window, keys):
         card.show()
     window.workbench.split_tabs = list(keys)
 
-
 def _relayout_canvas_cards(window, cols):
-    """Re-pack the canvas cards at 1 or 2 columns."""
     lay = getattr(window, "_canvas_lay", None)
     order = getattr(window, "_canvas_card_order", None)
     if lay is None or order is None:
@@ -1080,9 +1024,7 @@ def _relayout_canvas_cards(window, cols):
         r, c = divmod(i, cols)
         lay.addWidget(card, r, c)
 
-
 def canvas_zoom_reset(window):
-    """Reset the active canvas card to its viewport-fitted height."""
     tab = window.workbench.active_tab
     panel = None
     if tab == "3d":
@@ -1103,9 +1045,7 @@ def canvas_zoom_reset(window):
         getattr(window, "_canvas_zoom_factors", {}).pop(tab, None)
         card.setFixedHeight(window._canvas_default_h[tab])
 
-
 def canvas_wheel_zoom(window, event, key):
-    """Zoom a 2D plot card on Ctrl+Wheel; pass plain wheel to the scroll area."""
     if not (event.modifiers() & Qt.KeyboardModifier.ControlModifier):
         window._canvas_scroll.wheelEvent(event)
         return

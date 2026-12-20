@@ -3,11 +3,9 @@ import argparse
 import json
 from pathlib import Path
 
-
 ROOT = Path(__file__).resolve().parents[2]
 CATALOG = ROOT / 'python/model_configs/diagnostic_codes_v1.json'
 HEADER = ROOT / 'native/include/tpmshx/diagnostic_codes.hpp'
-
 
 def render():
     catalog = json.loads(CATALOG.read_text(encoding='utf-8'))
@@ -26,7 +24,6 @@ def render():
         '', *native_ids, '}  // namespace tpmshx::diagnostic', '',
     ])
 
-
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('--check', action='store_true', help='Compare the header without writing files.')
@@ -37,7 +34,6 @@ def main():
             parser.exit(1, 'Regenerate native/include/tpmshx/diagnostic_codes.hpp.\n')
     else:
         HEADER.write_text(source, encoding='utf-8', newline='\n')
-
 
 if __name__ == '__main__':
     main()

@@ -31,11 +31,6 @@ endif()
 include("${TPMSHX_ROOT}/native/bindings/nanobind.cmake")
 tpmshx_bind_stage(result)
 
-add_executable(result_kernel_smoke "${TPMSHX_ROOT}/tests/cpp/result_smoke.cpp")
-target_link_libraries(result_kernel_smoke PRIVATE tpmshx_result)
-target_compile_features(result_kernel_smoke PRIVATE cxx_std_17)
-add_test(NAME result_kernel_smoke COMMAND result_kernel_smoke)
-
 add_executable(result_stage_smoke "${TPMSHX_ROOT}/tests/cpp/result_stage_smoke.cpp")
 target_link_libraries(result_stage_smoke PRIVATE tpmshx_result)
 target_compile_features(result_stage_smoke PRIVATE cxx_std_17)

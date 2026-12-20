@@ -1,4 +1,3 @@
-"""Prepare a Quick Design case and query its inlet pressure fractions."""
 from dataclasses import asdict
 from functools import partial
 import inspect
@@ -18,21 +17,17 @@ from tm1.run_control.run_environment import _resolve_chi_s, capture_environment
 from tm1.run_control.diagnostics import diagnostic_record
 from tm1.run_control.run_warnings import range_context, record_range
 
-
 _Parameters = load_quick_design_parameters()
 K_STEEL, LTNE_TOL = _Parameters['k_s'], _Parameters['tol']
 _FLUIDS = ('air', 'water', 'sco2', 'co2')
 _DF_MODE_CODES = {'cfd_smooth': 0, 'experimental': 1}
-
 
 def _df_mode_code(df_mode: str) -> int:
     if df_mode not in _DF_MODE_CODES:
         raise ValueError(f"unsupported quick-design df_mode: {df_mode!r}; expected 'cfd_smooth' or 'experimental'")
     return _DF_MODE_CODES[df_mode]
 
-
 def resolve_study_drag_basis(cases, combos, df_mode: str = 'cfd_smooth') -> dict:
-    """Resolve one consistent drag basis across all candidates of a Quick Design study."""
     _df_mode_code(df_mode)
     if df_mode == 'cfd_smooth':
         return dict(
@@ -93,7 +88,6 @@ def resolve_study_drag_basis(cases, combos, df_mode: str = 'cfd_smooth') -> dict
             refine_bounds=None,
         )
 
-    # Compute continuous (L, t) bounds that preserve the selected single drag basis for refine=True.
     from tm1.model_configs.model_parameters import load_preparation_df_parameters
     df_params = load_preparation_df_parameters()
     l_lo, l_hi = 4.0, 8.0
@@ -109,7 +103,6 @@ def resolve_study_drag_basis(cases, combos, df_mode: str = 'cfd_smooth') -> dict
             t_lo, t_hi = max(t_lo, float(air_t[0])), min(t_hi, float(air_t[-1]))
         elif (info['fluid'] == 'air' and info['scope'] == 'HX-effective'
               and info['campaign'] != df_params['hx']['gyroid_air_calibration']['version']):
-            # Only Diamond air requires the exact HX geometry during refinement.
             hx_l, hx_t = df_params['hx']['geometry_mm']
             l_lo, l_hi = float(hx_l), float(hx_l)
             t_lo, t_hi = float(hx_t), float(hx_t)
@@ -122,9 +115,7 @@ def resolve_study_drag_basis(cases, combos, df_mode: str = 'cfd_smooth') -> dict
         refine_bounds=((l_lo, l_hi), (t_lo, t_hi)),
     )
 
-
 def candidate_drag_basis(cases, topo: str, l_mm: float, t_mm: float, study_basis: dict | None) -> dict | None:
-    """Return this candidate's exact drag_basis record from the resolved study basis."""
     if study_basis is None or study_basis.get('requested_df_mode', 'cfd_smooth') == 'cfd_smooth':
         return None
     record = {k: v for k, v in study_basis.items() if k != 'refine_bounds'}
@@ -145,7 +136,6 @@ def candidate_drag_basis(cases, topo: str, l_mm: float, t_mm: float, study_basis
         )
     record['sides'] = sides
     return record
-
 
 def _format_drag_basis(state) -> dict | None:
     if state.df_mode == 'cfd_smooth':
@@ -173,7 +163,6 @@ def _format_drag_basis(state) -> dict | None:
         sides=sides,
     )
 
-
 def _bind_pressure_options(compressible, options):
     from tm1.physical_models.df_surrogate import predict as df
 
@@ -188,11 +177,9 @@ def _bind_pressure_options(compressible, options):
     bound.apply_defaults()
     return bound.arguments['method'], bound.arguments.get('strict', False)
 
-
 def _fluid_name(fluid):
     name = fluid.strip().lower() if type(fluid) is str else None
     return name if name in _FLUIDS else registry.get(fluid).name
-
 
 def _record_inlet(state, side, fluid, pressure, replay_events):
     events, limited, outlet_squared = pressure
@@ -202,13 +189,11 @@ def _record_inlet(state, side, fluid, pressure, replay_events):
         _record_pressure_limit(state.topo, state.l, state.t, outlet_squared, state.strict)
         if not state.full:                              # The pressure-only query keeps no typed records.
             return
-        # Both sides share one displayed notice. The typed record keeps the observation of each side.
         state.records.append(diagnostic_record('df.pressure_limit', pressure_limit_message(
             outlet_squared, state.strict), dict(
             severity='warning', route='quick_design', stage='quick_preparation', source=('df_choke',),
             side=side, topology=state.topo, L_cell_mm=float(state.l), t_wall_mm=float(state.t),
             strict=state.strict, P_out_squared_Pa2=float(outlet_squared))))
-
 
 def _observe(state, warn, ranges, events, pressures, collect, replay_events):
     from tm1.physical_models.tpms_props import _range_notice
@@ -227,10 +212,8 @@ def _observe(state, warn, ranges, events, pressures, collect, replay_events):
     for side, fluid, pressure in zip('AB', state.fluids, pressures):
         _record_inlet(state, side, fluid, pressure, replay)
 
-
 def _operation(state, warn):
     return run_preparation(state, observe=partial(_observe, state, warn))
-
 
 def _check_warm_start(ta, tb, ts):
     for side, field in (('A', ta), ('B', tb), ('solid', ts)):
@@ -245,7 +228,6 @@ def _check_warm_start(ta, tb, ts):
             field if side == 'solid' else None,
             where='design external warm start',
         )
-
 
 def _state(case, topo, l, t, s, length, arrangement, height, *, init, conductivity, prop_model,
            tolerance, df_options, full, df_mode='cfd_smooth'):
@@ -285,11 +267,9 @@ def _state(case, topo, l, t, s, length, arrangement, height, *, init, conductivi
         chi=_resolve_chi_s(), strict=strict, df_options=df_options, full=full, records=[],
         df_mode=df_mode, df_mode_code=df_mode_code, drag_info=None)
 
-
 def prepare_values(case, topo, l, t, s, Lx, arrangement='cross', *, init=None,
                    k_s=K_STEEL, prop_model='const', tol=LTNE_TOL, height=None,
                    df_mode='cfd_smooth'):
-    """Return copied native fields and detached host snapshots for CaseData."""
     state = _state(case, topo, l, t, s, Lx, arrangement, height, init=init, conductivity=k_s,
                    prop_model=prop_model, tolerance=tol, df_options=None, full=True, df_mode=df_mode)
     output = _operation(state, lambda message, category=RuntimeWarning: warnings.warn(message, category))
@@ -315,14 +295,11 @@ def prepare_values(case, topo, l, t, s, Lx, arrangement='cross', *, init=None,
         ModelRef('fluid', MODEL_VERSIONS['fluid'], {'fluid': case.cold_fluid}))
     return state, grid, fields, controls, fractions
 
-
 def pressure_fractions(case, topo, l, t, s, Lx, arrangement='cross', height=None, *, df_options=None,
                        df_mode='cfd_smooth'):
-    """Query analytical inlet pressure fractions without allocating thermal fields."""
     state = _state(case, topo, l, t, s, Lx, arrangement, height, init=None, conductivity=K_STEEL,
                    prop_model='const', tolerance=LTNE_TOL, df_options=df_options, full=False, df_mode=df_mode)
     return _operation(state, lambda message, category=RuntimeWarning: warnings.warn(message, category))
-
 
 def prepare_quick_design(case, topo, l, t, s, Lx, arrangement='cross', *,
                          case_id, init=None, k_s=K_STEEL, prop_model='const',

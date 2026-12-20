@@ -1,4 +1,3 @@
-"""Result state and unavailable metrics survive real persistent files."""
 from dataclasses import replace
 import json
 
@@ -22,7 +21,6 @@ from tests.python.io_tm1.io_support import sample_case
 from tests.python.io_tm1.test_result_declarations import archived_native_result
 from tm1.postprocess.api import evaluate
 
-
 @pytest.mark.parametrize('change', ['temperature_unit', 'dimension', 'mode'])
 def test_result_file_rejects_conflicting_physical_declarations(tmp_path, change):
     result = FieldResult('result', 'case', 'fixture', grid=sample_case().grid,
@@ -37,7 +35,6 @@ def test_result_file_rejects_conflicting_physical_declarations(tmp_path, change)
         result = replace(result, metadata={**result.metadata,
                          **({'dimension': 3} if change == 'dimension' else {'mode': 'screening_3d'})})
     path = tmp_path / 'results.h5'
-    # Write as an external producer, bypassing the public writer's validation.
     write_record(path, result, 'FieldResult')
     with pytest.raises(ValueError, match='unit|dimension'):
         load_result(path)
@@ -49,7 +46,6 @@ def test_result_file_rejects_conflicting_physical_declarations(tmp_path, change)
         save_result(result, tmp_path / 'invalid.h5')
     with pytest.raises(ValueError, match='unit|dimension'):
         evaluate(result)
-
 
 def test_nonconverged_result_is_preserved_and_cancelled_archive_rejected(tmp_path):
     result = FieldResult('result', 'synthetic', 'fixture', grid=sample_case().grid,
@@ -67,7 +63,6 @@ def test_nonconverged_result_is_preserved_and_cancelled_archive_rejected(tmp_pat
         save_result(replace(result, run_status={'execution': 'cancelled', 'converged': False}), path)
     assert load_result(path).run_status['execution'] == 'completed'
 
-
 def test_metrics_strict_json_and_unknown_version(tmp_path):
     result = PerformanceResult('perf', 'result', {
         'Q': MetricValue(12., MetricSpec('Q', 'W/m')),
@@ -81,7 +76,6 @@ def test_metrics_strict_json_and_unknown_version(tmp_path):
     path.write_text(json.dumps(data))
     with pytest.raises(ValueError, match='schema'):
         load_metrics(path)
-
 
 @pytest.mark.parametrize('dimension', [2, 3])
 def test_selected_field_matches_full_reader_across_field_kinds_and_nonfinite(tmp_path, dimension):
@@ -189,7 +183,6 @@ def test_selected_field_matches_full_reader_across_field_kinds_and_nonfinite(tmp
 
     with pytest.raises(KeyError):
         load_result_field(path, 'missing_field')
-
 
 def test_selected_field_reader_rejects_corrupt_unselected_array_link(tmp_path):
     import h5py

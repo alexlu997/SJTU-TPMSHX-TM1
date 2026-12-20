@@ -1,8 +1,3 @@
-"""Common 3D workflow end-to-end smoke (audit T5, 2026-07-07).
-
-Exercise the full public preparation, solve and GUI-result mapping path.
-Physical-consistency assertions complement the independent numerical goldens.
-"""
 from tm1.applications.result_adapter import compute_result
 import math
 
@@ -12,7 +7,6 @@ from tm1.data_types.compute_config import (ComputeConfig, ExtrapPolicy, FeatureF
                                    FluidConfig, GeometryConfig,
                                    PartialBCConfig, SolverConfig)
 from tests.python.cases_3d import small_air_config
-
 
 @pytest.mark.slow
 def test_pipeline3d_run_end_to_end():
@@ -30,14 +24,11 @@ def test_pipeline3d_run_end_to_end():
     assert isinstance(res.converged, bool)
     assert 300.0 < res.T_out_A_K < 430.0
     assert 300.0 < res.T_out_B_K < 430.0
-    # finalize populated the field slots
     assert res.fields.get('Ta') is not None
     assert res.fields.get('Tb') is not None
 
-
 @pytest.mark.slow
 def test_pipeline3d_water_a_runs_through_incompressible_path():
-
 
     cfg = ComputeConfig(
         fluid_A=FluidConfig(type='water', u_mps=0.5, T_in_K=360.0,
@@ -66,7 +57,6 @@ def test_pipeline3d_water_a_runs_through_incompressible_path():
     assert math.isfinite(res.dP_A_Pa) and res.dP_A_Pa > 0
     assert res.fields.get('Ta') is not None
 
-
 @pytest.mark.slow
 @pytest.mark.parametrize(
     'fluid_A,u_A,P_A,fluid_B,P_B',
@@ -75,7 +65,6 @@ def test_pipeline3d_water_a_runs_through_incompressible_path():
     ids=['sco2-water', 'air-sco2'],
 )
 def test_pipeline3d_mixed_sco2_z_and_x_ports(fluid_A, u_A, P_A, fluid_B, P_B):
-
 
     def port(direction):
         return PartialBCConfig(

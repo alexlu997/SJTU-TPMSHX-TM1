@@ -1,4 +1,3 @@
-"""Show the sensitivity heatmap and load a selected point into the main inputs."""
 from __future__ import annotations
 
 import numpy as np
@@ -12,7 +11,6 @@ from tm1.applications.design.sensitivity import METRICS, SCOPE_NOTE, SWEEP_PARAM
 
 from .theme import get_theme, resolve_cmap
 from .matplotlib_canvas import MatplotlibCanvas
-
 
 class SensitivityDialog(QDialog):
     def __init__(self, window):
@@ -34,7 +32,6 @@ class SensitivityDialog(QDialog):
         root = QVBoxLayout(self)
         root.setContentsMargins(16, 14, 16, 14); root.setSpacing(12)
 
-        # Control strip
         ctrl = QHBoxLayout(); ctrl.setSpacing(10)
         self._combo_x = QComboBox(); self._combo_y = QComboBox()
         self._combo_m = QComboBox()
@@ -52,12 +49,6 @@ class SensitivityDialog(QDialog):
         for cb in (self._combo_x, self._combo_y, self._combo_m):
             cb.setStyleSheet(_tm.style('COMBO'))
             cb.setFixedHeight(30)
-            # 2026-05-20 UI sweep (Tier 21): invalidate the cached sweep
-            # grid whenever an axis/metric selection changes. Without
-            # this, the heatmap kept showing the PREVIOUS sweep's data
-            # while the combos advertised new axes — clicking a cell
-            # then loaded parameters decoded against the stale axis
-            # mapping (wrong L_cell / t pushed into the main inputs).
             cb.currentIndexChanged.connect(self._invalidate_grid)
 
         self._le_steps = QLineEdit("9")
@@ -85,14 +76,12 @@ class SensitivityDialog(QDialog):
         self._btn_run = btn_run
         root.addLayout(ctrl)
 
-        # Heatmap canvas
         self._canvas = MatplotlibCanvas(1, 1, figsize=(9, 6))
         self._canvas.setStyleSheet(
             f"background:{t['card_bg']}; border:1px solid {_border};"
             "border-radius:6px;")
         root.addWidget(self._canvas, 1)
 
-        # Hint footer
         hint = self._hint = QLabel(SCOPE_NOTE)
         hint.setWordWrap(True)
         hint.setStyleSheet(
@@ -108,9 +97,6 @@ class SensitivityDialog(QDialog):
         self._btn_run.setEnabled(True)
 
     def _invalidate_grid(self, *_, message="Selection changed — click ‘Run sweep’."):
-        """Drop the cached sweep grid + clear the heatmap. Called when an
-        axis/metric combo changes so a stale grid cannot be clicked.
-        Added 2026-05-20 UI sweep (Tier 21)."""
         self._discard_request()
         self._hint.setText(SCOPE_NOTE)
         self._grid_params = None
@@ -129,7 +115,6 @@ class SensitivityDialog(QDialog):
             pass
 
     def _collect_fixed_params(self, swept_keys):
-        """Read only the effective fixed inputs to this single-side estimate."""
         from .window_config import CONFIG_FIELDS, _selected_topology
         w = self._window
         pressure_default = next(field.default for field in CONFIG_FIELDS
@@ -299,7 +284,6 @@ class SensitivityDialog(QDialog):
             return
         vx = float(xs[i]); vy = float(ys[j])
         self._window.case_files.invalidate_results_for_preset_load()
-        # Write the picked params into the matching left-panel fields.
         attr_map = {'L_cell': 'le_Lcell', 't': 'le_t', 'u_A': 'le_uA'}
         for key, val in ((gp['key_x'], vx), (gp['key_y'], vy)):
             attr = attr_map.get(key)
@@ -308,9 +292,6 @@ class SensitivityDialog(QDialog):
             le = getattr(self._window, attr, None)
             if le is not None:
                 le.setText(f"{val:.4g}")
-                # Emit editingFinished so the programmatic change is
-                # captured by the global Undo stack (which hooks that
-                # signal) — Ctrl+Z can then revert a Pareto/heatmap pick.
                 try:
                     le.editingFinished.emit()
                 except Exception:
@@ -320,7 +301,6 @@ class SensitivityDialog(QDialog):
             kind="info",
             duration_ms=6000,
         )
-
 
 def open_sensitivity(window):
     dlg = SensitivityDialog(window)

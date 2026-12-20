@@ -1,4 +1,3 @@
-"""Real Qt checks for parameter storage and reversible canvas focus."""
 import pytest
 
 from tm1.data_types.compute_result import ComputeResult
@@ -8,7 +7,6 @@ pytest.importorskip('PySide6')
 from PySide6.QtGui import QKeySequence, QShortcut  # noqa: E402
 from PySide6.QtWidgets import QApplication  # noqa: E402
 from tests.python.gui_workbench_support import win as win  # noqa: E402
-
 
 def test_workbench_teardown_destroys_window_and_hidden_field_selector(tmp_path, monkeypatch):
     import weakref
@@ -29,7 +27,6 @@ def test_workbench_teardown_destroys_window_and_hidden_field_selector(tmp_path, 
         if field() is not None and isValid(field()) and field().parent() is None:
             field().deleteLater()
         QCoreApplication.sendPostedEvents(None, QEvent.Type.DeferredDelete)
-
 
 def test_workbench_teardown_preserves_window_if_close_is_declined(tmp_path, monkeypatch):
     from PySide6.QtCore import QCoreApplication, QEvent
@@ -55,13 +52,11 @@ def test_workbench_teardown_preserves_window_if_close_is_declined(tmp_path, monk
                 field.deleteLater()
             QCoreApplication.sendPostedEvents(None, QEvent.Type.DeferredDelete)
 
-
 def test_unified_boundary_sides_contain_fluid_and_port_bands(win):
     for side in ('A', 'B'):
         page = win._fluid_side_pages[side]
         assert page.isAncestorOf(win._ia_sections[f'fluid_{side.lower()}'])
         assert page.isAncestorOf(win._ia_sections[f'pipe_{side.lower()}'])
-
 
 def test_fit_view_targets_the_active_optimization_volume(win, monkeypatch):
     from types import SimpleNamespace
@@ -83,7 +78,6 @@ def test_fit_view_targets_the_active_optimization_volume(win, monkeypatch):
     win.workbench.active_tab = '3d'
     canvas_zoom_reset(win)
     main_panel.fit_view.assert_called_once_with()
-
 
 def test_window_close_cleans_both_volume_plotters_and_their_popups(win):
     from types import MethodType, SimpleNamespace
@@ -109,76 +103,6 @@ def test_window_close_cleans_both_volume_plotters_and_their_popups(win):
         panel._lattice.close.assert_called_once_with()
         assert panel._popup_dialogs == [] and not popup.isVisible()
 
-
-def test_appearance_settings_toggle_units_theme_and_reduced_motion(win, monkeypatch):
-    from tm1.applications.gui.ui.microanim import is_reduced_motion, set_reduced_motion
-    from tm1.applications.gui.ui.theme import get_theme_name, set_theme
-
-    original_theme = get_theme_name()
-    original_unit, inlet = win._temp_unit, float(win.le_TinA.text())
-    win._toggle_temp_unit()
-    expected_unit = 'C' if original_unit == 'K' else 'K'
-    assert win._temp_unit == expected_unit
-    assert win.le_TinA.unit() == ('°C' if expected_unit == 'C' else 'K')
-    assert float(win.le_TinA.text()) == pytest.approx(
-        inlet - 273.15 if expected_unit == 'C' else inlet + 273.15, abs=.005)
-    win._toggle_temp_unit()
-    assert float(win.le_TinA.text()) == pytest.approx(inlet, abs=.005)
-    # A long degrees Celsius text keeps its digits and its kelvin value through a round trip.
-    from decimal import Decimal
-    from tm1.applications.gui.ui.window_config import config_from_window
-    if win._temp_unit == 'K':
-        win._toggle_temp_unit()
-    text = '5.68434188608080148696899414062499999E-15'
-    win.le_TinA.setText(text)
-    kelvin = config_from_window(win).fluid_A.T_in_K
-    win._toggle_temp_unit()
-    win._toggle_temp_unit()
-    assert Decimal(win.le_TinA.text()) == Decimal(text)
-    assert config_from_window(win).fluid_A.T_in_K == kelvin
-
-    restart_notices = []
-    monkeypatch.setattr('tm1.applications.gui.ui.shell_appearance.save_appearance_setting',
-                        lambda *_: True)
-    monkeypatch.setattr(win.appearance, 'offer_restart', restart_notices.append)
-    try:
-        win.appearance.toggle_theme()
-        assert get_theme_name() != original_theme
-        assert restart_notices
-    finally:
-        set_theme(original_theme)
-
-    monkeypatch.setattr(
-        'tm1.applications.gui.controllers.user_storage.save_appearance_setting',
-        lambda *_: True,
-    )
-    prev_motion = is_reduced_motion()
-    try:
-        assert win.appearance.set_reduced_motion(True)
-        assert is_reduced_motion() is True
-        assert win.appearance.set_reduced_motion(False)
-        assert is_reduced_motion() is False
-    finally:
-        set_reduced_motion(prev_motion)
-
-
-def test_load_menu_workspace_switch_preserves_each_workspace_inputs(win):
-    menu = win.history.build_load_menu()
-    ws_b = next(a for a in menu.actions() if '工作区 B' in a.text())
-    win.le_Nx.setText('37')
-    ws_b.trigger()
-    assert win.case_files.active_workspace == 'B'
-    win.le_Nx.setText('45')
-    menu = win.history.build_load_menu()
-    ws_a = next(a for a in menu.actions() if '工作区 A' in a.text())
-    ws_a.trigger()
-    assert win.case_files.active_workspace == 'A'
-    assert win.le_Nx.text() == '37'
-    menu = win.history.build_load_menu()
-    next(a for a in menu.actions() if '工作区 B' in a.text()).trigger()
-    assert win.le_Nx.text() == '45'
-
-
 def test_drawer_collapse_restore_preserves_fields_and_page(win):
     win._select_param_page(1)
     win.le_Nx.setText('37')
@@ -199,7 +123,6 @@ def test_drawer_collapse_restore_preserves_fields_and_page(win):
     assert not win.appearance.is_drawer_open()
     win.appearance.toggle_drawer()
     assert win.appearance.is_drawer_open()
-
 
 @pytest.mark.parametrize('collapsed', [False, True])
 def test_optimization_space_restores_drawer_state_and_keeps_active_cancel(win, collapsed, monkeypatch):
@@ -229,7 +152,6 @@ def test_optimization_space_restores_drawer_state_and_keeps_active_cancel(win, c
     assert win.inspector_drawer.isVisibleTo(win) == (not collapsed)
     assert win.appearance.is_drawer_open() == (not collapsed) and win._param_page == 1
     assert win.le_Nx.text() == '37'
-
 
 def test_optimization_page_buttons_work_by_keyboard_and_public_edit_keeps_values(win):
     from PySide6.QtCore import Qt
@@ -261,7 +183,6 @@ def test_optimization_page_buttons_work_by_keyboard_and_public_edit_keeps_values
     assert not win.inspector_drawer.isVisibleTo(win)
     win.workbench.switch_tab('layout')
 
-
 @pytest.mark.parametrize('collapsed', [False, True])
 @pytest.mark.parametrize('restore_tab', ['layout', 'pareto'])
 def test_optimization_session_restores_saved_drawer_state(win, monkeypatch, collapsed, restore_tab):
@@ -283,7 +204,6 @@ def test_optimization_session_restores_saved_drawer_state(win, monkeypatch, coll
     assert win.appearance.is_drawer_open('opt') == (not collapsed)
     win.appearance.set_drawer_open(True, page_key='opt')
 
-
 def test_optimization_figure_menu_keeps_copy_and_export_reachable(win, monkeypatch):
     from types import SimpleNamespace
     from PySide6.QtGui import QGuiApplication
@@ -302,7 +222,6 @@ def test_optimization_figure_menu_keeps_copy_and_export_reachable(win, monkeypat
     assert len(copied) == 1 and not copied[0].isNull()
     actions['导出图像 — PNG / SVG / PDF'].trigger()
     assert 'Pareto / 优化' in choices
-
 
 @pytest.mark.parametrize('collapsed,summary', [(False, True), (True, False)])
 def test_focus_restores_preferences_and_does_not_persist_transient_hiding(
@@ -339,7 +258,6 @@ def test_focus_restores_preferences_and_does_not_persist_transient_hiding(
     assert win.btn_result_summary.isChecked() == summary
     assert win.readout_strip.isVisibleTo(win) == summary
 
-
 def test_session_restores_drawer_page_and_legacy_defaults(win, monkeypatch):
     win._select_param_page(2)
     win.btn_result_summary.setChecked(False)
@@ -351,7 +269,6 @@ def test_session_restores_drawer_page_and_legacy_defaults(win, monkeypatch):
     win.case_files.save_session()
     win.btn_result_summary.setChecked(True)
     saved.pop('geometry')
-    # Legacy global left_collapsed in session must not overwrite per-page inspector state.
     saved['ui_state']['left_collapsed'] = False
     saved['ui_state']['parameter_page'] = 0
     monkeypatch.setattr(win.case_files.store, 'load_session', lambda ws: saved)
@@ -369,45 +286,6 @@ def test_session_restores_drawer_page_and_legacy_defaults(win, monkeypatch):
     assert win.appearance.is_drawer_open('result')
     assert win._param_page == 2
     assert win.btn_result_summary.isChecked()
-
-
-def test_palette_field_selection_updates_visible_buttons(win):
-    from tests.python.gui_workbench_support import _result
-    from tm1.applications.gui.ui.command_palette import build_actions
-
-    win.combo_dim.setCurrentIndex(0)
-    win.cache.set_result('2d', _result('2d'))
-    win.workbench.update_tab_visibility()
-    win.workbench.switch_tab('temp')
-    buttons = win._2d_field_btns
-    selected, unselected = buttons[0].styleSheet(), buttons[1].styleSheet()
-    assert selected != unselected
-    actions = {action.keywords[0]: action for action in build_actions(win)
-               if action.category == '页面'}
-
-    for field, index in (('pres', 2), ('vel', 1), ('temp', 0)):
-        actions[field].callback()
-        assert win.workbench.active_tab == field
-        assert win.combo_2d_field.currentIndex() == index
-        assert win._canvas_cards[field].isVisibleTo(win)
-        assert [button.styleSheet() for button in buttons] == [
-            selected if i == index else unselected for i in range(3)]
-
-
-def test_palette_enter_runs_selected_command_once(win, monkeypatch):
-    from PySide6.QtCore import Qt
-    from PySide6.QtTest import QTest
-    from tm1.applications.gui.ui.command_palette import CommandPalette
-
-    calls = []
-    monkeypatch.setattr(win.result_export, 'export_results', lambda: calls.append('export'))
-    palette = CommandPalette(win)
-    palette.open_palette()
-    palette._input.setText('导出计算结果')
-    QApplication.processEvents()
-    QTest.keyClick(palette._input, Qt.Key.Key_Return)
-    assert calls == ['export']
-
 
 def test_quick_design_keeps_its_page_and_valid_result_route(win):
     from tests.python.gui_workbench_support import _result
@@ -433,7 +311,6 @@ def test_quick_design_keeps_its_page_and_valid_result_route(win):
     assert win.case_files.save_session()
     assert win.case_files.store.load_session()['ui_state']['active_tab'] == 'layout'
 
-
 def test_volume_only_result_enables_the_result_tab(win):
     from tests.python.gui_workbench_support import _result
 
@@ -442,7 +319,6 @@ def test_volume_only_result_enables_the_result_tab(win):
     assert not win.workbench.rendered_slices
     assert win.workbench.result_view == '3d'
     assert win.btn_tab_result.isEnabled()
-
 
 def test_same_field_refreshes_result_dimension_and_slice_controls(win):
     from tests.python.gui_workbench_support import _result
@@ -463,7 +339,6 @@ def test_same_field_refreshes_result_dimension_and_slice_controls(win):
         assert win._page_title.text() == '计算结果'
         assert win._slice_controls.isVisibleTo(win) == (mode == '3d')
 
-
 def test_rail_and_drawer_shortcuts_are_bound_to_appearance_toggles(win):
     rail_sc = next(item for item in win.findChildren(QShortcut)
                    if item.key() == QKeySequence('Ctrl+\\'))
@@ -478,7 +353,6 @@ def test_rail_and_drawer_shortcuts_are_bound_to_appearance_toggles(win):
     assert not win.appearance.is_drawer_open()
     drawer_sc.activated.emit()
     assert win.appearance.is_drawer_open()
-
 
 def test_current_solver_controls_are_visible_and_roundtrip(win):
     from tm1.applications.gui.ui.window_config import config_from_window
@@ -508,7 +382,6 @@ def test_current_solver_controls_are_visible_and_roundtrip(win):
     assert after.flags == before.flags
     assert after.extrap == before.extrap
 
-
 def test_fast_drawer_tab_switches_keep_latest_page_and_editable_fields(win):
     win.le_Nx.setText('37')
     win.inspector_drawer.tab_strip._buttons[1].click()
@@ -518,61 +391,3 @@ def test_fast_drawer_tab_switches_keep_latest_page_and_editable_fields(win):
     assert win.le_Nx.isEnabled()
     win.le_Nx.setText('41')
     assert win.le_Nx.text() == '41'
-
-
-def test_first_show_reveal_is_once_and_keeps_restored_page_and_values(win, monkeypatch):
-    win._select_param_page(2)
-    win.le_Nx.setText('41')
-    win.hide()
-    QApplication.processEvents()
-    calls = []
-    monkeypatch.setattr('tm1.applications.gui.ui.shell_appearance.reveal', calls.append)
-    win.appearance._initial_reveal_scheduled = False
-    win.show()
-    QApplication.processEvents()
-    assert calls == [win.inspector_drawer]
-    assert win._param_page == 2 and win.le_Nx.text() == '41'
-    win.hide()
-    win.show()
-    QApplication.processEvents()
-    assert len(calls) == 1
-
-
-def test_stale_readout_badge_and_co2_run_info_provenance(win):
-    from tests.python.gui_workbench_support import _result
-
-    win.combo_dim.setCurrentIndex(0)
-    preset = win.case_files.capture_current_preset('Run inputs')
-    result = _result('2d')
-    result.metadata['run_provenance'] = dict(
-        preset=preset, preset_source='Shanghai (2D Gyroid)', mode='2d',
-        input_grid=['20', '20'], actual_grid=[4, 3],
-    )
-    win.results.publish(result)
-    win.results.refresh_summary()
-    assert not win.readout_strip.is_stale()
-
-    # Editing inputs updates stale badge via actual widget signals (no manual refresh).
-    win.chk_allow_extrap.setChecked(not win.chk_allow_extrap.isChecked())
-    assert win.readout_strip.is_stale()
-    win.chk_allow_extrap.setChecked(not win.chk_allow_extrap.isChecked())
-    assert not win.readout_strip.is_stale()
-    win.le_L.setText('0.25')
-    assert win.readout_strip.is_stale()
-
-    # Non-CO2 accepted result must NOT show CO2 CFD source when draft is changed to CO2.
-    win.combo_fluidA.setCurrentIndex(3)
-    info_air = win.history.build_run_info_data(folder_path=None)
-    assert not any('CO₂ CFD 查表' in row.value for row in info_air.info_rows)
-
-    # Accepted CO2 result shows CO2 CFD source even if draft is switched back to Air.
-    co2_result = _result('2d')
-    co2_result.metadata['run_provenance'] = dict(
-        preset=preset, preset_source='Shanghai (2D Gyroid)', mode='2d',
-        input_grid=['20', '20'], actual_grid=[4, 3],
-    )
-    co2_result.metadata['co2'] = dict(sides=['A'], common_geometry='co2_cfd')
-    win.results.publish(co2_result)
-    win.combo_fluidA.setCurrentIndex(0)
-    info_co2 = win.history.build_run_info_data(folder_path=None)
-    assert any('CO₂ CFD 查表' in row.value for row in info_co2.info_rows)

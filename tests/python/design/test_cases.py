@@ -25,16 +25,13 @@ def test_load_cases_both_duty(tmp_path):
     assert c2.Q is None and abs(c2.dT - 80.0) < 1e-9   # 温降 ΔT 路
     assert abs(c1.dPlim_h - 0.075) < 1e-9
 
-
 def _input_row():
     return dict(case='1.0', hot_fluid='air', T_in_h_K=400., P_in_h_kPa=200.,
                 mdot_h=.02, cold_fluid='water', T_in_c_K=300., P_in_c_kPa=200.,
                 mdot_c=.01, Q_kW=1., dT_h_K='', dPlim_h=.05, dPlim_c=.05)
 
-
 def _write_row(path, row):
     _write_columns(path, list(row), list(row.values()))
-
 
 def _write_columns(path, header, values):
     if path.suffix == '.csv':
@@ -49,7 +46,6 @@ def _write_columns(path, header, values):
         workbook.save(path)
         workbook.close()
 
-
 @pytest.mark.parametrize('suffix', ['.csv', '.xlsx'])
 @pytest.mark.parametrize('field,value', [
     ('Q_kW', 1.), ('Q_kW', 10.), ('dT_h_K', 80.), ('mdot_h', .2),
@@ -62,7 +58,6 @@ def test_load_cases_rejects_duplicate_input_columns(tmp_path, suffix, field, val
     with pytest.raises(ValueError, match=f'重复列: {field.strip()}'):
         load_cases(str(path))
 
-
 @pytest.mark.parametrize('suffix', ['.csv', '.xlsx'])
 def test_load_cases_trims_headers_before_reading_values(tmp_path, suffix):
     row = _input_row()
@@ -70,7 +65,6 @@ def test_load_cases_trims_headers_before_reading_values(tmp_path, suffix):
     _write_columns(path, [f' {name} ' for name in row], list(row.values()))
     case, = load_cases(str(path))
     assert case.Q == 1000. and case.mdot_h == .02
-
 
 @pytest.mark.parametrize('suffix', ['.csv', '.xlsx'])
 def test_load_cases_ignores_extra_and_blank_columns(tmp_path, suffix):
@@ -81,7 +75,6 @@ def test_load_cases_ignores_extra_and_blank_columns(tmp_path, suffix):
     case, = load_cases(str(path))
     assert case.Q == 1000. and case.mdot_h == .02
 
-
 def test_duplicate_duty_does_not_reach_sizing(tmp_path, monkeypatch):
     import importlib
     from tm1.applications.cli import design as cli
@@ -90,14 +83,12 @@ def test_duplicate_duty_does_not_reach_sizing(tmp_path, monkeypatch):
     row = _input_row()
     source = tmp_path / 'duplicate.csv'
     _write_columns(source, [*row, 'Q_kW'], [*row.values(), 10.])
-    # Import workflow before the patch so select keeps the real size_fixed_cell binding.
     importlib.import_module('tm1.applications.design.workflow')
     monkeypatch.setattr(sizing, 'size_fixed_cell',
                         lambda *a, **kw: pytest.fail('ambiguous duty reached sizing'))
     with pytest.raises(ValueError, match='重复列: Q_kW'):
         cli.main(['--xlsx', str(source), '--mode', 'fixed',
                  '--cell', 'Diamond,7,0.5', '--out', str(tmp_path / 'out.xlsx')])
-
 
 @pytest.mark.parametrize('suffix', ['.csv', '.xlsx'])
 @pytest.mark.parametrize('field,value,error_field', [
@@ -113,7 +104,6 @@ def test_load_cases_rejects_invalid_requirements(tmp_path, suffix, field, value,
     with pytest.raises(ValueError, match=error_field):
         load_cases(str(path))
 
-
 @pytest.mark.parametrize('suffix', ['.csv', '.xlsx'])
 @pytest.mark.parametrize('identifier,expected', [('1.0', 1), ('9007199254740993', 9007199254740993)])
 def test_table_integer_identifiers_are_preserved(tmp_path, suffix, identifier, expected):
@@ -125,7 +115,6 @@ def test_table_integer_identifiers_are_preserved(tmp_path, suffix, identifier, e
     assert case.case == expected
     assert case.Q == 1000. and case.P_in_h == 200000.
 
-
 @pytest.mark.parametrize('field', ['Q', 'dT', 'dPlim_h', 'dPlim_c'])
 @pytest.mark.parametrize('value', [float('nan'), float('inf')])
 def test_direct_design_case_rejects_nonfinite_requirements(field, value):
@@ -135,7 +124,6 @@ def test_direct_design_case_rejects_nonfinite_requirements(field, value):
     values[field] = value
     with pytest.raises(ValueError, match=field):
         DesignCase(**values)
-
 
 def test_direct_forward_case_need_not_supply_sizing_duty():
     case = DesignCase(1, 'air', 400., 200000., .02, 'water', 300., 200000., .01,

@@ -1,25 +1,19 @@
-"""Lock a new run or an existing plain CLI output during publication."""
 from contextlib import contextmanager, ExitStack
 import errno
 import os
 from pathlib import Path
 
-
 class LockBusy(BlockingIOError):
-    """Another process holds the file lock."""
-
+    pass
 
 class OutputDirectoryBusy(FileExistsError):
-    """A writer already owns or has published this new output directory."""
-
+    pass
 
 class SavedRunDirectory(ValueError):
-    """A CLI output belongs to a saved run."""
-
+    pass
 
 @contextmanager
 def hold_lock(path):
-    """Hold a non-blocking exclusive lock on byte zero until the file closes."""
     fd = os.open(path, os.O_RDWR | os.O_CREAT | getattr(os, 'O_BINARY', 0), 0o600)
     with os.fdopen(fd, 'r+b', buffering=0) as stream:
         try:
@@ -43,7 +37,6 @@ def hold_lock(path):
                 stream.seek(0)
                 msvcrt.locking(fd, msvcrt.LK_UNLCK, 1)
 
-
 def check_saved_run(directory):
     directory = Path(directory).resolve()
     for ancestor in (directory, *directory.parents):
@@ -51,7 +44,6 @@ def check_saved_run(directory):
             marker = ancestor / name
             if marker.exists() or marker.is_symlink():
                 raise SavedRunDirectory(f'output belongs to a saved run; use a new directory: {ancestor}')
-
 
 @contextmanager
 def hold_output_dir(directory, *, new=False, cli=False):

@@ -1,14 +1,6 @@
-"""Edit and capture the zone table for a single case.
-
-The editing functions update the window. ``build_zone_config`` reads the
-table and returns separate band data or grid cells for the current case.
-The optimization workflow defines its own search space.
-"""
 from PySide6.QtWidgets import QTableWidgetItem
 
-
 def zone_mode_changed(window, idx):
-    """Ex-Main_Menu._zone_mode_changed(self, idx)."""
     is_grid = (idx == 2)
     window.lbl_nx.setVisible(is_grid)
     window.btn_add_x.setVisible(is_grid)
@@ -18,14 +10,10 @@ def zone_mode_changed(window, idx):
     elif window.zone_table.columnCount() != 4:
         zone_init_1d(window, 3)
 
-
 def zone_is_grid(window):
-    """Ex-Main_Menu._zone_is_grid(self)."""
     return window.combo_zone_axis.currentIndex() == 2
 
-
 def zone_init_1d(window, n):
-    """Ex-Main_Menu._zone_init_1d(self, n)."""
     window.zone_table.setColumnCount(4)
     window.zone_table.setHorizontalHeaderLabels(["start%", "end%", "L [mm]", "t [mm]"])
     window.zone_table.setRowCount(n)
@@ -35,13 +23,7 @@ def zone_init_1d(window, n):
             window.zone_table.setItem(r, c, QTableWidgetItem(v))
     zone_resize(window)
 
-
 def _adjust_zones(window, axis, delta):
-    """Grow/shrink the zone grid along one axis (B1 1.4 — collapses the
-    four add/remove mirrors). axis ∈ {'row','col'}, delta ∈ {+1,-1}.
-    Columns exist only in grid mode; rows fall back to plain-table
-    insert/remove when not in grid mode.
-    """
     ny = window.zone_table.rowCount() // max(window._grid_nx, 1)
     if axis == 'col':
         if delta > 0 or window._grid_nx > 1:
@@ -66,33 +48,22 @@ def _adjust_zones(window, axis, delta):
             window.zone_table.removeRow(window.zone_table.rowCount() - 1)
             zone_resize(window)
 
-
 def zone_add_row(window):
-    """Ex-Main_Menu._zone_add_row(self)."""
     _adjust_zones(window, 'row', +1)
 
-
 def zone_remove_row(window):
-    """Ex-Main_Menu._zone_remove_row(self)."""
     _adjust_zones(window, 'row', -1)
 
-
 def zone_add_col(window):
-    """Ex-Main_Menu._zone_add_col(self)."""
     _adjust_zones(window, 'col', +1)
 
-
 def zone_remove_col(window):
-    """Ex-Main_Menu._zone_remove_col(self)."""
     _adjust_zones(window, 'col', -1)
 
-
 def zone_rebuild_grid(window, ny=None):
-    """Ex-Main_Menu._zone_rebuild_grid(self, ny=None)."""
     nx = window._grid_nx
     if ny is None:
         ny = max(window.zone_table.rowCount() // max(nx, 1), 2)
-    # Save old L/t
     old_Lt = {}
     for r in range(window.zone_table.rowCount()):
         ncol = window.zone_table.columnCount()
@@ -117,20 +88,14 @@ def zone_rebuild_grid(window, ny=None):
                 window.zone_table.setItem(r, c, QTableWidgetItem(v))
     zone_resize(window)
 
-
 def zone_resize(window):
-    """Ex-Main_Menu._zone_resize(self)."""
     window.zone_table.setMinimumHeight(min(400, 34 + 30 * window.zone_table.rowCount()))
 
-
 def zone_axis(window):
-    """Ex-Main_Menu._zone_axis(self). Return 'y', 'x', or 'grid' based on combo selection."""
     idx = window.combo_zone_axis.currentIndex()
     return ['y', 'x', 'grid'][idx]
 
-
 def build_zone_config(table, axis, tpms_type, k_s):
-    """Read the active table into a band configuration or a grid of cells."""
     from tm1.physical_models.zone_config import ZoneConfig, Zone
     if table.rowCount() == 0:
         raise ValueError('At least one zone is required')
@@ -150,7 +115,6 @@ def build_zone_config(table, axis, tpms_type, k_s):
         config.validate()
         return config, None
 
-    # The grid table stores y and x bounds in percent, then L and t in mm.
     grid_cells = []
     for r in range(table.rowCount()):
         items = [table.item(r, c) for c in range(6)]

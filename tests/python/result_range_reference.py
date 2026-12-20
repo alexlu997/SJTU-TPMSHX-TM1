@@ -1,17 +1,12 @@
-"""Apply the agreed parameter limits to captured original model bounds."""
 from math import inf, isfinite, nextafter, prod
 
-
 def parameter_bounds(bounds):
-    """Return the 10 percent envelope for positive original bounds."""
     lower, upper = map(float, bounds)
     if not (isfinite(lower) and isfinite(upper) and 0. < lower <= upper):
         raise ValueError('relative range limits require positive ordered source bounds')
     return .9 * lower, 1.1 * upper
 
-
 def assess_range(sample):
-    """Return a parameter verdict; this does not grant design qualification."""
     row = dict(sample)
     if type(sample['captured']) is not bool:
         raise ValueError('range evidence requires an explicit capture flag')
@@ -42,7 +37,6 @@ def assess_range(sample):
     if not hard and not positive:
         return dict(row, status='domain_rule_required', within_limit=None,
                     reason='relative extrapolation is undefined for zero or signed source bounds')
-    # One float step includes the decimal boundary after multiplication rounds.
     inside = (allowed[0] <= minimum and maximum <= allowed[1]) if hard else (
         nextafter(allowed[0], -inf) <= minimum and maximum <= nextafter(allowed[1], inf))
     fraction = max(0., (lower - minimum) / lower, (maximum - upper) / upper) if positive else None

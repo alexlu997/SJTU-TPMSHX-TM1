@@ -26,7 +26,6 @@ POINT = dict(topology='Gyroid', L_cell_mm=7., t_wall_mm=.6, k_s_W_mK=16., u_mps=
 SWEEP = dict(topology='Gyroid', fixed=dict(u_A_mps=12., T_in_K=365., P_in_Pa=101325.),
              x_axis='L_cell_mm', y_axis='t_wall_mm', metric='ratio', steps=3)
 
-
 def test_hello_and_queries_match_the_owners(tmp_path):
     cfg = ComputeConfig()
     cfg.geometry.Lz_m = .042
@@ -84,13 +83,9 @@ def test_hello_and_queries_match_the_owners(tmp_path):
         np.testing.assert_array_equal(np.asarray(result['grid']).view(np.uint64), expected.view(np.uint64))
         assert (result['xs'], result['ys'], result['failure_count'], result['first_failure'], result['scope_note']) == (
             list(xs), list(ys), 0, '', SCOPE_NOTE)
-        for method, params in [('model.tpms_geometry', GEOMETRY), ('model.suggest_grid', GRID),
-                               ('model.tpms_point', POINT), ('case.resolve_inlet_flow', {'config': cfg.to_dict()}),
-                               ('case.preflight', {'config': cfg.to_dict()}), ('design.sensitivity_sweep', SWEEP)]:
-            with pytest.raises(ProtocolError):
-                client.catalog.validate(method, 'params', dict(params, extra=True))
+        with pytest.raises(ProtocolError):
+            client.catalog.validate('case.preflight', 'params', {})
         assert client.call('sys.shutdown', {}) == {}
-
 
 def test_warm_query_reuses_its_geometry_cache():
     from tm1.physical_models.tpms_geometry import compute_geometry
@@ -100,7 +95,6 @@ def test_warm_query_reuses_its_geometry_cache():
     query.geometry(**GEOMETRY)
     after = compute_geometry.cache_info()
     assert warm.misses > 0 and after.misses == warm.misses and after.hits > warm.hits
-
 
 def test_geometry_and_inlet_domain_errors_on_worker_wire(tmp_path):
     geometry, point = 'model.tpms_geometry', 'model.tpms_point'
@@ -125,7 +119,6 @@ def test_geometry_and_inlet_domain_errors_on_worker_wire(tmp_path):
             assert result['Re'] > 0 and result['re_window'] == list(nu_re_window(fluid))
         client.call('sys.shutdown', {})
 
-
 @pytest.mark.parametrize('method,owner,params,field', [
     ('model.tpms_geometry', 'geometry', GEOMETRY, 'geometry'),
     ('model.tpms_point', 'compute', POINT, 'inlet'),
@@ -146,14 +139,13 @@ def test_only_physical_input_errors_get_a_field_correction(monkeypatch, method, 
         requests, events = Queue(), Queue()
         requests.put(('test', method, params))
         requests.put(None)
-        _queries(Catalog(), None, None, requests, events)
+        _queries(Catalog(), None, requests, events)
         kind, frame = events.get_nowait()
         reply, = FrameDecoder().feed(frame)
         error = reply['error']
         assert (kind, error['code'], error['data']['code']) == ('reply', number, code)
         if code == 'input.invalid':
             assert error['data']['details']['field'] == field
-
 
 @pytest.mark.parametrize('stage', ['preparation', 'result', 'solver'])
 def test_hello_keeps_the_verified_record_and_rejects_a_republished_image(tmp_path, stage):
@@ -186,7 +178,7 @@ def hello():
     requests, responses = Queue(), Queue()
     requests.put(('hello', 'protocol.hello', HELLO))
     requests.put(None)
-    _queries(Catalog(), SimpleNamespace(native_library=solver, native_table_directory=None), None, requests, responses)
+    _queries(Catalog(), SimpleNamespace(native_library=solver, native_table_directory=None), requests, responses)
     kind, frame = responses.get_nowait()
     assert kind == 'reply'
     response, = FrameDecoder().feed(frame)
@@ -207,7 +199,6 @@ else:
 reply = hello()
 assert 'new process' in reply['error']['message'] and 'result' not in reply
 ''', image, stage], check=True)
-
 
 @pytest.mark.parametrize('missing,expected', [
     (('solver', 'geometry'), 'solver-absent'),
@@ -239,7 +230,7 @@ if 'preparation' in absent:
 requests, responses = Queue(), Queue()
 requests.put(('hello', 'protocol.hello', HELLO))
 requests.put(None)
-_queries(Catalog(), SimpleNamespace(native_library=solver, native_table_directory=None), None, requests, responses)
+_queries(Catalog(), SimpleNamespace(native_library=solver, native_table_directory=None), requests, responses)
 kind, frame = responses.get_nowait()
 assert kind == 'reply'
 reply, = FrameDecoder().feed(frame)

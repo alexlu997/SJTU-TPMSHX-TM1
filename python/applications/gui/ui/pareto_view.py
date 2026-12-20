@@ -1,4 +1,3 @@
-"""Interactive Matplotlib Pareto front and mass-objective plot in Style P2."""
 from __future__ import annotations
 
 from dataclasses import dataclass
@@ -38,16 +37,8 @@ _PHASE_LABELS: dict[str, str] = {
 _MASS_X_LABEL = r"← 可行     最大归一化约束残差 $\mathrm{[\%]}$"
 _MASS_Y_LABEL = r"← 更轻     芯体质量 $\mathit{m}\ \mathrm{[kg]}$"
 
-
 @dataclass(frozen=True)
 class ParetoPoint:
-    """Plain-value history point rendered by ``ParetoView``.
-
-    In ``heat_pressure`` mode, ``x`` is mean relative pressure drop
-    ``dP/dP0 [1]`` and ``y`` is mean useful heat gain ``dQ/Q0 [%]``.
-    In ``mass`` mode, ``x`` is ``100 * max_normalized_residual [%]``
-    with the feasible boundary at zero and ``y`` is core mass ``[kg]``.
-    """
 
     index: int
     x: float
@@ -59,10 +50,8 @@ class ParetoPoint:
     verification_status: str = ""
     callout_extra: str = ""
 
-
 def _is_dark(tokens: Mapping[str, Any]) -> bool:
     return QColor(tokens["canvas"]).lightness() < 128
-
 
 def _mpl_rc_overrides(tokens: Mapping[str, Any]) -> dict[str, Any]:
     if sys.platform == "darwin":
@@ -97,10 +86,8 @@ def _mpl_rc_overrides(tokens: Mapping[str, Any]) -> dict[str, Any]:
         "mathtext.default": "regular",
     }
 
-
 def _frac_rect(x: float, y: float, w: float, h: float, total_w: float, total_h: float) -> list[float]:
     return [x / total_w, 1.0 - (y + h) / total_h, w / total_w, h / total_h]
-
 
 def _padded_bounds(
     values: Sequence[float],
@@ -121,15 +108,12 @@ def _padded_bounds(
         span = min_span
     return lo - lo_pad * span, hi + hi_pad * span
 
-
 def _phase_label(phase: str) -> str:
     if not phase:
         return "—"
     return _PHASE_LABELS.get(phase, phase)
 
-
 class _ScopedFigureCanvas(FigureCanvasQTAgg):
-    """Figure canvas that applies Style P2 Matplotlib typography on each draw."""
 
     def __init__(self, figure: Figure, owner: ParetoView) -> None:
         self._owner = owner
@@ -138,7 +122,6 @@ class _ScopedFigureCanvas(FigureCanvasQTAgg):
 
     @property
     def fig(self) -> Figure:
-        """Expose MatplotlibCanvas-compatible ``fig`` attribute for export helpers."""
         return self.figure
 
     def draw(self) -> None:
@@ -151,13 +134,7 @@ class _ScopedFigureCanvas(FigureCanvasQTAgg):
         if w > 50 and h > 50:
             self._owner._redraw(w, h)
 
-
 class ParetoView(QWidget):
-    """Interactive Style P2 Pareto front and mass-objective scatter view.
-
-    Clicking a plotted point updates selection and emits ``point_picked``
-    with the history index. It never loads or modifies a case.
-    """
 
     point_picked = Signal(int)
 
@@ -208,34 +185,27 @@ class ParetoView(QWidget):
 
     @property
     def figure(self) -> Figure:
-        """Return the underlying Matplotlib figure for export or copy."""
         return self._figure
 
     @property
     def fig(self) -> Figure:
-        """Alias for ``figure`` matching MatplotlibCanvas export contracts."""
         return self._figure
 
     @property
     def canvas(self) -> FigureCanvasQTAgg:
-        """Return the embedded Qt Matplotlib canvas."""
         return self._canvas
 
     def draw(self) -> None:
-        """Render the embedded Matplotlib figure synchronously."""
         self._canvas.draw()
 
     def draw_idle(self) -> None:
-        """Schedule an asynchronous redraw of the embedded Matplotlib figure."""
         self._canvas.draw_idle()
 
     @property
     def mode(self) -> str:
-        """Return the active plot mode (``heat_pressure`` or ``mass``)."""
         return self._mode
 
     def selected_index(self) -> int | None:
-        """Return the currently selected history index, or None."""
         return self._selected_index
 
     def set_data(
@@ -256,7 +226,6 @@ class ParetoView(QWidget):
         front_xy: Sequence[tuple[float, float]] | None = None,
         draw_now: bool = False,
     ) -> None:
-        """Replace plotted history records and redraw the chart."""
         if mode is not None:
             if mode not in _VALID_MODES:
                 raise ValueError(f"Unknown ParetoView mode {mode!r}; expected {_VALID_MODES}")
@@ -278,15 +247,12 @@ class ParetoView(QWidget):
         self._redraw(draw_now=draw_now)
 
     def is_interactive(self) -> bool:
-        """Return True when clicking points on the plot is enabled."""
         return self._interactive and bool(self._points)
 
     def set_interactive(self, enabled: bool) -> None:
-        """Enable or disable point picking (disabled while an optimization runs)."""
         self._interactive = bool(enabled)
 
     def set_mode(self, mode: str) -> None:
-        """Switch between ``heat_pressure`` and ``mass`` modes."""
         if mode not in _VALID_MODES:
             raise ValueError(f"Unknown ParetoView mode {mode!r}; expected {_VALID_MODES}")
         if self._mode == mode:
@@ -296,7 +262,6 @@ class ParetoView(QWidget):
         self._redraw()
 
     def set_selected_index(self, index: int | None) -> None:
-        """Select a history index visually without emitting ``point_picked``."""
         valid_ids = {pt.index for pt in self._points}
         target = index if index in valid_ids else None
         if target == self._selected_index:
@@ -307,20 +272,17 @@ class ParetoView(QWidget):
         self._redraw()
 
     def set_compact(self, compact: bool) -> None:
-        """Adjust plot margins and callout font size for compact layouts."""
         if self._compact == compact:
             return
         self._compact = compact
         self._redraw()
 
     def apply_theme(self, tokens: Mapping[str, Any]) -> None:
-        """Apply Style P2 theme tokens and redraw the chart."""
         self._tokens.update(tokens)
         self._figure.patch.set_facecolor(self._tokens["canvas"])
         self._redraw()
 
     def clear(self) -> None:
-        """Remove all plotted points and show the empty state."""
         self._points.clear()
         self._front_xy = ()
         self._selected_index = None
@@ -987,7 +949,6 @@ class ParetoView(QWidget):
             )
 
     def _draw_parametric(self, ax, *, compact: bool) -> None:
-        """Render parametric Pareto, min-mass, or min-volume scatter plots with verification markers."""
         t, dark, pts = self._tokens, _is_dark(self._tokens), self._points
         xs, ys = np.array([p.x for p in pts], dtype=float), np.array([p.y for p in pts], dtype=float)
         is_pareto = self._mode == _MODE_PARAMETRIC_PARETO
@@ -1191,6 +1152,5 @@ class ParetoView(QWidget):
                 ),
             )
         self._canvas.draw_idle()
-
 
 __all__ = ["ParetoPoint", "ParetoView"]

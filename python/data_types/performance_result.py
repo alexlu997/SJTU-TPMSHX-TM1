@@ -1,4 +1,3 @@
-"""Engineering metrics evaluated from a :class:`FieldResult`."""
 from __future__ import annotations
 
 from dataclasses import dataclass, field
@@ -8,7 +7,6 @@ from typing import Mapping
 
 from tm1.data_types.model_refs import freeze_mapping
 from tm1.data_types.metric_spec import METRIC_KINDS, MetricSpec
-
 
 @dataclass(frozen=True)
 class MetricValue:
@@ -27,7 +25,6 @@ class MetricValue:
                 raise ValueError("available metrics require a finite value")
         elif self.value is not None or not self.reason:
             raise ValueError("unavailable metrics require no value and an explicit reason")
-
 
 @dataclass(frozen=True)
 class PerformanceResult:

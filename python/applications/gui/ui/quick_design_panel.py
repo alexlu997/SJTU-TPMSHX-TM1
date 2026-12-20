@@ -1,4 +1,3 @@
-"""Quick Design page, Rule A input drawer, ranked dot plot, peek card, and result tables."""
 from __future__ import annotations
 
 from math import ceil, isfinite
@@ -95,7 +94,6 @@ _TAG_LABELS: dict[str, str] = {
     "min-dP": "最小压损",
 }
 
-
 def _flist(text: str) -> list[float]:
     values = [float(value) for value in text.replace("|", ",").split(",") if value.strip()]
     for value in values:
@@ -103,12 +101,10 @@ def _flist(text: str) -> list[float]:
             raise ValueError(f"候选尺寸须为有限数: {value}")
     return values
 
-
 def _enable_tnum(widget: QWidget) -> None:
     font = widget.font()
     font.setFeature(QFont.Tag("tnum"), 1)
     widget.setFont(font)
-
 
 def _fmt_num(value: Any, fmt: str) -> str:
     if value is None or isinstance(value, bool):
@@ -121,7 +117,6 @@ def _fmt_num(value: Any, fmt: str) -> str:
         return "—"
     return format(num, fmt)
 
-
 def _format_tag_chip(raw_tag: str) -> str:
     prefix = "已完成候选内 "
     if raw_tag.startswith(prefix):
@@ -129,9 +124,7 @@ def _format_tag_chip(raw_tag: str) -> str:
         return prefix + _TAG_LABELS.get(inner, inner)
     return _TAG_LABELS.get(raw_tag, raw_tag)
 
-
 class RichHeaderView(QHeaderView):
-    """Render ISO 80000-1 italic and subscripted rich-text table headers."""
 
     def __init__(self, cols: tuple[tuple[str, str, str], ...], parent: QWidget | None = None):
         super().__init__(Qt.Orientation.Horizontal, parent)
@@ -183,9 +176,7 @@ class RichHeaderView(QHeaderView):
             doc.drawContents(painter)
         painter.restore()
 
-
 class _QdTableDelegate(QStyledItemDelegate):
-    """Paint crisp row hairlines, validity dots, and tag pill chips for the 13-column table."""
 
     def paint(self, painter: QPainter, option, index) -> None:
         theme = get_theme()
@@ -285,9 +276,7 @@ class _QdTableDelegate(QStyledItemDelegate):
         painter.drawText(text_rect, int(align | Qt.AlignmentFlag.AlignVCenter), text)
         painter.restore()
 
-
 class _PillIsland(QFrame):
-    """Floating top-left segmented view switcher styled in Style P2."""
 
     current_changed = Signal(int)
 
@@ -354,9 +343,7 @@ class _PillIsland(QFrame):
         for idx, btn in enumerate(self._buttons):
             btn.setStyleSheet(on_qss if idx == self._current else off_qss)
 
-
 class _SegmentedChoice(QFrame):
-    """Style P2 segmented selector holding ``(label, backend_value)`` pairs directly."""
 
     value_changed = Signal(str)
 
@@ -403,7 +390,6 @@ class _SegmentedChoice(QFrame):
             self.value_changed.emit(self._values[self._current])
 
     def set_label(self, index: int, text: str) -> None:
-        """Update display text without changing the backend value."""
         self._buttons[index].setText(text)
 
     def _apply_style(self) -> None:
@@ -426,9 +412,7 @@ class _SegmentedChoice(QFrame):
         for idx, btn in enumerate(self._buttons):
             btn.setStyleSheet(on_qss if idx == self._current else off_qss)
 
-
 class _PlotWithPeek(QWidget):
-    """Host VolumeDpView with a floating bottom-left DesignPeekCard."""
 
     def __init__(self, plot: VolumeDpView, peek: DesignPeekCard, parent: QWidget | None = None):
         super().__init__(parent)
@@ -452,9 +436,7 @@ class _PlotWithPeek(QWidget):
         super().resizeEvent(event)
         self.position_peek()
 
-
 def _route_args(params: dict[str, Any], output_dir: Path) -> dict[str, Any]:
-    """Map the page inputs to the quick_design.search route arguments."""
     cell, nodes = params.get("cell"), params.get("nodes")
     args = dict(
         cases_file=params["file"], mode=params["mode"], arrangement=params["arrangement"],
@@ -463,7 +445,6 @@ def _route_args(params: dict[str, Any], output_dir: Path) -> dict[str, Any]:
             topologies=nodes["topo"], L_cell_mm=nodes["l"], t_wall_mm=nodes["t"]),
         refine=params["refine"], rho_s_kg_m3=params["rho_s"], k_s_W_mK=params["k_s"],
         prop_model=params["prop_model"], height_m=params["height"],
-        # The desktop bundle has no loky subprocess entry point.
         jobs=1 if getattr(sys, "frozen", False) else -1,
         max_span_m=params["max_span_m"], max_length_m=params["max_length_m"],
         output_dir=str(output_dir),
@@ -473,9 +454,7 @@ def _route_args(params: dict[str, Any], output_dir: Path) -> dict[str, Any]:
         args["df_mode"] = df_mode
     return args
 
-
 class QuickDesignPage(QWidget):
-    """Keep the current design job, feasible table, ranked dot plot, and drawers."""
 
     activity_changed = Signal()
 
@@ -511,14 +490,12 @@ class QuickDesignPage(QWidget):
         return self._key is None
 
     def drawer_tabs(self) -> tuple[tuple[str, QWidget], ...]:
-        """Return ``(title, body_widget)`` pairs mounted into the shell InspectorDrawer."""
         return (
             ("输入", self._input_drawer_body),
             ("所选设计", self._selected_drawer_body),
         )
 
     def header_widgets(self) -> tuple[QWidget, QWidget, QWidget, QWidget]:
-        """Return ``(status_badge, export_btn, cancel_btn, run_btn)`` for workbenchHeader."""
         return (
             self._qd_status_badge,
             self._qd_export_btn,
@@ -527,17 +504,14 @@ class QuickDesignPage(QWidget):
         )
 
     def attach_to_shell(self) -> None:
-        """Mark the page as hosted inside the Style P2 Main_Menu shell."""
         self._shell_attached = True
         self._qd_status.hide()
         self._sync_peek_visibility()
 
     def status_badge_spec(self) -> tuple[str, str]:
-        """Return ``(kind, label)`` for the workbench header status pill."""
         return self._status_kind, self._status_short
 
     def readout_spec(self) -> tuple[list[ReadoutItem], ReadoutNotice | None]:
-        """Return bottom ReadoutStrip items and optional notice."""
         res = self.last_result
         if res is None:
             return [], self._action_notice
@@ -585,7 +559,6 @@ class QuickDesignPage(QWidget):
         return items, notice
 
     def select_view_tab(self, index: int) -> None:
-        """Switch between Feasible Table (0), Volume-dP Dot Plot (1), and Energy Diagnostics (2)."""
         clamped = max(0, min(int(index), 2))
         self._view_pill.set_current_index(clamped, emit=False)
         self._view_stack.setCurrentIndex(clamped)
@@ -595,12 +568,10 @@ class QuickDesignPage(QWidget):
             self._sync_peek_visibility()
 
     def on_drawer_visibility_changed(self, opened: bool) -> None:
-        """Hide the floating peek card when the drawer is open; show it when closed."""
         self._drawer_open = bool(opened)
         self._sync_peek_visibility()
 
     def set_compact(self, compact: bool) -> None:
-        """Adjust Rule A input column width for compact viewports."""
         compact = bool(compact)
         if self._compact == compact:
             return
@@ -724,7 +695,6 @@ class QuickDesignPage(QWidget):
 
     @Slot()
     def transfer_to_parametric_bo(self) -> None:
-        """Pass the selected Quick Design candidate as initial values into parametric 3D BO."""
         from .parametric_opt_state import build_quick_to_bo_seed
         from .window_config import fluid_types_from_window
 
@@ -842,7 +812,6 @@ class QuickDesignPage(QWidget):
             self._window.dialogs.notify(error["message"], kind="warn", duration_ms=5000)
 
     def _job_state(self, data):
-        """Show the terminal outcome from the saved record, or the job error when no record exists."""
         state = data["state"]
         if state not in ("completed", "cancelled", "failed", "interrupted"):
             return
@@ -991,7 +960,6 @@ class QuickDesignPage(QWidget):
         self._set_status(f"错误: {message}{retained}", kind="err", short_text="运行失败")
 
     def _gather_inputs(self) -> dict:
-        """Read the visible controls directly from the Quick Design page."""
         def positive(attr: str, label: str, divisor: float = 1.0) -> float:
             try:
                 value = float(getattr(self, attr).text()) / divisor
@@ -1048,7 +1016,6 @@ class QuickDesignPage(QWidget):
         return params
 
     def _fill_table(self, feasible, *, partial: bool = False):
-        """Show feasible designs in order of increasing volume."""
         from tm1.applications.design.report import warning_text
         from tm1.applications.design.select import pareto_tags
 
@@ -1291,7 +1258,6 @@ class QuickDesignPage(QWidget):
             appearance.select_drawer_tab("qd", 1, open_drawer=True)
 
     def _fill_energy_table(self, results):
-        """Show existing final-case diagnostics for all completed candidates."""
         from tm1.applications.design.report import cid
 
         rows = []
@@ -1472,7 +1438,6 @@ class QuickDesignPage(QWidget):
         root.setContentsMargins(0, 0, 0, 0)
         root.setSpacing(0)
 
-        # ── Header controls (mounted into workbenchHeader by Main_Menu) ──
         self._qd_status_badge = QPushButton("就绪", self)
         self._qd_status_badge.setFixedHeight(28)
         self._qd_status_badge.setFocusPolicy(Qt.FocusPolicy.NoFocus)
@@ -1523,7 +1488,6 @@ class QuickDesignPage(QWidget):
         btn_run.clicked.connect(self.submit)
         self._qd_run_btn = btn_run
 
-        # ── Top-left pill view switcher ──
         pill_row = QHBoxLayout()
         pill_row.setContentsMargins(14, 6, 14, 2)
         pill_row.setSpacing(8)
@@ -1533,11 +1497,9 @@ class QuickDesignPage(QWidget):
         pill_row.addStretch(1)
         root.addLayout(pill_row)
 
-        # ── View stack (0: 13-col table, 1: ranked dot plot + peek, 2: energy diagnostics) ──
         self._view_stack = QStackedWidget()
         self._view_stack.setStyleSheet("background: transparent;")
 
-        # View 0: Full-width 13-column feasible table (F11)
         table_wrap = QWidget()
         table_wrap.setStyleSheet("background: transparent;")
         tw_lay = QVBoxLayout(table_wrap)
@@ -1574,7 +1536,6 @@ class QuickDesignPage(QWidget):
         tw_lay.addWidget(tbl, 1)
         self._view_stack.addWidget(table_wrap)
 
-        # View 1: Ranked Volume-dP dot plot + floating bottom-left DesignPeekCard (F12/F13)
         self.volume_dp_view = VolumeDpView(bottom_pad=152, tokens=t)
         self.volume_dp_view.design_picked.connect(self._select_feasible_row)
         self.peek_card = DesignPeekCard(None, shadow=True, tokens=t)
@@ -1583,7 +1544,6 @@ class QuickDesignPage(QWidget):
         self._plot_host = _PlotWithPeek(self.volume_dp_view, self.peek_card)
         self._view_stack.addWidget(self._plot_host)
 
-        # View 2: Energy diagnostics table
         energy_page = QWidget()
         energy_page.setStyleSheet("background: transparent;")
         energy_layout = QVBoxLayout(energy_page)
@@ -1620,7 +1580,6 @@ class QuickDesignPage(QWidget):
 
         root.addWidget(self._view_stack, 1)
 
-        # ── Build Rule A Input Drawer Body (F13) ──
         self._input_drawer_body = QWidget(self)
         self._input_drawer_body.setStyleSheet("background: transparent;")
         in_lay = QVBoxLayout(self._input_drawer_body)
@@ -1743,7 +1702,6 @@ class QuickDesignPage(QWidget):
             )
         )
 
-        # Auto search range band
         topo_row = QWidget()
         topo_row.setFixedWidth(_FIELD_WIDTH_DESKTOP)
         topo_row.setStyleSheet("background: transparent;")
@@ -1782,7 +1740,6 @@ class QuickDesignPage(QWidget):
         )
         self._style_input(le_t)
 
-        # Unlabeled ToggleSwitch (Round 18 B6: tooltip only, no 'warm-start' text).
         chk_refine = ToggleSwitch(checked=False, tokens=t)
         chk_refine.setToolTip(
             "对枚举最优件再做连续 (L, t) Nelder-Mead 精修（warm-start），使用串行局部搜索。"
@@ -1805,7 +1762,6 @@ class QuickDesignPage(QWidget):
         )
         in_lay.addWidget(auto_group)
 
-        # Fixed cell band
         combo_cell_topo = QComboBox()
         combo_cell_topo.addItems(["Diamond", "Gyroid"])
         combo_cell_topo.setFixedHeight(28)
@@ -1844,7 +1800,6 @@ class QuickDesignPage(QWidget):
 
         seg_mode.value_changed.connect(_on_mode_changed)
 
-        # Selected design drawer tab (Tab 1)
         self._selected_drawer_body = QWidget(self)
         self._selected_drawer_body.setStyleSheet("background: transparent;")
         sel_lay = QVBoxLayout(self._selected_drawer_body)
@@ -1887,7 +1842,6 @@ class QuickDesignPage(QWidget):
         )
         root.addWidget(lbl_status)
 
-        # Visible control attributes
         self.le_qd_file = le_file
         self.mode_selector = seg_mode
         self.arrangement_selector = seg_arr

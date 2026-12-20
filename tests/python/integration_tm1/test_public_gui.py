@@ -1,4 +1,3 @@
-"""Actual Qt Compute entry, numerical modules, rendering and CSV export."""
 import csv
 import json
 from dataclasses import asdict
@@ -16,7 +15,6 @@ from tests.python.integration_tm1.integration_support import baseline_config, AI
 from tests.python.cases_3d import small_air_config
 from tm1.applications.gui.ui.window_config import LINE_EDITS
 from tm1.data_types.compute_config import bc_to_dict
-
 
 def apply_config(window, config):
     edits = {widget: str(value) for widget, spec in LINE_EDITS.items()
@@ -47,7 +45,6 @@ def apply_config(window, config):
                 'chk_allow_extrap': config.extrap.allow}))
     _fill_inlets(window)
 
-
 def test_shanghai_uniform_inlet_is_explicit_and_preserved_by_preset(win):
     from tm1.applications.gui.ui.window_config import config_from_window
     win._apply_shanghai_defaults()
@@ -57,7 +54,6 @@ def test_shanghai_uniform_inlet_is_explicit_and_preserved_by_preset(win):
     preset = win.case_files.capture_current_preset('Shanghai uniform inlet')
     win.case_files.apply_user_preset(preset)
     assert config_from_window(win).bc_B.uniform_inlet_2d
-
 
 def test_shanghai_recommended_grid_and_manual_preset_roundtrip(win):
     from tm1.physical_models.grid import SHANGHAI_GRID_2D, SHANGHAI_GRID_3D
@@ -81,7 +77,6 @@ def test_shanghai_recommended_grid_and_manual_preset_roundtrip(win):
     win.case_files.apply_user_preset(saved)
     assert win.combo_grid.currentData() is False  # files without port refinement keep their mesh
 
-
 @pytest.mark.parametrize('shape', [1, 2], ids=['hexagon', 'octagon'])
 @pytest.mark.parametrize('dimension', [2, 3])
 def test_saved_polygon_cannot_replace_the_current_compute_case(win, monkeypatch, shape, dimension):
@@ -101,7 +96,6 @@ def test_saved_polygon_cannot_replace_the_current_compute_case(win, monkeypatch,
     assert str(error.value) == DOMAIN_SHAPE_NOTICE
     assert asdict(config_from_window(win)) == before
     assert win.single_run.is_idle()
-
 
 @pytest.mark.slow
 @pytest.mark.parametrize('dimension', [2, 3])
@@ -135,7 +129,6 @@ def test_real_gui_compute_drafts_units_and_export(win, monkeypatch, tmp_path, di
         win.single_run.submit()
         _wait_for(lambda: started or errors)
         assert started, errors
-        # Edit a new draft while the actual accepted run is in its worker.
         win.combo_dim.setCurrentIndex(0 if dimension == 3 else 1)
         win.combo_dirA.setCurrentIndex(1)
         win.le_Nx.setText('99')
@@ -182,8 +175,6 @@ def test_real_gui_compute_drafts_units_and_export(win, monkeypatch, tmp_path, di
     win.workbench.switch_tab('temp')
     from PySide6.QtWidgets import QApplication
     QApplication.processEvents()
-    # Solver notices now live in the status card and the user-opened
-    # diagnostics dialog, rather than a blocking "Solver Warnings" popup.
     diagnostic_views = []
     original_dialog_exec = QDialog.exec
     def inspect_diagnostics(dialog):

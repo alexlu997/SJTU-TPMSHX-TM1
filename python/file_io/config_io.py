@@ -1,8 +1,6 @@
-"""Safe YAML/JSON ComputeConfig loading, separate from prepared Case files."""
 from pathlib import Path
 
 from .text_file import read_json, write_json as write_json
-
 
 def load_config(path):
     from tm1.data_types.compute_config import ComputeConfig

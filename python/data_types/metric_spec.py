@@ -1,4 +1,3 @@
-"""Explicit metric meaning for backend-independent postprocessing."""
 from __future__ import annotations
 
 from dataclasses import dataclass
@@ -18,9 +17,7 @@ _CORE_UNITS = {
     'energy_imbalance_rel': ('1',), 'Re': ('1',),
 }
 
-
 def full_metric_version(name: str) -> str:
-    """Current full-compute definitions; approximation modes retain their own."""
     if name in ('dP_A', 'dP_B', 'P_out_A', 'P_out_B'):
         return 'pressure_face_v1'
     if name in ('Q', 'Q_A', 'Q_B', 'Q_richardson_A', 'Q_richardson_B',
@@ -28,7 +25,6 @@ def full_metric_version(name: str) -> str:
                 'energy_imbalance_rel'):
         return 'native_boundary_v1'
     return 'three_module_v1'
-
 
 @dataclass(frozen=True)
 class MetricSpec:

@@ -1,4 +1,3 @@
-"""Normalize a saved 3D case before the solver borrows its fields."""
 from collections.abc import Mapping
 import math
 import os
@@ -17,19 +16,15 @@ _FLUIDS = ('air', 'water', 'sco2', 'co2')
 _ALGORITHMS = ('legacy_h_fou', 'temperature_fou', 'temperature_sou')
 _SIZE_MAX = sys.maxsize * 2 + 1
 
-
 def number(value):
     return real_scalar(value, allow_nonfinite=True)
-
 
 def _iteration_count(value, *, zero=False):
     return bounded_index(value, _SIZE_MAX, 'SIMPLE count is outside native size_t bounds',
                          minimum=0 if zero else 1)
 
-
 def _grid_count(value):
     return bounded_index(value, _SIZE_MAX, 'grid count must be within size_t')
-
 
 def _field(value, expected=None):
     arr = array(value)
@@ -37,13 +32,10 @@ def _field(value, expected=None):
         arr = np.broadcast_to(arr, expected)
     return np.require(arr, requirements=['C', 'A'])
 
-
 def _opening_mask(value):
     return np.require(np.asarray(value, dtype=np.float64), requirements=['C', 'A'])
 
-
 def mesh_shape(case, module):
-    """Check native 3D mesh inputs before using their physical grid dimensions."""
     def aligned(a):
         return (isinstance(a, np.ndarray) and a.dtype == np.float64 and a.dtype.isnative
                 and a.flags.c_contiguous and a.flags.aligned)
@@ -88,12 +80,10 @@ def mesh_shape(case, module):
         pass
     return None
 
-
 def _nu(settings):
     return (settings.mode == 'experimental',
             tuple(None if x is None else number(x) for x in (settings.alpha_D, settings.alpha_G)),
             settings.parameter_version, settings.source, settings.applicability)
-
 
 def _ranges(rows):
     values = []
@@ -112,7 +102,6 @@ def _ranges(rows):
         values.append(record)
     return values
 
-
 def _port(config):
     if config is None:
         return dict(direction=0, active=False, ends=((None, None, None, None), (None, None, None, None)))
@@ -126,9 +115,7 @@ def _port(config):
     )
     return dict(direction=count(config.get('dir', 0), name='dir'), active=True, ends=ends)
 
-
 def admit_options(cfg):
-    """Validate early energy, model-h, convergence, and flow-admission options."""
     options = {}
     if 'enthalpy_algorithm' in cfg or 'enthalpy_temperature_tol_K' in cfg:
         algorithm = cfg.get('enthalpy_algorithm', 'temperature_sou')
@@ -167,9 +154,7 @@ def admit_options(cfg):
     options['use_anderson'] = bool(cfg.get('use_anderson', False))
     return options
 
-
 def _uses_coupled_model_h(cfg, options):
-    """Return True when the 3D thermal route executes coupled Model-H Newton-GMRES (including Nz=1)."""
     prepared = cfg['prepared']
     solve_b = cfg.get('fluid_B_cfg') is not None
     true_h = solve_b and (
@@ -181,9 +166,7 @@ def _uses_coupled_model_h(cfg, options):
     force_cc = options.get('force_cell_centered', True)
     return (not true_h) and (nz == 1 or (var_rho_cp and solve_b and conservative) or ((not conservative) and force_cc))
 
-
 def run_controls(options, cfg):
-    """Add optional 3D solver controls to ``options`` after input admission."""
     prepared = cfg['prepared']
     outer = prepared['max_outer']
     if outer is not None:
@@ -244,14 +227,10 @@ def run_controls(options, cfg):
             options[target] = number(cfg[source])
     return options
 
-
 def request(cfg):
-    """Keep optional 3D run controls absent until the native stage selects defaults."""
     return run_controls(admit_options(cfg), cfg)
 
-
 def pack_input(case, shape, cell_mm, nu):
-    """Build the core 3D geometry, field, side, and source buffers before run controls."""
     cfg = case.parameters
     prepared = cfg['prepared']
     grid = case.grid
@@ -261,7 +240,6 @@ def pack_input(case, shape, cell_mm, nu):
     if topology not in (0, 1):
         raise ValueError(f"unsupported sCO2 Nu topology {cfg['tpms_type']!r} (code {topology})")
     if nu.mode == 'experimental':
-        # Reject an unrepresentable saved coefficient before packing the remaining controls.
         number((nu.alpha_D, nu.alpha_G)[topology])
     widths = tuple(_field(grid['d' + axis]) for axis in 'xyz')
     thermal = cfg['thermal_geometry']
@@ -336,9 +314,7 @@ def pack_input(case, shape, cell_mm, nu):
         sources=sources,
     )
 
-
 def _verify_packed_sides(case, sides, shape, *, fields=None):
-    """Verify packed side inputs match validated case scale-field, K_m2, and water-scalar contracts."""
     from tm1.data_types.persistence_validation import forchheimer_scale_digest
     from tm1.model_configs.model_parameters import load_preparation_df_parameters
 
@@ -399,9 +375,7 @@ def _verify_packed_sides(case, sides, shape, *, fields=None):
     if not math.isclose(number(side_b['scales'][1]), water_sf, rel_tol=1e-12, abs_tol=1e-15):
         raise ValueError('packed side B scale_F disagrees with calibrated hx.sf.water.Gyroid')
 
-
 def finish_saved_case(case, data, cell_mm, wall_mm, nu):
-    """Attach saved-case evidence, model resources, and axis maps after run controls."""
     from tm1.data_types.persistence_validation import validate_forchheimer_scale_field
 
     validate_forchheimer_scale_field(case, data['shape'])
@@ -488,11 +462,5 @@ def finish_saved_case(case, data, cell_mm, wall_mm, nu):
         inlet_recorded='applicability_inputs' in case.metadata,
     )
 
-
 def saved_case(case, shape, cell_mm, wall_mm, nu):
-    """Build the normalized dictionary for tests and support tools only.
-
-    Production code calls ``pack_input``, ``run_controls``, and
-    ``finish_saved_case`` separately to preserve error order.
-    """
     return finish_saved_case(case, pack_input(case, shape, cell_mm, nu), cell_mm, wall_mm, nu)

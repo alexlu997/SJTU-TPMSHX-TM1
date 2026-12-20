@@ -1,11 +1,9 @@
-"""Quick-design reduction also runs in the minimal postprocess install."""
 from dataclasses import replace
 
 import numpy as np
 
 from tm1.data_types.field_result import FieldResult
 from tm1.postprocess.api import evaluate
-
 
 def test_quick_native_duty_pressure_and_unconverged_state():
     result = FieldResult(

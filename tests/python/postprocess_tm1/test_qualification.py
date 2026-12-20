@@ -1,4 +1,3 @@
-"""Common qualification preserves failure, missing evidence and saved state."""
 from dataclasses import replace
 import json
 import subprocess
@@ -15,7 +14,6 @@ from tm1.file_io.result_io import load_result, save_result
 from tm1.postprocess.api import evaluate_qualification
 from tests.python.postprocess_tm1.test_applicability import result_with_evidence
 from tests.python.postprocess_tm1.test_physical_balance import sample_result
-
 
 def qualified_result(dimension=3):
     result = sample_result(dimension)
@@ -44,13 +42,11 @@ def qualified_result(dimension=3):
                        axes=tuple('xyz'[:dimension]), location='cell', state='last thermal solve')
                        for name in fields}, run_status=dict(execution='completed', converged=True))
 
-
 def required_metrics(dimension=3):
     power_unit = 'W' if dimension == 3 else 'W/m'
     return {name: MetricValue(value, MetricSpec(name, unit)) for name, value, unit in (
         ('Q', 0., power_unit), ('Q_B', 0., power_unit), ('dP_A', 1., 'Pa'), ('dP_B', 1., 'Pa'),
         ('T_out_A', 330., 'K'), ('T_out_B', 330., 'K'))}
-
 
 def test_complete_evidence_keeps_independent_conclusions():
     result = qualified_result()
@@ -63,7 +59,6 @@ def test_complete_evidence_keeps_independent_conclusions():
     assert quality['optimization']['passed'] is True
     assert quality['optimization']['deferred'] == []
     json.dumps(quality, allow_nan=False)
-
 
 @pytest.mark.parametrize('dimension', [2, 3])
 @pytest.mark.parametrize('name', ['Ta', 'Tb', 'Ts', 'P_report_A', 'ucA'])
@@ -81,7 +76,6 @@ def test_actual_raw_fields_override_saved_convergence(dimension, name, value):
     assert quality['convergence']['passed'] is False
     assert quality['design']['eligible'] is quality['optimization']['passed'] is False
 
-
 @pytest.mark.parametrize('name', ['Ta', 'Tb', 'Ts'])
 def test_missing_raw_temperature_does_not_gain_qualification(name):
     result = qualified_result()
@@ -91,7 +85,6 @@ def test_missing_raw_temperature_does_not_gain_qualification(name):
     assert quality['convergence']['raw_fields'][name] is None
     assert quality['convergence']['passed'] is None
     assert quality['design']['eligible'] is quality['optimization']['passed'] is None
-
 
 @pytest.mark.parametrize('name', ['Ta', 'Tb', 'Ts'])
 def test_recorded_fine_temperature_is_checked(name):
@@ -103,7 +96,6 @@ def test_recorded_fine_temperature_is_checked(name):
     assert quality['convergence']['raw_fields']['fine.' + name] is False
     assert quality['convergence']['passed'] is False
     assert quality['design']['eligible'] is quality['optimization']['passed'] is False
-
 
 @pytest.mark.parametrize('name', ['Ta', 'Tb', 'Ts'])
 @pytest.mark.parametrize('missing', ['absent', 'none'])
@@ -124,7 +116,6 @@ def test_missing_fine_temperature_stays_unverified_after_archive(tmp_path, name,
     assert quality['design']['eligible'] is quality['optimization']['passed'] is None
     assert evaluate(restored).qualification['convergence']['status'] == 'unverified'
 
-
 def test_display_and_diagnostic_nan_remain_readable_without_changing_qualification(tmp_path):
     result = qualified_result()
     metadata = mutable_data(result.metadata)
@@ -139,7 +130,6 @@ def test_display_and_diagnostic_nan_remain_readable_without_changing_qualificati
     assert quality['convergence']['passed'] is True
     assert quality['design']['eligible'] is quality['optimization']['passed'] is True
     assert 'Ta_display' not in quality['convergence']['raw_fields']
-
 
 @pytest.mark.parametrize('damage,section,expected', [
     ('range', 'applicability', False), ('missing_range', 'applicability', None),
@@ -192,8 +182,6 @@ def test_no_promotion_from_a_partial_or_failed_gate(damage, section, expected, f
     assert quality['metrics']['passed'] is True
     assert quality['optimization']['passed'] is (True if damage == 'sco2' else expected)
 
-
-
 @pytest.mark.parametrize('mode', ['true_h', 'conservative_energy', 'model_h'])
 @pytest.mark.parametrize('fine', [None, {}])
 def test_only_routes_with_refinement_require_fine_heat_evidence(mode, fine):
@@ -213,14 +201,12 @@ def test_only_routes_with_refinement_require_fine_heat_evidence(mode, fine):
     assert quality['physical']['passed'] is (None if mode == 'model_h' else True)
     assert quality['design']['eligible'] is (None if mode == 'model_h' else True)
 
-
 def test_missing_and_unavailable_metrics_are_distinct():
     result, metrics = qualified_result(), required_metrics()
     del metrics['dP_A']
     assert evaluate_qualification(result, metrics)['metrics']['passed'] is None
     metrics['dP_A'] = MetricValue(None, MetricSpec('dP', 'Pa'), 'invalid', 'bad pressure state')
     assert evaluate_qualification(result, metrics)['metrics']['passed'] is False
-
 
 def test_historical_metrics_read_without_a_fabricated_qualification(tmp_path):
     result = qualified_result()
@@ -231,8 +217,6 @@ def test_historical_metrics_read_without_a_fabricated_qualification(tmp_path):
     path.write_text(json.dumps(payload))
     assert not load_metrics(path).qualification
 
-
-
 @pytest.mark.parametrize('change', [dict(definition='future'), dict(source_result_id='other')])
 def test_qualification_rejects_unknown_version_or_wrong_source(change):
     result, metrics = qualified_result(), required_metrics()
@@ -240,7 +224,6 @@ def test_qualification_rejects_unknown_version_or_wrong_source(change):
     quality.update(change)
     with pytest.raises(ValueError, match='qualification version or source'):
         PerformanceResult('metrics', result.result_id, metrics, quality)
-
 
 @pytest.mark.parametrize('fluid', ['air', 'sco2'])
 def test_saved_new_process_verdict_needs_no_solver_or_eos(tmp_path, fluid):
@@ -267,12 +250,10 @@ for prefix in ('tm1.solvers', 'tm1.preprocess', 'CoolProp', 'numba', 'PySide6'):
 ''', str(result_path), str(metric_path)], text=True, capture_output=True, timeout=30)
     assert child.returncode == 0, child.stderr
 
-
 def _true_h_balance():
     return dict(converged=True, enthalpy_clip_counts={'total': [0, 0]},
         effective_settings={'coupled_energy_tol': .001, 'equation_energy_tol': .001},
         coupled_energy_balance={'ratio': .0002}, equation_energy_balance={'ratio': .0003})
-
 
 @pytest.mark.parametrize('dimension', [2, 3])
 @pytest.mark.parametrize('mode', ['true_h', 'conservative_energy'])
@@ -302,7 +283,6 @@ def test_true_h_common_verdict_keeps_native_energy_gates(dimension, mode, damage
         gates = [row for row in checks if row[0].startswith('true-h')]
         assert len(gates) == 4 and all(type(passed) is bool for _, passed in gates)
         assert all(passed for _, passed in gates) == (damage is None)
-
 
 @pytest.mark.parametrize('name,ratio,tolerance,passed,design_status', [
     ('coupled', .002, .5, None, 'unverified'),

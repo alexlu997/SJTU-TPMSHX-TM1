@@ -1,10 +1,8 @@
-"""Physical schema checks at portable file trust boundaries."""
 from collections.abc import Mapping
 import hashlib
 import math
 
 import numpy as np
-
 
 def grid_axes(grid):
     dimension = grid.get('dimension')
@@ -14,7 +12,6 @@ def grid_axes(grid):
     if tuple(grid.get('axis_order', ())) != axes:
         raise ValueError('persisted physical grid axis order is invalid')
     return axes
-
 
 def validate_grid(grid):
     shape = []
@@ -27,13 +24,11 @@ def validate_grid(grid):
         shape.append(len(widths))
     return tuple(shape)
 
-
 def validate_axis_permutation(axis, side):
     solver_axes = (axis['cross1_real_axis'], axis['stream_real_axis'], axis['cross2_real_axis'])
     if (sorted(solver_axes) != [0, 1, 2]
             or tuple(axis['solver_to_real_perm']) != tuple(solver_axes.index(i) for i in range(3))):
         raise ValueError(f'prepared fluid {side} axis permutation disagrees with physical axes')
-
 
 def validate_thermal_geometry(data, shape):
     def check_geometry(geometry, expected):
@@ -57,17 +52,13 @@ def validate_thermal_geometry(data, shape):
             values = np.asarray(values)
             if values.shape != (4,) or not np.all(np.isfinite(values) & (values > 0)):
                 raise ValueError('invalid prepared asymmetric geometry')
-    # Historical cases may contain these unused initial fields. New preparation
-    # omits them; keep validating archived fields when they are present.
     for values in data.get('air_bulk_hv', {}).values():
         values = np.asarray(values)
         if values.shape != shape or not np.all(np.isfinite(values) & (values >= 0)):
             raise ValueError('invalid prepared bulk heat transfer field')
 
-
 def _is_air_fluid(fluid):
     return isinstance(fluid, str) and fluid.strip().lower() == 'air'
-
 
 def _check_fluid_sides(mapping):
     from tm1.data_types.compute_config import validate_air_inlet_pressure
@@ -75,11 +66,9 @@ def _check_fluid_sides(mapping):
         fluid = mapping.get('fluid_' + side)
         if not isinstance(fluid, Mapping):
             continue
-        # Match ComputeConfig/FluidConfig decoding: omitted 'type' defaults to 'air'.
         fluid_type = fluid['type'] if 'type' in fluid else 'air'
         if _is_air_fluid(fluid_type):
             validate_air_inlet_pressure(fluid.get('P_in_Pa'), side=side, field=f'fluid_{side}.P_in_Pa')
-
 
 def _check_quick_sides(mapping):
     from tm1.data_types.compute_config import validate_air_inlet_pressure
@@ -88,13 +77,7 @@ def _check_quick_sides(mapping):
         if _is_air_fluid(mapping.get(fluid_key)):
             validate_air_inlet_pressure(mapping.get(pressure_key), side=side, field=pressure_key)
 
-
 def validate_case_air_pressures(case):
-    """Reject saved cases whose executed parameters set air inlet pressure at or above the limit.
-
-    ``config_snapshot`` is provenance only per the 2D, 3D, and Quick Design
-    contracts and is not checked here.
-    """
     from tm1.data_types.compute_config import validate_air_inlet_pressure
     parameters = getattr(case, 'parameters', None)
     if not isinstance(parameters, Mapping):
@@ -110,15 +93,11 @@ def validate_case_air_pressures(case):
     if isinstance(operating, Mapping):
         _check_quick_sides(operating)
 
-
 def forchheimer_scale_digest(values) -> str:
-    """Return the little-endian float64 SHA-256 digest of a per-cell scale field."""
     return hashlib.sha256(np.ascontiguousarray(values, dtype='<f8').tobytes()).hexdigest()
-
 
 def _is_real_number(value) -> bool:
     return not isinstance(value, bool) and isinstance(value, (int, float)) and math.isfinite(float(value))
-
 
 def _hx_df_rules():
     from tm1.model_configs.model_parameters import load_preparation_df_parameters
@@ -131,7 +110,6 @@ def _hx_df_rules():
         float(hx['geometry_mm'][0]),
         float(hx['geometry_mm'][1]),
     )
-
 
 _MISSING = object()
 
@@ -146,7 +124,6 @@ _EXPECTED_GEOM_APP: dict[str, str] = {
     'graded_lt_sensitivity': 'graded-lt-sensitivity',
 }
 
-
 def _check_hx_source_mapping(src, expected_campaign: str, label: str, issues: list[str]) -> bool:
     if not isinstance(src, Mapping):
         return False
@@ -158,14 +135,11 @@ def _check_hx_source_mapping(src, expected_campaign: str, label: str, issues: li
         issues.append(f'{label} requires campaign={expected_campaign!r}')
     return scope == 'HX-effective' and campaign == expected_campaign
 
-
 def _is_array_descriptor(value) -> bool:
     return (not isinstance(value, np.ndarray) and type(value).__name__ == 'ArrayDescriptor'
             and hasattr(value, 'shape') and hasattr(value, 'dtype'))
 
-
 def _parse_bounds_mapping(value, *, allow_unordered: bool = False) -> tuple[float, float] | None:
-    """Parse a required {min, max} float summary mapping; reject scalars, booleans, and None."""
     if not isinstance(value, Mapping):
         return None
     lo, hi = value.get('min'), value.get('max')
@@ -176,13 +150,11 @@ def _parse_bounds_mapping(value, *, allow_unordered: bool = False) -> tuple[floa
         return None
     return flo, fhi
 
-
 def _bounds_close(a: tuple[float, float], b: tuple[float, float], *, rel_tol: float = 1e-12, abs_tol: float = 1e-15) -> bool:
     return (
         math.isclose(a[0], b[0], rel_tol=rel_tol, abs_tol=abs_tol)
         and math.isclose(a[1], b[1], rel_tol=rel_tol, abs_tol=abs_tol)
     )
-
 
 def _check_unit_scale(src, key: str, label: str, issues: list[str], *, required: bool = False) -> None:
     if not isinstance(src, Mapping):
@@ -195,17 +167,13 @@ def _check_unit_scale(src, key: str, label: str, issues: list[str], *, required:
     if not (_is_real_number(val) and math.isclose(float(val), 1.0, rel_tol=0.0, abs_tol=1e-15)):
         issues.append(f'{label}.{key} must equal 1.0')
 
-
 def _check_unit_scale_k(src, label: str, issues: list[str], *, required: bool = False) -> None:
     _check_unit_scale(src, 'scale_K', label, issues, required=required)
-
 
 def _check_unit_scale_f(src, label: str, issues: list[str], *, required: bool = False) -> None:
     _check_unit_scale(src, 'scale_F', label, issues, required=required)
 
-
 def _extract_grid_widths(grid, params, shape) -> tuple[np.ndarray, np.ndarray, np.ndarray] | None:
-    """Return physical (dx, dy, dz) width vectors from grid or prepared.axes.A."""
     if isinstance(grid, Mapping) and all(('d' + axis) in grid for axis in ('x', 'y', 'z')):
         widths = tuple(np.asarray(grid['d' + axis], dtype=np.float64) for axis in ('x', 'y', 'z'))
         if (all(w.ndim == 1 and w.size > 0 and np.all(np.isfinite(w) & (w > 0)) for w in widths)
@@ -228,7 +196,6 @@ def _extract_grid_widths(grid, params, shape) -> tuple[np.ndarray, np.ndarray, n
                 return slots[0], slots[1], slots[2]
     return None
 
-
 def _audit_study_rule_c_core(
     params,
     design,
@@ -247,7 +214,6 @@ def _audit_study_rule_c_core(
     is_result: bool = False,
     is_completed: bool = True,
 ) -> tuple[str | None, bool, bool, list[str]]:
-    """Audit Layer A (graded study) and Layer B (per-cell Rule C) provenance invariants."""
     raw_params = params
     params = raw_params if isinstance(raw_params, Mapping) else {}
     design = design if isinstance(design, Mapping) else {}
@@ -273,7 +239,6 @@ def _audit_study_rule_c_core(
             snap_flags = raw_snap_flags
         else:
             issues.append('config_snapshot.flags must be a mapping when present')
-    # R3-H1: preserve explicit key presence so explicit None/non-mapping parent rows never bypass validation.
     if is_result and effective_settings is not _MISSING and not isinstance(effective_settings, Mapping):
         issues.append('effective_settings must be a mapping when present')
     if is_result and df_meta is not _MISSING and not isinstance(df_meta, Mapping):
@@ -422,7 +387,6 @@ def _audit_study_rule_c_core(
             )
         study_kind = inferred or 'graded_t'
 
-    # H1 / R2-H1: cross-check CaseData config_snapshot.flags against parameters (reject contradictions only).
     if snap_flags is not None:
         for flag_key, param_val in (
             ('per_cell_hx_transfer', raw_per_cell),
@@ -434,7 +398,6 @@ def _audit_study_rule_c_core(
             if type(snap_val) is bool and type(param_val) is bool and snap_val is not param_val:
                 issues.append(f'config_snapshot.flags.{flag_key} disagrees with parameters.{flag_key}')
 
-    # H1 / R2-H1: require and cross-check FieldResult effective_settings.study_execution against parameters.
     if is_result and is_completed:
         if eff_map is None:
             issues.append('completed graded study results require effective_settings mapping')
@@ -451,7 +414,6 @@ def _audit_study_rule_c_core(
     elif has_eff_study and not isinstance(eff_study, Mapping):
         issues.append('effective_settings.study_execution must be a mapping')
 
-    # R2-M2 / R3-L1: reject corrupted parent containers and detect dual-side execution evidence.
     if raw_df_app is not None and not isinstance(raw_df_app, Mapping):
         issues.append('parameters.df_application must be a mapping')
     elif isinstance(raw_df_app, Mapping):
@@ -522,7 +484,6 @@ def _audit_study_rule_c_core(
         'graded_lt_sensitivity': 'graded_lt_sensitivity_study',
     }[study_kind]
 
-    # Layer A: explicit graded study invariants (covers both cfd_smooth and Rule C).
     if (shape is not None and len(shape) != 3) or (grid_dimension is not None and grid_dimension != 3):
         issues.append(f'{study_label} requires a 3D case or result')
     if not isinstance(params.get('continuous_field'), Mapping):
@@ -530,7 +491,6 @@ def _audit_study_rule_c_core(
     if params.get('delta_levelset', 0.0) != 0.0 or params.get('zone_grid_cells'):
         issues.append(f'{study_label} requires delta_levelset=0 and no discrete zone_grid_cells')
 
-    # M1 / R3-M1: strict df_mode and allowed topology on ALL study modes (header/descriptor and full paths).
     expected_df_mode = 'experimental' if layer_b else 'cfd_smooth'
     if params.get('df_mode') != expected_df_mode:
         issues.append(f'{study_label} requires parameters.df_mode={expected_df_mode!r}')
@@ -552,14 +512,12 @@ def _audit_study_rule_c_core(
         validate_uniform_graded_t_mm,
     )
 
-    # M2: validate continuous_field layout, bounds, and every control against [4, 8] x [0.3, 0.6] mm.
     cf = params.get('continuous_field')
     if isinstance(cf, Mapping):
         cf_err = validate_continuous_field_spec(cf, is_3d=True)
         if cf_err is not None:
             issues.append(cf_err)
 
-    # L1 + M2: evaluate control tolerances in raw mm from study_reference_geometry_mm, checking SI separately.
     l_cell_m = params.get('L_cell_m')
     t_wall_m = params.get('t_wall_m')
     raw_study_ref = params.get('study_reference_geometry_mm')
@@ -614,8 +572,6 @@ def _audit_study_rule_c_core(
         if not layer_b:
             issues.append('graded_lt_sensitivity_study requires per_cell_hx_transfer=True')
 
-    # M3: require L_field_m and t_field_m float 3D grid fields on BOTH Layer A and Layer B
-    # across BOTH descriptor (allow_descriptors=True) and loaded-array paths.
     def _required_3d_field(key: str) -> np.ndarray | None:
         if key not in design:
             issues.append(f'{study_label} requires design_fields["{key}"]')
@@ -652,7 +608,6 @@ def _audit_study_rule_c_core(
         if float(np.max(np.abs(arr_t - ref_t_m))) > tol_m:
             issues.append('graded_l_study requires uniform sampled t_field_m matching t_wall_m')
 
-    # R2-H2 / R3-M1: verify local K_m2 and cF_per_m element-wise against fixed TPMS surrogate.
     expected_cf_bounds: tuple[float, float] | None = None
     if not allow_descriptors and arr_k is not None and arr_l is not None and arr_t is not None:
         if isinstance(tpms_type, str) and tpms_type in allowed_tpms:
@@ -668,7 +623,6 @@ def _audit_study_rule_c_core(
                 if arr_cf is not None and not np.all(np.abs(arr_cf - expected_cf) <= 1e-12 * np.abs(expected_cf)):
                     issues.append('design_fields["cF_per_m"] disagrees with fixed TPMS Forchheimer coefficient for sampled L/t')
 
-    # H3 / R2-H2: enforce scale_K == 1.0, base_K/applied_K pair completeness, and cross-copy/cross-side K parity.
     for label, src in (
         ('df_application.A', side_a), ('df_application.B', side_b),
         ('df_metadata.A', meta_a), ('df_metadata.B', meta_b),
@@ -722,7 +676,6 @@ def _audit_study_rule_c_core(
             if not _bounds_close(ak, ref_ak, rel_tol=1e-12, abs_tol=1e-18):
                 issues.append(f'{rec_label}.applied_K disagrees with {ref_label}')
 
-    # R3-M2: verify shared base_cF against loaded cF_per_m (full) and across sides A/B & copies (header/partial + full).
     all_base_cf_records: list[tuple[str, tuple[float, float]]] = []
     for rec_label, rec in (
         ('df_application.A', side_a), ('df_application.B', side_b),
@@ -744,7 +697,6 @@ def _audit_study_rule_c_core(
                 issues.append(f'{rec_label}.base_cF disagrees with {ref_cf_label}')
 
     if not layer_b:
-        # H2 / R2-M1: mutually exclusive Layer A sub-modes (explicit scalar_sf_const_air vs plain cfd_smooth).
         if variant_entries:
             for label, src in (
                 ('df_application.B', side_b),
@@ -839,7 +791,6 @@ def _audit_study_rule_c_core(
                             if mb is not None and db is not None and not _bounds_close(mb, db):
                                 issues.append(f'diagnostics.df_metadata.{side_name}.{cf_key} disagrees with df_metadata.{side_name}')
         else:
-            # Plain Layer A cfd_smooth: require unit scale_K and scale_F across all records and execution settings.
             for side_name, a_src, m_src, d_src, e_src in (
                 ('A', side_a, meta_a, diag_a, eff_a),
                 ('B', side_b, meta_b, diag_b, eff_b),
@@ -880,7 +831,6 @@ def _audit_study_rule_c_core(
                             issues.append(f'{rec_l}.applied_cF disagrees with {ref_l}')
         return study_kind, True, False, issues
 
-    # Layer B: explicit per-cell Rule C invariants (H1-H3, M1-M5, R2-H1..R2-M2).
     for label, _ in variant_entries:
         issues.append(f'{label} forbids sensitivity_variant in per_cell_hx_transfer mode')
     if raw_per_cell is not True:
@@ -891,7 +841,6 @@ def _audit_study_rule_c_core(
     if strict_case and params.get('fluid_B_cfg') is None:
         issues.append('per_cell_hx_transfer requires active water side B')
 
-    # M4: strict bool geometry_extrapolation, cross-copy & cross-side consistency, and HX reference_geometry_mm.
     expected_geom_app = _EXPECTED_GEOM_APP[study_kind]
     observed_extrap: list[tuple[str, bool]] = []
     for label, src, side_is_a in (
@@ -1033,7 +982,6 @@ def _audit_study_rule_c_core(
                 if not np.all(np.abs(sf_arr - expected_sf) <= 1e-12 * np.abs(expected_sf)):
                     issues.append('forchheimer_scale_A disagrees with per-cell Rule C gyroid_air_hx_sf(L, t)')
 
-    # M5: strict {min, max} base_cF/applied_cF, multiplication check, and diagnostics.df_metadata parity on side B.
     side_b_base_cf: tuple[float, float] | None = None
     side_b_app_cf: tuple[float, float] | None = None
     if side_b is None:
@@ -1094,7 +1042,6 @@ def _audit_study_rule_c_core(
 
     return study_kind, True, True, issues
 
-
 def audit_rule_c_provenance(
     params,
     design,
@@ -1113,7 +1060,6 @@ def audit_rule_c_provenance(
     is_result: bool = False,
     is_completed: bool = True,
 ) -> tuple[bool, bool, list[str]]:
-    """Audit Layer A (graded study) and Layer B (per-cell Rule C) provenance invariants."""
     _, layer_a, layer_b, issues = _audit_study_rule_c_core(
         params,
         design,
@@ -1133,9 +1079,7 @@ def audit_rule_c_provenance(
     )
     return layer_a, layer_b, issues
 
-
 def validate_forchheimer_scale_field(case, shape):
-    """Enforce bidirectional consistency for graded study and per-cell side A Rule C fields."""
     _, _, issues = audit_rule_c_provenance(
         getattr(case, 'parameters', None),
         getattr(case, 'design_fields', None),
@@ -1149,9 +1093,7 @@ def validate_forchheimer_scale_field(case, shape):
     if issues:
         raise ValueError(issues[0])
 
-
 def audit_study_rule_c(metadata, grid=None) -> tuple[str | None, bool, bool, list[str]]:
-    """Audit Layer A/B graded study and Rule C provenance on result metadata."""
     meta = metadata if isinstance(metadata, Mapping) else {}
     params = meta.get('parameters') if isinstance(meta.get('parameters'), Mapping) else {}
     raw_diag = meta.get('diagnostics', _MISSING)
@@ -1179,12 +1121,9 @@ def audit_study_rule_c(metadata, grid=None) -> tuple[str | None, bool, bool, lis
         is_completed=True,
     )
 
-
 def audit_result_rule_c(metadata, grid=None) -> tuple[bool, bool, list[str]]:
-    """Audit Layer A/B graded study and Rule C provenance on result metadata."""
     _, layer_a, layer_b, issues = audit_study_rule_c(metadata, grid)
     return layer_a, layer_b, issues
-
 
 def validate_case(case):
     shape = validate_grid(case.grid)
@@ -1197,9 +1136,7 @@ def validate_case(case):
     validate_forchheimer_scale_field(case, shape)
     return case
 
-
 def validate_result_declarations(result):
-    """Reject contradictory declarations and return the known physical dimension."""
     dimension = result.grid.get('dimension', result.metadata.get('dimension'))
     if result.metadata.get('dimension', dimension) != dimension:
         raise ValueError('result metadata dimension disagrees with grid')
@@ -1227,7 +1164,6 @@ def validate_result_declarations(result):
         if units is not None and metadata.get('unit') not in units:
             raise ValueError(f'field {key} unit must be one of {units}')
     return dimension
-
 
 def validate_result(result, *, allow_descriptors: bool = False):
     shape = validate_grid(result.grid)

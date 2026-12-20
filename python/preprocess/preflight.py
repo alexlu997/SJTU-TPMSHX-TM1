@@ -1,18 +1,3 @@
-"""Grid and geometry checks for a captured compute configuration.
-
-Rules:
-  * Use the physical grid constructors and the captured zone state.
-    A failed grid construction is an ERROR. Keep independent port bounds
-    checks, but do not report an effective grid or coverage after failure.
-    A rejected 2D wall refinement is an ERROR even when preparation can
-    use its existing uniform fallback.
-  * Inlet/outlet must cover at least one cell (ERROR at 0, WARNING at 1-2)
-    on the cross-axis. Pipe span outside the domain is a hard ERROR.
-  * Stream-axis resolution < 20 cells → WARNING (SIMPLE may be
-    under-resolved).
-  * 2D Richardson doubles Nx × Ny → WARNING above 500 k cells (energy
-    solve runtime becomes painful).
-"""
 from __future__ import annotations
 
 from dataclasses import dataclass, field
@@ -32,10 +17,8 @@ _STREAM_MIN_CELLS = 20
 _PORT_MIN_CELLS = 3
 _RICHARDSON_WARN_CELLS = 500_000
 
-
 @dataclass
 class FluidCfg:
-    """Port values required by grid preflight."""
     dir: int
     in_ctr: float
     in_w: float
@@ -46,7 +29,6 @@ class FluidCfg:
     z_out_ctr: Optional[float] = None
     z_out_w: Optional[float] = None
 
-
 @dataclass
 class Preflight:
     errors: List[str] = field(default_factory=list)
@@ -55,7 +37,6 @@ class Preflight:
 
     def ok(self) -> bool:
         return not self.errors and not self.warnings
-
 
 def _count_cells(edges, lo: float, hi: float, tol: float = 0.01) -> int:
     if edges is None or hi <= lo:
@@ -68,14 +49,11 @@ def _count_cells(edges, lo: float, hi: float, tol: float = 0.01) -> int:
             cells += 1
     return cells
 
-
 def _axis_extent(axis_name: str, L: float, H: float, Lz: float):
     return {'x': L, 'y': H, 'z': Lz}[axis_name]
 
-
 def _stream_axis(d: int) -> str:
     return {0: 'x', 1: 'x', 2: 'y', 3: 'y', 4: 'z', 5: 'z'}[d]
-
 
 def compute_preflight(
     L: float, H: float, Lz: float,
@@ -89,10 +67,8 @@ def compute_preflight(
     zone_axis: Optional[str] = None,
     fixed_port_x_cells: tuple[int, ...] | None = None,
 ) -> Preflight:
-    """Run the grid-legality checks. Returns findings; never raises."""
     out = Preflight()
 
-    # Main duty uses the magnitude of the native side-A boundary enthalpy flow.
     if T_inA is not None and T_inB is not None and T_inA < T_inB - 1e-6:
         out.info.append(
             f"T_inA ({T_inA:.1f} K) < T_inB ({T_inB:.1f} K): B is the hot "
@@ -148,7 +124,6 @@ def compute_preflight(
             f"Effective grid: {Nx_r} × {Ny_r} "
             f"= {Nx_r * Ny_r:,} cells ({refine_tag}).")
 
-    # Stream-axis resolution check + inlet/outlet cell coverage.
     for side, cfg in [('A', fluid_A), ('B', fluid_B)]:
         if cfg is None:
             continue
@@ -169,7 +144,6 @@ def compute_preflight(
                 prefix = 'z_' if cross_index else ''
                 ctr = getattr(cfg, f'{prefix}{end}_ctr')
                 width = getattr(cfg, f'{prefix}{end}_w')
-                # An unspecified second transverse span means the full face.
                 if ctr is None and width is None:
                     ctr, width = span / 2, span
                 elif ctr is None or width is None:
@@ -199,7 +173,6 @@ def compute_preflight(
                         out.info.append(
                             f"Fluid {side} {label} covers {cells} cells on {axis} axis.")
 
-    # Richardson doubling — 2D only (3D code path skips Richardson).
     if grid_available and not is_3d:
         rich = (Nx_r * 2) * (Ny_r * 2)
         if rich > _RICHARDSON_WARN_CELLS:
@@ -210,13 +183,10 @@ def compute_preflight(
 
     return out
 
-
 class InvalidGeometryError(ValueError):
-    """The geometry is invalid before grid construction."""
-
+    pass
 
 def preflight_config(config: ComputeConfig) -> Preflight:
-    """Return grid and geometry findings. Invalid geometry raises InvalidGeometryError."""
     for side in ('A', 'B'):
         fluid = getattr(config, 'fluid_' + side)
         if fluid.type == 'air':
@@ -224,7 +194,6 @@ def preflight_config(config: ComputeConfig) -> Preflight:
     geometry, solver = config.geometry, config.solver
 
     def port_config(bc):
-        # Keep mixed widths for validation. Both fluids use a full face for two zero widths.
         port = bc_to_dict(bc, geometry.L_dom_m, geometry.H_dom_m,
                           side='B', with_z=config.is_3d)
         if port is None:

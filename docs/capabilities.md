@@ -1,69 +1,59 @@
-# 能力范围与未完成事项
+# Capabilities and open work
 
-[中文](capabilities.md) | [English](capabilities.en.md)
+The GUI, CLI, and multi-condition optimizer share `prepare_case → run_case → evaluate`. The [result qualification table](architecture.md#result-qualification-by-route) defines convergence, metric availability, and optimization eligibility by route. [Model resources](model-resources.md) define experimental applicability. The [data catalog](data-catalog.md) records reference versions. Native desktop operation, headless CI, numerical conservation, and experimental accuracy require separate acceptance evidence.
 
-现行 GUI、CLI 和多工况优化共享 `prepare_case → run_case → evaluate` 主线。
-各路线的收敛、指标可用性和优化资格见[结果资格表](architecture.zh-CN.md#result-qualification-by-route)；
-实验适用范围见[模型资源](model-resources.md)，参考版本见[数据目录](data-catalog.md)。
-原生桌面操作、headless CI、数值守恒与实验精度分别验收，不能互相替代。
+The three-module Python mainline, M-A, is complete. The extension scope, M-B, stays incomplete. The original task graph contained 45 nodes: 37 complete, 7 planned, and 1 blocked by dependencies. These counts are a historical snapshot. The table includes later additions.
 
-三模块 Python 主线 M-A 已完成；扩展能力 M-B 未完成。原任务图记录 45 个节点：
-37 项完成、7 项计划中、1 项因依赖阻塞。该数量是历史快照；下表同时记录后续
-增量实现，但不把局部内核接入等同于整个扩展节点通过，也不改变验收条件。
-原始需求、节点状态、评审和失败证据见[固定历史索引](history/README.md#2026-09-18-历史材料整理)。
-现行模块职责见[架构说明](architecture.zh-CN.md)，公开文件契约见[数据契约](contracts/three_module_v1/README.zh-CN.md)。
+A local kernel integration does not complete a full extension node or change its acceptance conditions. The [fixed history index](history/README.md#2026-09-18-历史材料整理) keeps requirements, node states, reviews, and failure evidence. See [architecture](architecture.md) for current responsibilities and [data contract](contracts/three_module_v1/README.md) for public file contracts.
 
-| V0.1 要求 | 当前可核查范围 | 尚未交付或待验收 |
+| V0.1 requirement | Currently inspectable scope | Undelivered or awaiting acceptance |
 | --- | --- | --- |
-| 前处理、求解、后处理独立 | 三个公开 API；CaseData/FieldResult；真实分进程及 M-A 合并后验收完成 | 本行 M-A 范围无待验收项；外部后端能力另列 |
-| 统一工作流和外部应用调用 | GUI/CLI、设计、优化、参数/有效场示例接线及合并后交接验收完成 | 外部后端和扩展物性能力仍按下列节点验收 |
-| Python/Numba 路线 | 0.1 保留双后端历史版本；0.2 撤销 Python 数值与专用研究入口 | Python/Qt、CLI、前后处理、优化和历史结果读取继续支持 |
-| Native C/C++ 后端 | 0.2 唯一数值后端，覆盖矩形双流体 full 2D/3D 与 Quick Design；默认使用本机匹配库；详见 [C++ 接入范围](cpp-migration.zh-CN.md) | macOS/Windows CI、可见桌面、完整性能与实验精度须按版本分别记录；不据局部通过关闭 X10/X11 |
-| OpenFOAM 适配 | 公共物理数据与后端隔离 | X20/X21/X22 未实现真实求解/转换/交叉验证 |
-| 其他 External 后端 | 公共入口仅接受 C++，其他 backend 明确拒绝 | 没有其他已交付外部实现 |
-| 宏观几何与可选微观几何 | 当前 TPMS 固定/分区几何准备，共享单胞几何计算 | 不宣称宏观求解解析真实微观曲面；可选显式微观网格流程未交付 |
-| 网格生成/导入、边界与材料 | 当前正交网格和 Case 文件回读；实际开口、侧别、方向、设计场 | 不宣称任意非结构网格或新格式可直接求解 |
-| 实验/CFD/DNS 清洗拟合 | 显式离线入口，现有实验和 CFD 减缩、Nu/DF 拟合 | 当前水 CFD 工作簿缺失；没有独立 DNS 数据证据 |
-| 均质化参数计算、读取、插值 | Case 设计场、固定几何和版本化 CFD 表；模型支撑独立 | 不宣称已实现任意方向性均质化模型 |
-| 后端无关均质化中间层 | 公共 SI 网格、物理场、边界和资源描述；C++ prepared 输入及 FieldResult 映射保留同一合同 | OpenFOAM 与通用扩展映射仍需对应后端验收 |
-| 方向性参数优先张量表达 | 当前既有标量/方向字段与明确轴语义 | 通用张量参数契约和各向异性离散未交付，X30 继续跟踪 |
-| 物性与控制方程解耦 | `python/physical_models/` 中共享空气、水、sCO2 物性与相关式 | 新提供器必须实际接入，不将任意 callable 放入持久化 Case |
-| 常物性提供器 | 快速设计可在单次热迭代固定所评估物性 | 尚非通用可配置常物性提供器 |
-| 表格物性提供器 | 现有闭合参数表并不等于流体物性表 | 通用物性表适配器未交付 |
-| 拟合物性 | 现有空气/水公式由单一共享模型提供 | 通用用户拟合资源注册/跨后端执行未交付 |
-| CoolProp / sCO2 T-P 强变物性 | 现有实际状态评估、焓/物性路径和状态检查 | 适用域、关联式证据和实验 Q 验收仍分别受限 |
-| REFPROP / 用户模型 | 未见可运行的对应适配器 | X30 未完成；许可和运行库状态未在此表核验 |
-| FVM 内部职责 | C++ 保留 SIMPLE/LTNE、边界、离散与收敛核 | 每条路线继续要求独立物理检查；代码存在不代表实验合格 |
-| Darcy→DF→各向异性，LTE→LTNE | 现有 DF/LTNE 能力保留 | 原文逐步能力单独验收，不重写已用物理模型凑清单 |
-| Q/ΔP/Tout | 从原生证据计算；单位/支持状态随模式定义 | 未定义或缺证据的模式返回原因，不虚构指标 |
-| h/Re/Nu/f/PEC | 快速设计已有 Re；核心模型有局部闭合输入/输出 | H30 仍需明确 h 面积/温差、f 约定、PEC 比较基准和所需数据 |
-| 场读取、可视化、报告 | HDF5 回读、真实 2D/3D 逐字段 VTK 回读、离线指标和 GUI 映射；M-A 合并后交接验收完成 | 扩展工程指标仍受 H30 定义和所需数据限制 |
-| YAML/HDF5/VTK/JSON | 正式实现、分层读写、独立进程及最小环境接收验证完成 | 跳过项与各自测试范围保留；外部格式扩展随对应后端另行验收 |
-| 所有内部 SI / schema_version | 新持久化合同 SI、模式 schema；旧叶内核显式 mm 适配 | 原文“全部内部 SI”尚未完成，X30 需逐项迁移并验证 |
-| pybind11、必要时 C API | 完整二维、完整三维和 Quick Design 均使用前处理扩展接口 3（`_tm1_preparation`）与求解扩展接口 2（`_tm1_solver`，含 `Run2D`、`Run3D` 及 `take_result()` 所有权约定）。完整驱动的借用输入、结果所有权、取消和错误路径由 Python 适配器测试验证；树内 C++ smoke 调用几何、前处理、求解与结果内核，Python 测试调用全部四个 nanobind 扩展 | 库/头文件/适配器须版本匹配；不宣称已交付 pybind11 或未列能力 |
-| 优化仅改变公开设计/均质化场 | 支持范围内 Case 设计场输入，不改私有矩阵 | 更广泛张量/任意三维场须先有实际模型支持 |
-| 第一阶段仅预留梯度/伴随 | 不返回虚构梯度；未实现状态明确 | 保留原文阶段限定，不宣称伴随可用 |
-| DOE/GA/PSO/NSGA-II/贝叶斯/梯度/代理可扩展 | 既有优化应用继续接公开 API | 未实现算法不声称支持，保留“可扩展”限定 |
-| 测试、示例和文档 | 现有分层测试、公开调用示例和本追踪表 | 目录和测试数量都不能替代实际验收 |
+| Independent preprocessing, solving, and postprocessing | Three public APIs and CaseData/FieldResult. Real process separation and M-A acceptance after merge are complete. | No open M-A item in this row. External backends are listed separately. |
+| Shared workflow and external callers | GUI/CLI, design, optimization, parameter/effective-field examples, and handoff acceptance after merge are complete. | External backends and property extensions still require their listed acceptance checks. |
+| Python/Numba route | Version 0.1 preserves both backends; 0.2 retires Python numerical and research-only entries. | Python/Qt, CLI, preparation, postprocessing, optimization and historical result reading remain supported. |
+| Native C/C++ backend | The only numerical backend in 0.2, for rectangular dual-fluid full 2D/3D and Quick Design. It defaults to the matching local library. See [C++ scope](cpp-migration.md). | Record platform CI, visible desktop acceptance, complete performance and experimental accuracy for each release. A local pass does not close X10/X11. |
+| OpenFOAM adapter | Public physical data is isolated from backends. | X20/X21/X22 lack real solving, conversion, and cross-validation. |
+| Other external backends | Public execution accepts C++ only. Other backends fail explicitly. | No other external implementation is delivered. |
+| Macroscopic and optional microscopic geometry | Fixed/zoned TPMS preparation and shared unit-cell geometry. | The macroscopic solver does not resolve real microscopic surfaces. An optional explicit microscopic mesh workflow is undelivered. |
+| Mesh generation/import, boundaries, and materials | Orthogonal grids, Case file loading, actual openings, sides, directions, and design fields. | Arbitrary unstructured meshes and new formats are not directly solvable. |
+| Experiment/CFD/DNS cleaning and fitting | Explicit offline entries, existing experiment/CFD reduction, and Nu/DF fitting. | The current water CFD workbook is missing. No independent DNS evidence exists. |
+| Homogenized parameter calculation, reading, and interpolation | Case design fields, fixed geometry, versioned CFD tables, and independent model support. | Arbitrary directional homogenization models are not implemented. |
+| Backend-independent homogenized intermediate layer | Public SI grid, physical fields, boundaries, and resource descriptions. C++ prepared inputs and FieldResult mappings keep the same contract. | OpenFOAM and general extension mappings require backend-specific acceptance. |
+| Tensor representation preferred for directional parameters | Existing scalar/directional fields with explicit axis meaning. | General tensor contracts and anisotropic discretization stay under X30. |
+| Properties separated from governing equations | Shared air, water, and sCO2 properties and correlations in `python/physical_models/`. | New providers need real integration. Persistent Cases cannot contain arbitrary callables. |
+| Constant-property provider | Quick Design fixes evaluated properties within each thermal iteration pass. | This is not a general configurable constant-property provider. |
+| Tabulated-property provider | Existing closure tables are not fluid-property tables. | No general fluid-property table adapter. |
+| Fitted properties | A shared model supplies existing air/water formulas. | No general user-fit resource registration or cross-backend execution. |
+| CoolProp / strongly variable sCO2 T-P properties | Actual state evaluation, enthalpy/property paths, and state checks. | Applicability, correlation evidence, and experimental Q acceptance keep separate limits. |
+| REFPROP / user models | No runnable matching adapter. | X30 stays incomplete. License and runtime availability are not verified here. |
+| Internal FVM responsibilities | C++ retains SIMPLE/LTNE, boundaries, discretization and convergence kernels. | Each route requires independent physical checks. Code does not establish experimental accuracy. |
+| Darcy→DF→anisotropy, LTE→LTNE | Existing DF/LTNE capabilities stay. | Each staged capability needs separate acceptance. Existing physics is not rewritten to fill a checklist. |
+| Q/ΔP/Tout | Computed from native evidence, with units and support status defined by mode. | Undefined or unsupported evidence returns a reason, without invented metrics. |
+| h/Re/Nu/f/PEC | Quick Design gives Re. Core models contain local closure inputs/outputs. | H30 must define h area/temperature difference, f convention, PEC reference, and required data. |
+| Field loading, visualization, and reports | HDF5 loading, real per-field 2D/3D VTK loading, offline metrics, and GUI mapping. M-A handoff acceptance after merge is complete. | Extended engineering metrics still depend on H30 definitions and data. |
+| YAML/HDF5/VTK/JSON | Formal implementations, layered IO, independent-process checks, and minimal-environment consumer verification are complete. | Skips and test scopes stay recorded. External format extensions need backend-specific acceptance. |
+| Internal SI / schema_version | New persistent contracts use SI and schema versions. Previous leaf kernels have explicit mm adapters. | Full internal SI migration stays incomplete. X30 must migrate and verify each item. |
+| pybind11, or C API where needed | Full 2D, full 3D, and Quick Design use preparation extension interface 3 (`_tm1_preparation`) and solver extension interface 2 (`_tm1_solver`, with `Run2D`, `Run3D`, and `take_result()` ownership). The Python adapter tests examine borrowed inputs, result ownership, cancellation, and errors of the complete drivers. The C++ smoke tests call the geometry, preparation, solver, and result kernels. The Python tests call all four nanobind extensions. | Libraries, headers, and adapters must match. No pybind11 or unlisted capability is claimed. |
+| Optimization changes only public design/homogenized fields | Supported Case design fields are inputs. Private matrices are not modified. | Broader tensors or arbitrary 3D fields need actual model support first. |
+| First-stage gradient/adjoint reservation only | Unimplemented states are explicit. No invented gradients. | The original stage limit stays. Adjoint support is not claimed. |
+| Extensible DOE/GA/PSO/NSGA-II/Bayesian/gradient/surrogate methods | Existing optimization applications use public APIs. | Unimplemented algorithms stay unsupported. Extensibility is a scope statement. |
+| Tests, examples, and documentation | Layered tests, public-call examples, and this tracking table. | Directory or test counts cannot replace acceptance evidence. |
 
-H30 的未定定义只阻塞相应扩展指标；不能临时选择一种平均 h、摩擦因子或参考
-换热器来填数。M-B 缺项继续由 H30、X10/X11、X20/X21/X22、X30 与 Z10 追踪。
-本任务的 M-A 架构完成也不会将此表改成 V0.1 全功能通过。
+Unresolved H30 definitions block only their corresponding extended metrics. Do not invent an average h, friction-factor convention, or reference exchanger to fill values. H30, X10/X11, X20/X21/X22, X30, and Z10 track missing M-B work. Completion of M-A architecture does not show full V0.1 acceptance.
 
-## 待完成节点
+## Open nodes
 
-| 节点 | 状态 | 交付与验收条件 |
+| Node | State | Delivery and acceptance conditions |
 | --- | --- | --- |
-| H30 | planned | 明确 h/Re/Nu/f/PEC 的定义、面积、温差、摩擦因子约定与比较基准，并有可用输入和指标证据 |
-| X10 | implemented，平台交付待验收 | 独立消费公开契约的 C++ full 2D/3D、Quick Design 已实现；0.2 已完成 C++ 默认切换和 Python 数值消费者退役；macOS/Windows 可见桌面交付仍需对应版本的验收证据 |
-| X11 | macOS/Windows 原生 CI 数值对照通过，整体验收未关闭 | 保留同门槛完整字段/状态/物理证据对照；补齐可见桌面应用与必要性能证据后再关闭 |
-| X20 | planned | 确定 OpenFOAM 发行版、模型与数据映射规格 |
-| X21 | planned | 实现真实 OpenFOAM 求解适配 |
-| X22 | planned | 完成 OpenFOAM 跨后端验收 |
-| X30 | planned | 逐项交付上表其余物性提供器、通用张量与模型能力、内部 SI 迁移；保留原需求的可选/逐步/预留限定 |
-| Z10 | blocked | 等待 H30、X11、X22、X30 及其前置 X10、X20、X21 的实现与验收证据；Z00 已完成 |
+| H30 | planned | Define h/Re/Nu/f/PEC, area, temperature difference, friction-factor convention, reference basis, available inputs, and metric evidence. |
+| X10 | implemented. Platform delivery awaits acceptance | C++ full 2D/3D and Quick Design independently consume public contracts. Version 0.2 completed C++ default selection and Python numerical consumer retirement. Visible desktop delivery still needs evidence for the delivered version. |
+| X11 | macOS/Windows native numerical CI comparison passed. Overall acceptance open | Keep complete field/state/physical comparisons at unchanged thresholds. Add visible desktop and required performance evidence before closure. |
+| X20 | planned | Select an OpenFOAM distribution and define model/data mappings. |
+| X21 | planned | Implement a real OpenFOAM solver adapter. |
+| X22 | planned | Complete OpenFOAM cross-backend acceptance. |
+| X30 | planned | Deliver remaining property providers, general tensors/models, and internal SI migration. Keep original optional, staged, and reserved scope. |
+| Z10 | blocked | Requires implementation and acceptance for H30, X11, X22, X30, and their prerequisites X10, X20, X21. Z00 is complete. |
 
-C++ 行记录本次迁移进展，其他扩展保持原计划状态。原 V0.1 全文和
-各节点详细验收要求保存在历史入口，不能由此摘要推定全部功能已交付。
-历史 B40 原锁定测试 4/4 失败、NaN、未收敛与退出状态保留；后续获准的独立
-参考不将原记录改成通过，软件和架构测试也不替代实验精度验收。
+The C++ row records migration progress. Other extensions keep their planned states. History keeps the complete V0.1 requirements and detailed node acceptance rules. This summary cannot show delivery of all features. Historical B40 evidence keeps 4/4 failed locked tests, NaN, nonconvergence, and exit states.
+
+Later authorized independent references do not convert those records into passes. Software and architecture tests do not replace experimental accuracy acceptance.

@@ -1,15 +1,8 @@
-"""Local closure reference frozen from the retired test-only Python owner.
-
-Property and Nu values come from independent development references. Generic
-warning owners retain the original observation context. No native output is
-used as the numerical reference.
-"""
 import numpy as np
 
 from . import eos_reference
 from .nu_reference import NU_LAM_FLOOR
 from .property_reference import fluid_model
-
 
 def local_speed(uc, vc, wc=None):
     speed_squared = uc**2 + vc**2
@@ -17,11 +10,9 @@ def local_speed(uc, vc, wc=None):
         speed_squared = speed_squared + wc**2
     return np.sqrt(speed_squared)
 
-
 def local_nusselt(model, tpms_type, Re, eps_f, L_mm, D_h_mm, Pr):
     Nu = model.nu(tpms_type, np.maximum(Re, 1.0), eps_f, L_mm, D_h_mm, Pr)
     return np.maximum(np.asarray(Nu, dtype=np.float64), NU_LAM_FLOOR * model.nu_floor_multiplier)
-
 
 def real_fluid_hv_local_field(T_field, P_Pa, u_abs, A_0, D_h_m, tpms_type,
                               L_cell_mm, *, fluid='sco2', sco2_nu=None, observation=None):

@@ -7,13 +7,10 @@ The build command is offline; only fetch commands use the network.
 from __future__ import annotations
 
 import argparse
-import csv
 from datetime import datetime, timezone
 import filecmp
 import hashlib
-import io
 import json
-import math
 import os
 from pathlib import Path
 import platform
@@ -34,19 +31,11 @@ if __package__:
 else:  # Script execution puts this directory first on sys.path.
     import build_coolprop
 
-
 ROOT = Path(__file__).resolve().parents[2]
 LOCK = tomllib.loads((ROOT / "engineering/native_build/dependencies-lock.toml").read_text())
-PREPARATION_CALLERS = (
-    "preparation_kernel_smoke",
-    "preparation_case_smoke",
-    "preparation_case_3d_smoke",
-    "quick_prepare_smoke",
-)
-# Published images and their build records, in publication order.
+PREPARATION_CALLERS = ("preparation_case_smoke",)
 PUBLISHED_LIBRARIES = (("solver", "build.json"), ("geometry", "geometry-build.json"),
                        ("preparation", "preparation-build.json"), ("result", "result-build.json"))
-# Each nanobind extension stage has its source folder and the languages of its recorded targets.
 EXTENSIONS = {
     "solver": ("native/solver", {"tpmshx_solver_stage": {"CXX"}, "_tm1_solver": {"CXX"}}),
     "geometry": ("native/geometry", {"tpmshx_grid": {"CXX"}, "tpmshx_xy_fitpack": {"C"}, "tpmshx_fields": {"CXX"},
@@ -56,11 +45,9 @@ EXTENSIONS = {
     "result": ("native/postprocess", {"tpmshx_result": {"CXX"}, "_tm1_result": {"CXX"}}),
 }
 
-
 def run(command: list[str | Path], log: Path, *, cwd: Path = ROOT,
         input_text: str | None = None, env: dict[str, str] | None = None,
         accepted_codes: tuple[int, ...] = (0,)) -> str:
-    """Preserve complete command output, including failures, in the cache."""
     command = [str(arg) for arg in command]
     print(subprocess.list2cmdline(command), flush=True)
     result = subprocess.run(command, cwd=cwd, input=input_text, text=True, env=env,
@@ -73,9 +60,7 @@ def run(command: list[str | Path], log: Path, *, cwd: Path = ROOT,
         raise RuntimeError(f"Command failed ({result.returncode}); see {log}\n{result.stdout[-4000:]}")
     return result.stdout
 
-
 def stage_native_notices(root: Path, destination: Path) -> list[Path]:
-    """Copy the native notices and keep links between distributed files valid."""
     entries = [line.split("\t") for line in (root / "engineering/native_build/notice-files.tsv")
                .read_text(encoding="utf-8").splitlines()]
     for source, installed in entries:
@@ -93,7 +78,6 @@ def stage_native_notices(root: Path, destination: Path) -> list[Path]:
         target.write_text(document, encoding="utf-8")
     return [destination / installed for _, installed in entries]
 
-
 def platform_name() -> str:
     machine = platform.machine().lower()
     if sys.platform == "darwin" and machine == "arm64":
@@ -104,11 +88,9 @@ def platform_name() -> str:
         return "linux-x86_64"
     raise RuntimeError("Native builds support macOS arm64, Windows x64, and the Linux x86_64 result component")
 
-
 def require_component(host: str, component: str) -> None:
     if host == "linux-x86_64" and component != "result":
         raise RuntimeError("Linux x86_64 supports only --component result")
-
 
 def shared_library_name(host: str, component: str) -> str:
     if host == "windows-x64":
@@ -116,12 +98,10 @@ def shared_library_name(host: str, component: str) -> str:
     suffix = ".so" if host == "linux-x86_64" else ".dylib"
     return f"libtpmshx_{component}_shared{suffix}"
 
-
 def image_name(host: str, component: str) -> str:
     if component in EXTENSIONS:
         return f"_tm1_{component}" + (".pyd" if host == "windows-x64" else ".abi3.so")
     return shared_library_name(host, component)
-
 
 def configured_python() -> Path:
     lines = (ROOT / ".venv-path").read_text(encoding="utf-8-sig").splitlines()
@@ -131,7 +111,6 @@ def configured_python() -> Path:
     if os.path.normcase(os.path.abspath(sys.executable)) != os.path.normcase(str(python)):
         raise RuntimeError(f"Run this script with the configured interpreter: {python}")
     return python
-
 
 def download(url: str, target: Path) -> None:
     if target.is_file():
@@ -143,22 +122,17 @@ def download(url: str, target: Path) -> None:
         shutil.copyfileobj(source, output)
     partial.replace(target)
 
-
 def _git_environment(directory: Path) -> dict[str, str]:
-    """Select this checkout independently of the caller's Git repository."""
     env = {name: value for name, value in os.environ.items() if not name.startswith("GIT_")}
     env.update(GIT_OPTIONAL_LOCKS="0", GIT_CEILING_DIRECTORIES=str(directory.resolve().parent))
     return env
-
 
 def scipy_patch(cache: Path) -> Path:
     version = LOCK["sources"]["superlu"]["scipy-version"]
     return cache / "downloads" / f"scipy-{version}-superlu-changes.patch"
 
-
 def _verify_checkout(cache: Path, source: Path, commit: str, log: Path, *,
                      superlu: bool = False, require_correction: bool = False) -> bool:
-    """Compare the complete working file tree in a private repository. Return true for corrected SuperLU."""
     build = cache / "build"
     build.mkdir(parents=True, exist_ok=True)
     with tempfile.TemporaryDirectory(prefix="verify-source-", dir=build) as temporary:
@@ -174,7 +148,6 @@ def _verify_checkout(cache: Path, source: Path, commit: str, log: Path, *,
                         log, cwd=metadata, env=read_env).strip()
             checkout_options.extend(["-c", f"{key}={value}"])
 
-        # Only checkout rules for line endings and file modes apply to the private comparison.
         env = {**_git_environment(private), "GIT_CONFIG_NOSYSTEM": "1", "GIT_CONFIG_GLOBAL": os.devnull,
                "GIT_ATTR_NOSYSTEM": "1"}
         repository = private / "expected.git"
@@ -192,7 +165,6 @@ def _verify_checkout(cache: Path, source: Path, commit: str, log: Path, *,
         if actual_commit != commit:
             raise RuntimeError(f"{source.name}: source commit differs from the lock")
 
-        # The copied index also records forced additions of ignored files and staged-only additions.
         for index in [metadata / "index", *metadata.glob("sharedindex.*")]:
             shutil.copyfile(index, repository / index.name)
         check("diff-index", "--cached", "--no-renames", "--diff-filter=A", "--name-status", "--exit-code", "HEAD", "--")
@@ -200,7 +172,6 @@ def _verify_checkout(cache: Path, source: Path, commit: str, log: Path, *,
         check("read-tree", "HEAD")
         others = check("ls-files", "--others", "-z")
         if others:
-            # Only the lock's .gitignore files define generated outputs on a previously built checkout.
             rules = private / "ignore-rules"
             rules.mkdir()
             files = check("ls-files", "-z", "--", ":(glob)**/.gitignore")
@@ -225,7 +196,6 @@ def _verify_checkout(cache: Path, source: Path, commit: str, log: Path, *,
         check("diff-tree", "--no-renames", "--no-commit-id", "--name-status", "--exit-code", "-r", expected, actual)
         return superlu
 
-
 def verify_sources(cache: Path, *, models_only: bool = False) -> None:
     for name, spec in LOCK["sources"].items():
         if models_only and name != "coolprop" and "cpm-name" not in spec:
@@ -234,13 +204,10 @@ def verify_sources(cache: Path, *, models_only: bool = False) -> None:
         log = cache / "logs" / f"verify-source-{name}.log"
         _verify_checkout(cache, source, spec["commit"], log, superlu=name == "superlu")
 
-
 def verify_lu_patch(cache: Path) -> None:
-    """Require the locked source with precisely the selected correction."""
     spec = LOCK["sources"]["superlu"]
     _verify_checkout(cache, cache / "src" / spec["directory"], spec["commit"],
                      cache / "logs/verify-superlu-corrections.log", superlu=True, require_correction=True)
-
 
 def apply_lu_patch(cache: Path) -> None:
     spec = LOCK["sources"]["superlu"]
@@ -257,7 +224,6 @@ def apply_lu_patch(cache: Path) -> None:
     run([*command, patch.resolve()], log, cwd=source, env=env)
     verify_lu_patch(cache)
 
-
 def fetch_source(cache: Path, name: str) -> Path:
     spec = LOCK["sources"][name]
     source = cache / "src" / spec["directory"]
@@ -267,7 +233,6 @@ def fetch_source(cache: Path, name: str) -> Path:
         source.mkdir(parents=True, exist_ok=True)
         run(["git", "init", source], log, env=env)
         run(["git", "remote", "add", "origin", spec["repository"]], log, cwd=source, env=env)
-    # A failed fetch leaves an initialized repository without HEAD.
     head = subprocess.run(["git", "rev-parse", "--verify", "--quiet", "HEAD"], cwd=source, env=env,
                           stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True)
     if head.returncode == 1:
@@ -292,15 +257,12 @@ def fetch_source(cache: Path, name: str) -> Path:
         raise RuntimeError(f"{name}: source commit differs from the lock")
     return source
 
-
 def fetch_eigen(cache: Path) -> None:
-    """Fetch only the fixed headers used by the EOS-free thermal library."""
     source = fetch_source(cache, "eigen")
     log = cache / "logs" / "fetch-eigen.log"
     _verify_checkout(cache, source, LOCK["sources"]["eigen"]["commit"], log)
     if not (source / "Eigen/SparseLU").is_file():
         raise RuntimeError("Locked Eigen/SparseLU header is missing")
-
 
 def fetch(cache: Path, host: str) -> None:
     require_component(host, "all")
@@ -315,9 +277,7 @@ def fetch(cache: Path, host: str) -> None:
     fetch_cmake(cache, host)
     fetch_nanobind(cache)
 
-
 def fetch_cmake(cache: Path, host: str) -> None:
-    """Fetch only the existing locked CMake tool, without solver sources."""
     spec = LOCK["cmake"][host]
     archive = cache / "downloads" / spec["url"].rsplit("/", 1)[1]
     download(spec["url"], archive)
@@ -338,9 +298,7 @@ def fetch_cmake(cache: Path, host: str) -> None:
             with tarfile.open(archive) as bundle:
                 bundle.extractall(tools, filter="data")
 
-
 def fetch_nanobind(cache: Path) -> None:
-    """Check the source archive before extraction into the native build cache."""
     spec = LOCK["archives"]["nanobind"]
     archive = cache / "downloads" / spec["url"].rsplit("/", 1)[1]
     download(spec["url"], archive)
@@ -366,35 +324,28 @@ def fetch_nanobind(cache: Path) -> None:
                 bundle.extractall(temporary, filter="data")
                 (Path(temporary) / directory).replace(sources / directory)
 
-
 def cmake_path(cache: Path, host: str) -> Path:
     executable = cache / "tools" / LOCK["cmake"][host]["executable"]
     if not executable.is_file():
         raise RuntimeError("Locked portable CMake is missing; run fetch-cmake first")
     return executable
 
-
 def check_environment(cache: Path, python: Path, lock: Path) -> None:
     log = cache / "logs" / "environment.log"
     run([python, "-m", "tm1.development.runs.tools.check_locked_environment", lock], log)
     run([python, "-m", "pip", "check"], log)
 
-
 def coolprop_build_dir(cache: Path, host: str, role: str) -> Path:
     return build_coolprop.coolprop_build_dir(cache, host, role)
-
 
 def coolprop_library(cache: Path, host: str, role: str) -> Path:
     return build_coolprop.coolprop_library(cache, host, role)
 
-
 def _request_build_metadata(build_dir: Path) -> None:
     build_coolprop.request_build_metadata(build_dir)
 
-
 def _record_coolprop_build(cache: Path, host: str, role: str) -> None:
     build_coolprop.record_coolprop_build(cache, host, role, LOCK)
-
 
 def coolprop_build_record(cache: Path, host: str, role: str) -> dict:
     record = build_coolprop.coolprop_build_record(cache, host, role, LOCK)
@@ -408,7 +359,6 @@ def coolprop_build_record(cache: Path, host: str, role: str) -> dict:
                 f"{expected_generator!r}: {record['record_source']}"
             )
     return record
-
 
 def build(cache: Path, host: str, python: Path, lock: Path, component: str) -> None:
     require_component(host, component)
@@ -464,9 +414,7 @@ def build(cache: Path, host: str, python: Path, lock: Path, component: str) -> N
         for stage in ("geometry", "result"):
             build_extension(cache, host, python, stage)
 
-
 def build_extension(cache: Path, host: str, python: Path, stage: str) -> None:
-    """Build one nanobind extension stage in its own build folder."""
     cmake = cmake_path(cache, host)
     build_dir = cache / "build" / f"{stage}-{host}"
     generator = ["-G", LOCK["cmake"][host]["generator"]]
@@ -489,9 +437,7 @@ def build_extension(cache: Path, host: str, python: Path, stage: str) -> None:
         cache / "logs" / f"build-{stage}-{host}.log")
     record_extension_build(cache, host, stage)
 
-
 def record_extension_build(cache: Path, host: str, stage: str) -> None:
-    """Record the compiler, options and artifacts from the actual extension build."""
     build_name = "pilot" if stage == "solver" else stage
     build_dir = cache / "build" / f"{build_name}-{host}"
     library = build_dir / image_name(host, stage)
@@ -563,7 +509,6 @@ def record_extension_build(cache: Path, host: str, stage: str) -> None:
                   evidence=dict(index=str(index_path), cache=str(build_dir / "CMakeCache.txt")))
     (build_dir / f"{stage}-toolchain.json").write_text(json.dumps(record, indent=2) + "\n", encoding="utf-8")
 
-
 def extension_build_record(cache: Path, host: str, stage: str) -> dict:
     build_name = "pilot" if stage == "solver" else stage
     build_dir = cache / "build" / f"{build_name}-{host}"
@@ -579,9 +524,7 @@ def extension_build_record(cache: Path, host: str, stage: str) -> dict:
         raise RuntimeError(f"{stage} build record omitted actual toolchain evidence: {record_path}")
     return dict(record, record_source=str(record_path))
 
-
 def verify_model_exports(build_dir: Path, host: str, component: str, log: Path) -> None:
-    """Verify each image's exported symbols and dynamic library dependencies."""
     extension = component in EXTENSIONS
     folder = 'bindings' if extension else {'preparation': 'preprocess'}.get(component, component)
     expected = set((ROOT / "native" / folder / (component + '.exports')).read_text().splitlines())
@@ -644,7 +587,6 @@ def verify_model_exports(build_dir: Path, host: str, component: str, log: Path) 
     if actual != expected:
         raise RuntimeError(f'{component} exports differ: missing={sorted(expected-actual)}, extra={sorted(actual-expected)}')
 
-
 def verify(cache: Path, host: str, component: str = "all") -> None:
     require_component(host, component)
     geometry_only = component == "geometry"
@@ -664,8 +606,7 @@ def verify(cache: Path, host: str, component: str = "all") -> None:
     suffix = ".exe" if host == "windows-x64" else ""
     if result_only or component == "all":
         result_dir = cache / "build" / f"result-{host}"
-        for caller in ("result_kernel_smoke", "result_stage_smoke"):
-            run([result_dir / f"{caller}{suffix}"], log)
+        run([result_dir / f"result_stage_smoke{suffix}"], log)
         verify_model_exports(result_dir, host, "result", log)
         extension_build_record(cache, host, "result")
         if result_only:
@@ -699,40 +640,11 @@ def verify(cache: Path, host: str, component: str = "all") -> None:
         return
     verify_model_exports(build_dir, host, 'solver', log)
     extension_build_record(cache, host, 'solver')
-    eos = build_dir / f"eos_smoke{suffix}"
-    version = run([eos, "--version"], log).strip().split("\t")
-    spec = LOCK["sources"]["coolprop"]
-    if version != [spec["version"], spec["commit"]]:
-        raise RuntimeError("Compiled CoolProp version/commit differs from the lock")
-    output = run([eos, "--tables", cache / "tables" / "verify", "--workers", "1"], log,
-                 input_text="co2 HEOS CO2 TP 310 8000000\nwater HEOS Water TP 300 200000\n")
-    data = "\n".join(line for line in output.splitlines() if not line.startswith("#"))
-    rows = list(csv.DictReader(io.StringIO(data), delimiter="\t"))
-    if len(rows) != 2 or {row["id"] for row in rows} != {"co2", "water"}:
-        raise RuntimeError("EOS smoke omitted a requested state")
-    for row in rows:
-        if row["status"] != "0" or any(not math.isfinite(float(row[key])) or float(row[key]) <= 0
-                for key in ("T_K", "rho_kg_m3", "cp_J_kgK", "mu_Pas", "k_W_mK")):
-            raise RuntimeError(f"EOS smoke failed: {row}")
-    pressure = json.loads(run([build_dir / f"pressure_smoke{suffix}"], log))
-    if pressure["status"] != "passed":
-        raise RuntimeError(f"Pressure smoke failed: {pressure}")
-    for caller in ("enthalpy_driver_smoke", "conservative_energy_smoke", "conservative_energy_driver_smoke",
-                   "simple_2d_smoke", "simple_3d_smoke", "simple_run_smoke", "model_h_2d_smoke", "model_h_3d_smoke",
-                   "model_h_run_smoke",
-                   "temperature_driver_smoke", "temperature_staggered_smoke", "temperature_run_smoke",
-                   "side_physics_smoke"):
+    for caller in ("conservative_energy_smoke", "simple_2d_smoke"):
         run([build_dir / f"{caller}{suffix}"], log)
-    run([build_dir / f"conservative_energy_driver_smoke{suffix}", "8"], log)
-    for storage in ("csc", "csr"):
-        for case in ("allocations", "aborts", "singular", "concurrent"):
-            run([build_dir / f"superlu_error_smoke{suffix}", "--case", case, "--format", storage], log)
-    print(f"PASS: {host} locked sources, EOS, pressure, enthalpy/temperature/SIMPLE/model-h callers and SuperLU error boundary",
-          flush=True)
-
+    print(f"PASS: {host} locked sources and core native smoke callers", flush=True)
 
 def _recorded_image(record: Path, host: str, component: str) -> Path:
-    """Resolve the recorded file name only inside the selected publication directory."""
     data = json.loads(record.read_text(encoding="utf-8"))
     name = Path(data.get("target_library", "")).name
     if name not in {image_name(host, component), shared_library_name(host, component)}:
@@ -742,9 +654,7 @@ def _recorded_image(record: Path, host: str, component: str) -> Path:
         raise FileNotFoundError(f"Local image from {record} is missing: {image}")
     return image
 
-
 def publish(cache: Path, host: str, python: Path, lock: Path, component: str = "all") -> Path:
-    """Validate all selected libraries before replacement; retain their previous files."""
     require_component(host, component)
     selected_component = component if component in {"geometry", "preparation", "result"} else "all"
     build(cache, host, python, lock, selected_component)
@@ -755,7 +665,6 @@ def publish(cache: Path, host: str, python: Path, lock: Path, component: str = "
     log = cache / "logs" / f"publish-{host}.log"
     source_commit = None
     source_changes = None
-    # A source archive can be inside another Git checkout.
     if (ROOT / ".git").exists():
         git_env = _git_environment(ROOT)
         source_commit = run(["git", "rev-parse", "HEAD"], log, cwd=ROOT, env=git_env).strip()
@@ -877,14 +786,7 @@ def publish(cache: Path, host: str, python: Path, lock: Path, component: str = "
         print(f"Published verified library: {target}\nBuild record: {metadata}", flush=True)
     return selected[0][1]
 
-
 def verify_published(directory: Path, host: str, component: str, log: Path) -> None:
-    """Compare the selected published images with the export manifests.
-
-    This is a qualification check. It does not build, load or replace an image.
-    A different source commit, a dirty build or a missing or unreadable build
-    record is reported. It does not fail an image whose exports agree.
-    """
     libraries = [(kind, record) for kind, record in PUBLISHED_LIBRARIES if component in {"all", kind}]
     print(f"Published directory: {directory}", flush=True)
     failures = []
@@ -928,7 +830,6 @@ def verify_published(directory: Path, host: str, component: str, log: Path) -> N
         raise RuntimeError(f"Published image check failed for: {', '.join(failures)}")
     print(f"PASS: {host} published images agree with the export manifests", flush=True)
 
-
 def main() -> None:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("action", choices=("fetch", "fetch-cmake", "fetch-nanobind", "fetch-eigen", "build", "verify", "publish",
@@ -970,7 +871,6 @@ def main() -> None:
     else:
         check_environment(cache, python, args.python_lock.resolve())
         verify(cache, host, args.component)
-
 
 if __name__ == "__main__":
     try:

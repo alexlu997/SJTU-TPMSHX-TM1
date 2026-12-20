@@ -15,7 +15,6 @@ from tm1.file_io.case_io import save_case, load_case
 from tm1.file_io.result_io import save_result
 from tm1.file_io.metrics_io import save_metrics
 
-
 def main(argv=None):
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('input', type=Path)
@@ -34,7 +33,6 @@ def main(argv=None):
     save_metrics(metrics, args.output / 'metrics.json')
     print(f"Q_hot = {metrics.metrics['Q'].value} W; numerical convergence = {result.run_status['converged']}")
     return 0 if result.run_status['converged'] else 2
-
 
 if __name__ == '__main__':
     raise SystemExit(main())

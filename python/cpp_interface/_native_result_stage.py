@@ -1,4 +1,3 @@
-"""Read stored FieldResult values for the independent result module."""
 from collections.abc import Mapping
 import math
 import operator
@@ -16,7 +15,6 @@ _ERRORS = (TypeError, ValueError, OverflowError, KeyError, IndexError, Attribute
 _MISSING = object()
 _REQUIRED = object()
 
-
 class _Fault:
     cause: int
     message: str
@@ -26,7 +24,6 @@ class _Fault:
     def __init__(self, error):
         self.error = error
 
-
 def _read(values, key, default=_REQUIRED):
     if isinstance(values, _Fault):
         return values
@@ -35,17 +32,14 @@ def _read(values, key, default=_REQUIRED):
     except (KeyError, TypeError, IndexError, AttributeError) as error:
         return _Fault(error)
 
-
 def _cause(error):
     for exception, cause in result_host_causes():
         if isinstance(error, exception):
             return cause
     return 8
 
-
 def _text(value):
     return value.encode('utf-8').partition(b'\0')[0].decode('utf-8')
-
 
 def _equality_flag(value):
     try:
@@ -59,7 +53,6 @@ def _equality_flag(value):
     except (TypeError, ValueError, KeyError, IndexError, AttributeError) as error:
         return -2, error
 
-
 def _truth(value):
     if value is None or value is _MISSING:
         return -1
@@ -69,7 +62,6 @@ def _truth(value):
         return -3
     return -2 if value else -5
 
-
 class _Evidence:
     def __init__(self):
         self.exceptions = {}
@@ -77,7 +69,6 @@ class _Evidence:
 
     def token(self, error):
         token = len(self.exceptions) + 1
-        # Contexts and group members can also retain borrowed fields through frames.
         pending, visited = [error], set()
         while pending:
             current = pending.pop()
@@ -85,7 +76,6 @@ class _Evidence:
                 continue
             visited.add(id(current))
             BaseException.with_traceback(current, None)
-            # Read stored relations without calling an exception subclass accessor.
             relations = (BaseException.__dict__['__cause__'].__get__(current),
                          BaseException.__dict__['__context__'].__get__(current))
             pending.extend(value for value in relations if value is not None)
@@ -455,9 +445,7 @@ class _Evidence:
         output['transfer_flags'] = transfer_flags
         output['speed_extrapolation_flags'] = speed_extrapolation_flags
 
-
 def _collect_c1_flags(metadata, parameters, grid=None):
-    """Split recorded D-F transfer flags from speed-extrapolation flags for strict C1 blocking."""
     from tm1.data_types.persistence_validation import audit_study_rule_c
     transfer_flags: list[str] = []
     speed_flags: list[str] = []
@@ -531,17 +519,14 @@ def _collect_c1_flags(metadata, parameters, grid=None):
             _add_transfer(f'df_metadata:transfer_flag={raw_top.strip()}')
     return transfer_flags, speed_flags
 
-
 def _int32(value):
     integer = operator.index(value)
     return ((integer + 2**31) % 2**32) - 2**31
-
 
 def _double(value):
     if isinstance(value, (str, bytes, bytearray)):
         raise TypeError(f'must be real number, not {type(value).__name__}')
     return float(value)
-
 
 def _absent_records(metadata, flux):
     paths: tuple[str, ...] = ('metadata.parameters', 'metadata.properties', 'metadata.design_fields', 'metadata.diagnostics',
@@ -564,7 +549,6 @@ def _absent_records(metadata, flux):
                 break
             value = value[key]
     return absent
-
 
 def _zone_temperatures(widths, temperatures, zone_id, zones, lengths, fractions, *, stacklevel=4):
     rows, x, y = core.call('zone_temperatures', [core.array(value) for value in widths], [core.array(value) for value in temperatures],

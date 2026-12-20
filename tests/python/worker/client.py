@@ -1,4 +1,3 @@
-"""Test client that checks each response against the installed protocol schema."""
 from contextlib import contextmanager
 from pathlib import Path
 import struct
@@ -14,7 +13,6 @@ from tm1.applications.protocol.framing import FrameDecoder, encode
 
 ROOT = Path(__file__).resolve().parents[3]
 HELLO = dict(client='tests', protocols=[VERSION])
-
 
 class Client:
     def __init__(self, process, catalog):
@@ -80,13 +78,9 @@ class Client:
             assert monotonic() < deadline, snapshot
             sleep(.025)
 
-
 @contextmanager
-def worker(store, *, catalog=None, native_library=None, native_table_directory=None, executable=None, env=None,
-           example_records=None):
+def worker(store, *, catalog=None, native_library=None, native_table_directory=None, executable=None, env=None):
     args = [executable or sys.executable, str(ROOT / 'main.py'), 'worker', '--job-store', str(store)]
-    if example_records is not None:
-        args.extend(('--example-records', str(example_records)))
     if native_library:
         args.extend(('--native-library', str(native_library)))
     if native_table_directory:

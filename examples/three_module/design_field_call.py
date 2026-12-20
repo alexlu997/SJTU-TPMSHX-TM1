@@ -16,7 +16,6 @@ from tm1.file_io.case_io import save_case
 from tm1.file_io.result_io import save_result
 from tm1.file_io.metrics_io import save_metrics
 
-
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('output', type=Path)
@@ -49,7 +48,6 @@ def main():
     assert reports[0]['Q'] != reports[1]['Q'], 'the supplied field must affect the forward solve'
     (args.output / 'summary.json').write_text(json.dumps(reports, indent=2))
     print(json.dumps(reports))
-
 
 if __name__ == '__main__':
     main()

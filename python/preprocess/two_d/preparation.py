@@ -1,4 +1,3 @@
-"""Prepare a full planar case and its inlet flows."""
 import os
 import warnings
 from copy import deepcopy
@@ -9,15 +8,12 @@ from tm1.data_types.compute_config import ComputeConfig
 from .. import preparation as shared
 
 def _nominal_grid_warning(axis, message):
-    # The default warning filter uses the line number to distinguish the two axes.
     if axis == 'x':
         warnings.warn(message, RuntimeWarning)
     else:
         warnings.warn(message, RuntimeWarning)
 
-
 __all__ = ["prepare_case", "prepare_mass_flow_case", "capacities", "resolve"]
-
 
 def _spatial_rows(config):
     zones = config.zones
@@ -37,7 +33,6 @@ def _spatial_rows(config):
                 zone_data['zones'] = [Zone(**row) for row in zone_data['zones']]
                 ZoneConfig(**zone_data)
             except (KeyError, TypeError) as error:
-                # Keep constructor errors at the original region checkpoint.
                 zone_error = error
                 model = None
         if model is None:
@@ -45,8 +40,6 @@ def _spatial_rows(config):
         rows = [(row['name'], [row['y_frac_start'], row['y_frac_end'], 0., 0.], row['L_mm'], row['t_mm'])
                 for row in model['zones']]
     return model, rows, sigmoid, zone_error
-
-
 
 def _case(result, copy_metadata, config, case_id, extrap_reasons=()):
     from tm1.data_types.case_data import CaseData
@@ -108,7 +101,6 @@ def _case(result, copy_metadata, config, case_id, extrap_reasons=()):
             D_h=result.hydraulic_diameter_m,
             epsilon=result.thermal_porosity if spatial else design['eps_arr'])
     geometry = config.geometry
-    # Native preparation has already emitted these nominal-grid events.
     with np.errstate(all='ignore'):
         dx, dy = geometry.L_dom_m/config.solver.Nx, geometry.H_dom_m/config.solver.Ny
     params = dict(L=geometry.L_dom_m, H=geometry.H_dom_m, N_x=value.nx, N_y=value.ny,
@@ -171,13 +163,10 @@ def _case(result, copy_metadata, config, case_id, extrap_reasons=()):
             design_mode=design['axis'] if continuous or spatial else 'uniform',
             model_roles={'fluid_A': 0, 'fluid_B': 1, 'geometry': 2, 'darcy_forchheimer': 3}))
 
-
 def _inlet_speed(operation, targets, fluid):
-    # A capacity query must not read an obsolete inlet speed.
     if operation == 'prepare_inlet_mass_capacities' or targets is not None or fluid.mass_flow_kg_s is not None:
         return 0.
     return fluid.u_mps
-
 
 def _execute(config, operation, *, targets=None, case_id=None, start_observations=None):
     from functools import partial
@@ -232,13 +221,11 @@ def _execute(config, operation, *, targets=None, case_id=None, start_observation
         allow_nonuniform_cell_length=allow_nonuniform_l,
         allow_coupled_lt_sensitivity=allow_coupled_lt)
 
-
 def prepare_case(config, *, case_id):
     config = ComputeConfig.from_dict(asdict(config), _native_preparation=True)
     if config.is_3d:
         raise ValueError('2D preparation requires solver.Nz == 1')
     return _execute(config, 'prepare_flow_case', case_id=case_id)
-
 
 def _prepare_mass_flow_case(config, targets, *, case_id, start_observations):
     config = deepcopy(config).validate_static_inputs()
@@ -247,15 +234,12 @@ def _prepare_mass_flow_case(config, targets, *, case_id, start_observations):
     return _execute(config, 'prepare_flow_case', targets=explicit, case_id=case_id,
                     start_observations=start_observations)
 
-
 def prepare_mass_flow_case(config, targets, *, case_id):
     from .._metadata import prepare_fixed_flow_with_metadata
     return prepare_fixed_flow_with_metadata(_prepare_mass_flow_case, config, targets, case_id=case_id)
 
-
 def capacities(config):
     return _execute(config, 'prepare_inlet_mass_capacities')
-
 
 def resolve(config, *, targets=None):
     return _execute(deepcopy(config).validate_static_inputs(), 'resolve_inlet_flow',

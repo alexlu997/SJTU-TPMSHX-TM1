@@ -1,4 +1,3 @@
-"""Display formatting for durations, preset names and recorded qualification claims."""
 from __future__ import annotations
 
 import math
@@ -29,16 +28,12 @@ _RANGE_PROBLEM_LABELS = {
     'domain_rule_required': '未核实',
 }
 
-
 def preset_display(name):
-    """De-branded display name for a preset while keeping internal keys unchanged."""
     if not name:
         return name
     return str(name).replace("Shanghai", "默认算例")
 
-
 def display_number(text, scale=1.0):
-    """Format a numeric string to 6 significant digits for unfocused display."""
     try:
         value = float(text) * scale
     except (TypeError, ValueError):
@@ -51,9 +46,7 @@ def display_number(text, scale=1.0):
         return str(int(value))
     return f"{value:.6g}"
 
-
 def duration(seconds):
-    """'8.4s' / '2m15s' / '1h12m'."""
     try:
         s = float(seconds)
     except (TypeError, ValueError):
@@ -64,9 +57,7 @@ def duration(seconds):
         return f"{int(s // 60)}m{int(s % 60):02d}s"
     return f"{int(s // 3600)}h{int((s % 3600) // 60):02d}m"
 
-
 def recorded_elapsed_s(result) -> float | None:
-    """Return the single recorded solve duration in seconds, or None if unrecorded."""
     if result is None:
         return None
     diag = getattr(result, "diagnostics", None)
@@ -96,13 +87,10 @@ def recorded_elapsed_s(result) -> float | None:
                 return sum(phases)
     return None
 
-
 def _format_range_source(source) -> str:
     return ' '.join(_RANGE_SOURCE_LABELS.get(item, item) for item in source)
 
-
 def claim_reasons(claims) -> list[str]:
-    """Explain recorded claim gates in Chinese without changing their verdicts."""
     reasons: list[str] = []
     design = claims['design']
     ranges = claims['ranges']
@@ -137,9 +125,7 @@ def claim_reasons(claims) -> list[str]:
                 reasons.append(_GATE_REASON_LABELS[key])
     return list(dict.fromkeys(reasons))
 
-
 def warning_strip_summary(summary: dict) -> str:
-    """Summarize recorded warnings in Chinese for the compact bottom readout strip."""
     claims = summary.get('claims')
     reasons = claim_reasons(claims) if claims is not None else []
     specific = [

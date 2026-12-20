@@ -1,4 +1,3 @@
-"""Independent numerical state with its exact local prepared-case reference."""
 from collections.abc import Mapping
 from dataclasses import dataclass
 from pathlib import Path
@@ -6,7 +5,6 @@ from pathlib import Path
 import numpy as np
 
 from .model_refs import ModelRef, freeze_mapping
-
 
 @dataclass(frozen=True)
 class SolverCheckpoint:

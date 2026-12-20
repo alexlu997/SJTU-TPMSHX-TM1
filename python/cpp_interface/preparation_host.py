@@ -1,4 +1,3 @@
-"""Pack preparation callbacks and release their native results."""
 from contextlib import contextmanager
 from types import SimpleNamespace
 
@@ -10,7 +9,6 @@ from . import _native_properties, extensions
 from ._native_diagnostics import native_error
 from ._native_values import TOPOLOGIES
 
-
 FLUIDS = ('air', 'water', 'sco2', 'co2')
 
 _OPERATIONS = {
@@ -18,7 +16,6 @@ _OPERATIONS = {
     'resolve_inlet_flow': ('resolve_flow', 'resolve_flow'),
     'prepare_flow_case': ('case', 'prepare_case'),
 }
-
 
 def _sample(value, shape):
     have_finite, minimum, maximum, min_idx, max_idx, low, high, size, nonfinite = value
@@ -30,7 +27,6 @@ def _sample(value, shape):
     return dict(minimum=extreme(minimum, min_idx), maximum=extreme(maximum, max_idx),
                 low=low, high=high, size=size, nonfinite=nonfinite)
 
-
 def _range_record(value, bounds_list):
     (source, side, stage, layout, label, quantity, unit,
      bounds_pair, shape, sample, last) = value
@@ -38,7 +34,6 @@ def _range_record(value, bounds_list):
     record = RangeRecord(label, quantity, unit, bounds,
                          **_sample(sample, shape), last=_sample(last, shape))
     return (*source, shape, (side, stage, layout)), record
-
 
 def _check_status(operation, status, message, failure, water_error, chi_error=None):
     if not status:
@@ -62,10 +57,8 @@ def _check_status(operation, status, message, failure, water_error, chi_error=No
         outer.__cause__ = inner
     raise problem
 
-
 def _callback_tuple(validate_host_input, observe_range=None, observe_notice=None, observe_event=None, *,
                     validate_grid_stage=False):
-    """Build the 5-tuple passed to nanobind preparation entries."""
     def on_event(kind, logger, message, code):
         if observe_event is not None:
             observe_event(kind, logger if kind == 0 else '', message if kind in (0, 1, 2) else '',
@@ -83,14 +76,11 @@ def _callback_tuple(validate_host_input, observe_range=None, observe_notice=None
         bool(validate_grid_stage),
     )
 
-
 def _loaded_module():
     return extensions.load('preparation')
 
-
 def _copy_bytes_1d(raw):
     return np.frombuffer(raw, dtype=np.float64).copy() if raw else np.empty(0, dtype=np.float64)
-
 
 def operation(name, source, options, validate_host_input, water_error, observe_range=None, observe_notice=None,
               observe_event=None, *, chi_error=None, load_table=None):
@@ -109,7 +99,6 @@ def operation(name, source, options, validate_host_input, water_error, observe_r
         return _sigmoid_result(loaded, entry_name, diag_name, source, options, callbacks, water_error, chi_error, load_table)
     return _owned_result(loaded, entry_name, diag_name, source, options, callbacks, water_error, chi_error, defer_lut=False)
 
-
 def _call_2d(module, entry_name, source, options, callbacks, *, defer_lut=False):
     call = getattr(module, entry_name)
     family = source.family
@@ -126,10 +115,8 @@ def _call_2d(module, entry_name, source, options, callbacks, *, defer_lut=False)
                     bool(defer_lut), options, callbacks)
     raise TypeError(f'unsupported 2D preparation family {family!r}')
 
-
 @contextmanager
 def _owned_result(loaded, entry_name, diag_name, source, options, callbacks, water_error, chi_error, *, defer_lut=False):
-    """Keep the native handle live until the consumer detaches it, then close deterministically."""
     handle = None
     try:
         status, message, failure, handle = _call_2d(loaded.module, entry_name, source, options, callbacks, defer_lut=defer_lut)
@@ -138,7 +125,6 @@ def _owned_result(loaded, entry_name, diag_name, source, options, callbacks, wat
     finally:
         if handle is not None:
             handle.close()
-
 
 @contextmanager
 def _sigmoid_result(loaded, entry_name, diag_name, source, options, callbacks, water_error, chi_error, load_table):
@@ -167,7 +153,6 @@ def _sigmoid_result(loaded, entry_name, diag_name, source, options, callbacks, w
                 resumed.close()
             table.close()
 
-
 def volume_operation(name, source, options, validate_host_input, policy, water_error):
     family = getattr(source, 'family', None)
     if family not in ('continuous', 'spatial'):
@@ -181,10 +166,8 @@ def volume_operation(name, source, options, validate_host_input, policy, water_e
     loaded = _loaded_module()
     return _owned_volume_result(loaded, entry_name, diag_name, source, options, callbacks, water_error, policy.chi_error)
 
-
 @contextmanager
 def _owned_volume_result(loaded, entry_name, diag_name, source, options, callbacks, water_error, chi_error):
-    """Keep the native 3D handle live until the consumer detaches it, then close deterministically."""
     handle = None
     try:
         call = getattr(loaded.module, entry_name)
@@ -196,9 +179,7 @@ def _owned_volume_result(loaded, entry_name, diag_name, source, options, callbac
         if handle is not None:
             handle.close()
 
-
 def pack_nu(settings):
-    """Pack Sco2NuConfig into the 5-tuple accepted by nanobind preparation entries."""
     return (
         int(settings.mode == 'experimental'),
         (settings.alpha_D, settings.alpha_G),
@@ -207,9 +188,7 @@ def pack_nu(settings):
         settings.applicability,
     )
 
-
 def validate_saved_resources(case, settings):
-    """Check the saved model roles and return the resources in solver order."""
     from tm1.data_types.model_refs import ModelRef
 
     roles = case.metadata['model_roles']
@@ -249,9 +228,7 @@ def validate_saved_resources(case, settings):
             resources.append((ref.name, ref.version, params['topology'], None))
     return resources
 
-
 def model_evidence(raw_evidence):
-    """Unpack the nanobind model evidence tuple into host SimpleNamespaces."""
     raw_nu, raw_co2 = raw_evidence
     (mode, model_version, alpha, interpretation,
      parameter_version, source, applicability, coefficients) = raw_nu
@@ -280,13 +257,10 @@ def model_evidence(raw_evidence):
         )
     return nu, co2
 
-
 def _summary_ns(raw):
     return SimpleNamespace(minimum=raw[0], maximum=raw[1], scalar=raw[2])
 
-
 def drag_evidence(raw_drag):
-    """Unpack one nanobind D-F evidence tuple into host SimpleNamespaces."""
     raw_base, raw_details, raw_ext = raw_drag
     (base_K, base_cF, applied_K, applied_cF,
      scale_K, scale_cF, campaign, scope) = raw_base
@@ -346,14 +320,12 @@ def drag_evidence(raw_drag):
         )
     return value, details, extension
 
-
 def port_2d_record(raw):
     direction, in_ctr, in_w, out_ctr, out_w, uniform = raw
     return SimpleNamespace(
         direction=direction, inlet_center_m=in_ctr, inlet_width_m=in_w,
         outlet_center_m=out_ctr, outlet_width_m=out_w, uniform_inlet=uniform,
     )
-
 
 def port_3d_record(raw):
     direction, active, values, present = raw
@@ -362,7 +334,6 @@ def port_3d_record(raw):
         values=tuple(tuple(row) for row in values),
         present=tuple(tuple(row) for row in present),
     )
-
 
 def zone_region_record(raw):
     name, bounds, cell_mm, wall_mm = raw

@@ -1,4 +1,3 @@
-"""Normalize a saved 2D case before the solver borrows its fields."""
 from collections.abc import Mapping
 import operator
 import sys
@@ -15,13 +14,10 @@ _FLUIDS = ('air', 'water', 'sco2', 'co2')
 _ALGORITHMS = ('legacy_h_fou', 'temperature_fou', 'temperature_sou')
 _SIZE_MAX = sys.maxsize * 2 + 1
 
-
 def number(value):
     return real_scalar(value, allow_nonfinite=True)
 
-
 def mesh_shape(case, module):
-    """Check native mesh inputs before using their physical grid dimensions."""
     def aligned(a):
         return (isinstance(a, np.ndarray) and a.dtype == np.float64 and a.flags.c_contiguous
                 and a.flags.aligned)
@@ -52,7 +48,6 @@ def mesh_shape(case, module):
         pass
     return None
 
-
 def experiment(settings):
     geometry, zones = settings['geometry'], settings['zones']
     domain = (geometry.L_dom_m, geometry.H_dom_m)
@@ -66,16 +61,13 @@ def experiment(settings):
         configured=tuple(f.mass_flow_kg_s is not None for f in fluids),
         velocity=tuple(number(f.u_mps) if f.mass_flow_kg_s is None else 0. for f in fluids))
 
-
 def _flag(value):
     flag = operator.index(value)
     if flag not in (0, 1):
         raise ValueError('stage run option flags require 0 or 1')
     return bool(flag)
 
-
 def request(cfg):
-    """Keep optional values absent until the native stage selects defaults."""
     solver = cfg['compute_cfg']['solver']
     options = {}
     if solver.outer_tol_K is not None:
@@ -128,12 +120,10 @@ def request(cfg):
     options['require_enthalpy_update_on_temperature'] = _flag(solver.require_enthalpy_update_on_temperature)
     return options
 
-
 def _nu(settings):
     return (settings.mode == 'experimental',
             tuple(None if x is None else number(x) for x in (settings.alpha_D, settings.alpha_G)),
             settings.parameter_version, settings.source, settings.applicability)
-
 
 def _ranges(rows):
     values = []
@@ -151,7 +141,6 @@ def _ranges(rows):
                     record[k] = (number(scalar), int(np.ravel_multi_index(tuple(count(i) for i in index), shape)))
         values.append(record)
     return values
-
 
 def _side(cfg, side, shape):
     settings = cfg['compute_cfg']
@@ -189,7 +178,6 @@ def _side(cfg, side, shape):
         axes=tuple(map(array, axes)), rows=(array(flow['K_m2']), array(flow['cF_per_m'])),
         local=tuple(None if key not in flow else array(flow[key]) for key in ('K_field_m2', 'cF_field_per_m')),
         openings=tuple(array(opening[k]) for k in ('in_geom_frac', 'out_geom_frac', 'in_profile_frac', 'out_profile_frac')))
-
 
 def saved_case(case, cfg, prepared, spec):
     settings = cfg['compute_cfg']

@@ -1,4 +1,3 @@
-"""Auto-fill messages use the selected fluid's real correlation window."""
 from types import SimpleNamespace
 from unittest.mock import Mock
 
@@ -8,7 +7,6 @@ from PySide6.QtWidgets import QLabel
 from tm1.applications.gui.ui.mixins import fluid_input
 from tests.python.test_mass_flow_inputs import mass_window as mass_window
 from tests.python.gui_io_support import win as win
-
 
 @pytest.mark.parametrize('side', ['A', 'B'])
 @pytest.mark.parametrize('label,fluid,bounds', [
@@ -62,7 +60,6 @@ def test_autofill_re_label_and_status_follow_selected_fluid(
             assert getattr(window, '_v_' + name + other_side).text() == ''
         getattr(window, '_fluid_computed_' + other_side)._set_expanded.assert_not_called()
 
-
 def test_inlet_query_uses_the_selected_drag_mode_and_reuses_the_smooth_cache():
     from tm1.physical_models.tpms_calc import compute
     from tests.python.df_reference import correction_scale
@@ -82,7 +79,6 @@ def test_inlet_query_uses_the_selected_drag_mode_and_reuses_the_smooth_cache():
     assert (info.hits, info.misses) == (2, 1)
     with pytest.raises(ValueError, match='Unsupported D-F mode'):
         compute(*args, df_mode='unknown')
-
 
 @pytest.mark.parametrize('side', ['A', 'B'])
 def test_co2_gui_defaults_save_and_fixed_preview_are_distinct_from_sco2(mass_window, monkeypatch, side):

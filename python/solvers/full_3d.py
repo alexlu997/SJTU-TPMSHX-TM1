@@ -1,4 +1,3 @@
-"""Run a saved full 3D case and assemble its portable FieldResult."""
 from collections.abc import Mapping
 from uuid import uuid4
 
@@ -17,7 +16,6 @@ from tm1.run_control.run_warnings import current_warnings, merge_warnings, repla
 from .stage_execution import closure_diagnostics, link_execution, stage_notice
 
 def run_case(case, control, *, resume_state=None, checkpoint=None, checkpoint_due=None):
-    """Validate a saved 3D case, execute the native stage, and build FieldResult."""
     if control.backend != 'cpp':
         raise ValueError('full native 3D requires backend=cpp')
     if not control.native_library:
@@ -70,13 +68,11 @@ def run_case(case, control, *, resume_state=None, checkpoint=None, checkpoint_du
     control.check_cancelled()
     return capture_result(case, cfg, prepared, detached, abi)
 
-
 def validate_saved_axes(case):
     grid_axes(case.grid)
     for side, axes in case.parameters['prepared']['axes'].items():
         if axes is not None:
             validate_axis_permutation(axes, side)
-
 
 def validate_saved_case(case, checked_shape=None):
     if case.grid.get('dimension') != 3:
@@ -121,7 +117,6 @@ def validate_saved_case(case, checked_shape=None):
                 raise ValueError(f'prepared porosity {name} must be below one')
     return shape, cell_mm, wall_mm, nu
 
-
 _SOLVER_MESSAGES = {
     'solver.simple_final': 'SIMPLE momentum solve did not converge in the FINAL solve: {solves}'
         ' — the reported velocity/pressure field is not converged (inspect the F2 residuals and iteration budget).',
@@ -132,9 +127,7 @@ _SOLVER_MESSAGES = {
         'velocity field — the result is not physical; solver_converged is forced False.',
 }
 
-
 def _study_execution_identity(cfg):
-    """Return independent study execution identity for study runs, or None for non-study runs."""
     if cfg.get('graded_lt_sensitivity_study'):
         mode = 'graded_lt_sensitivity'
     elif cfg.get('graded_l_study'):
@@ -159,7 +152,6 @@ def _study_execution_identity(cfg):
         if isinstance(app_a, Mapping) and app_a.get('sensitivity_variant') == 'scalar_sf_const_air':
             identity['sensitivity_variant'] = 'scalar_sf_const_air'
     return identity
-
 
 def diagnostics(raw, config, design):
     def drag(value):
@@ -206,7 +198,6 @@ def diagnostics(raw, config, design):
     return dict(df_metadata=summary, strict_ratios=ratios, history_converged=raw['history_converged'],
                 transient=raw['transient'], final=raw['final'])
 
-
 def add_run_evidence(detached, resolved, entry_version, control, cpu_thread_limit, resume_state):
     if resume_state is not None:
         detached['continuation'] = dict(format='full_3d_continuation_v1', build=resume_state['build'],
@@ -225,9 +216,7 @@ def add_run_evidence(detached, resolved, entry_version, control, cpu_thread_limi
         detached['runtime_resources'] = dict(cpu_thread_limit=cpu_thread_limit,
             requested_cpu_threads=control.cpu_threads, policy='native_cpu_limit_v1')
 
-
 def capture_result(case, cfg, p, r, abi):
-    """Publish a detached saved-stage return as the portable FieldResult."""
     scalars = r['capture_scalars']
     fields, field_metadata = r['stage_fields']
     pressure, report = {}, {}

@@ -1,10 +1,3 @@
-"""Run the saved production stage and keep its raw native capture for audits.
-
-The wrapper records the arguments of ``capture_result`` and returns its public
-``FieldResult`` unchanged. Tests can then compare raw native evidence with the
-published result of the same run. A 3D run also copies the raw native arrays
-that the application capture does not detach.
-"""
 from pathlib import Path
 from types import SimpleNamespace
 
@@ -18,19 +11,14 @@ from tests.python.native.shared_library import library_path
 ROOT = Path(__file__).resolve().parents[3]
 TABLES = ROOT / '.cache/native-deps/tables'
 
-
 def stage_control(**options):
-    """Return a C++ run control for the configured solver library and table cache."""
     options.setdefault('native_table_directory', str(TABLES))
     return RunControl(backend='cpp', native_library=str(library_path()), **options)
-
 
 def stage_module(case):
     return full_2d if case.grid['dimension'] == 2 else full_3d
 
-
 def native_3d_arrays(capture, shape, detached):
-    """Extract the 3D thermal and real-axis flow arrays from detached stage output."""
     copy = full_3d_stage._copy
     fields, _ = detached['stage_fields']
     arrays = dict(
@@ -51,13 +39,7 @@ def native_3d_arrays(capture, shape, detached):
             ))
     return arrays
 
-
 def run_stage(case, control=None, *, resume_state=None, checkpoint=None, checkpoint_due=None):
-    """Run ``case`` through ``run_case`` and return the result with its raw capture.
-
-    The returned namespace has ``result``, ``native``, ``cfg`` and ``prepared``.
-    A 3D namespace also has ``arrays`` from ``native_3d_arrays``.
-    """
     module = stage_module(case)
     original = module.capture_result
     captured, arrays = [], []
@@ -84,22 +66,17 @@ def run_stage(case, control=None, *, resume_state=None, checkpoint=None, checkpo
         record['arrays'], = arrays
     return SimpleNamespace(result=result, **record)
 
-
 def saved_2d_inputs(case):
-    """Return the settings that the saved 2D stage validates before it packs ``case``."""
     driver = full_2d_stage.StageDriver(library_path())
     cfg, prepared, _ = full_2d.saved_inputs(
         case, full_2d.execution_grid(case),
         packing=driver.packing, port_windows_fit=driver.module.plane_port_windows_fit)
     return cfg, prepared, cfg['compute_cfg']
 
-
 class _Paused(Exception):
     pass
 
-
 def first_state(case, control=None):
-    """Return the first saved-stage snapshot of ``case`` and stop before the complete solve."""
     states = []
 
     def pause(state):

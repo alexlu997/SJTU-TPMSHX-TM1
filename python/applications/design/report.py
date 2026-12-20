@@ -1,9 +1,3 @@
-"""设计结果 → 双 sheet Excel。CLI 与 UI 共用, 避免输出格式分叉。
-
-构型汇总:  每构型一行 (含不可行) — 长宽高 + 重量 + dP 上限值。
-算例明细:  构型 × 算例 每行 — 该算例各自的出口温/两侧压损/换热量/Re,
-           明确对应输入 Excel 的具体算例 (而非 max-over-算例 的单值)。
-"""
 from __future__ import annotations
 import math
 from pathlib import Path
@@ -12,27 +6,20 @@ import pandas as pd
 from tm1.file_io.file_set import staged_files
 from .select import pareto_tags
 
-
 def cid(d) -> str:
-    """构型唯一标识, 如 Diamond_l7_t0.5。"""
     return f"{d.topo}_l{d.l:g}_t{d.t:g}"
 
-
 def _H_mm(d):
-    """矩形 (d.height>0) 取固定高; 方形回退 W=s。"""
     h = d.height if getattr(d, "height", 0.0) else d.s
     return round(h * 1e3, 2)
 
 def warning_text(d) -> str:
-    """Render final-case notices for the shared UI/CLI/export contract."""
     return '\n'.join(f"[算例 {pc['case']}] {message}"
                      for pc in getattr(d, 'percase', [])
                      for message in pc.get('warnings', []))
 
-
 def _round_re(value):
     return round(value) if math.isfinite(value) else value
-
 
 def summary_rows(results, tags) -> list:
     return [dict(
@@ -48,7 +35,6 @@ def summary_rows(results, tags) -> list:
         警告=warning_text(d),
         备注=d.reason, 失败代码=d.code or '',
         标记=",".join(tags.get(id(d), []))) for d in results]
-
 
 def detail_rows(results) -> list:
     return [dict(
@@ -70,7 +56,6 @@ def detail_rows(results) -> list:
         能量诊断原因=pc.get('energy_imbalance_reason', '未提供能量不平衡诊断'))
         for d in results for pc in d.percase]
 
-
 def _fmt_grid(grid_spec) -> str:
     if not grid_spec:
         return ''
@@ -78,12 +63,10 @@ def _fmt_grid(grid_spec) -> str:
         return f"{grid_spec['Nx']}x{grid_spec['Ny']}x{grid_spec['Nz']}"
     return 'x'.join(str(v) for v in grid_spec)
 
-
 def _pct(value):
     if value is None or (isinstance(value, float) and not math.isfinite(value)):
         return None
     return round(float(value) * 100.0, 4)
-
 
 def _fmt_drag_source(entry) -> str:
     if not isinstance(entry, dict) or not entry:
@@ -94,7 +77,6 @@ def _fmt_drag_source(entry) -> str:
     if campaign and scope:
         return f'{campaign} / {scope}'
     return str(campaign or scope or mode or '')
-
 
 def _stage_reasons(cond) -> str:
     if not isinstance(cond, dict):
@@ -109,7 +91,6 @@ def _stage_reasons(cond) -> str:
         parts.append(str(item))
     return '; '.join(dict.fromkeys(parts))
 
-
 def _fmt_missing_metrics(coarse, fine) -> str:
     parts = []
     for prefix, cond in (('粗网', coarse), ('细网', fine)):
@@ -119,9 +100,7 @@ def _fmt_missing_metrics(coarse, fine) -> str:
             parts.append(f'{prefix}:{name}({detail})')
     return '; '.join(parts)
 
-
 def verification_3d_rows(verification_3d) -> list:
-    """Flatten Top-K 3D verification and fine-grid check records into Excel comparison rows."""
     acc = verification_3d.get('accuracy_statement') or {}
     air_note = (acc.get('air_side') or {}).get('note_zh', '')
     water_note = (acc.get('water_side') or {}).get('note_zh', '')
@@ -231,9 +210,7 @@ def verification_3d_rows(verification_3d) -> list:
             ))
     return rows
 
-
 def write_xlsx(path, results, *, partial=False, termination_reason='cancelled', verification_3d=None) -> tuple:
-    """完整写好双 sheet (启用 3D 复核时附“3D 复核对照”sheet) 后发布，失败保留原报告；返回 (构型数, 可行数, 明细行数)。"""
     tags = pareto_tags(results)
     if partial:
         tags = {key: [f'已完成候选内 {tag}' for tag in value] for key, value in tags.items()}

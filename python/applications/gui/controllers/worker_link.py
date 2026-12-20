@@ -1,4 +1,3 @@
-"""Exchange framed requests with the window's worker process."""
 from collections import deque
 from dataclasses import dataclass, field
 import json
@@ -12,7 +11,6 @@ from tm1.applications.protocol import VERSION
 from tm1.applications.protocol.envelope import reply
 from tm1.applications.protocol.framing import FrameDecoder, ProtocolError, encode
 
-
 @dataclass
 class WatchedJob:
     submit: dict
@@ -25,7 +23,6 @@ class WatchedJob:
     terminal: bool = False
     reclaim_poll: bool = False
 
-
 class WorkerLink(QObject):
     lost = Signal(str)
     stopped = Signal()
@@ -36,7 +33,6 @@ class WorkerLink(QObject):
     reclaim_notice = Signal(object)
 
     def __init__(self, base_dir, control):
-        # The link finishes shutdown even after the window is deleted.
         super().__init__(QCoreApplication.instance())
         self.store = Path(base_dir) / 'jobs' / uuid4().hex
         self.control = control
@@ -143,7 +139,6 @@ class WorkerLink(QObject):
 
     def _dispatch(self):
         identifier, failed, value = self.inbox.popleft()
-        # A modal dialog can run the next callback before this one returns.
         if self.inbox:
             self.dispatch_timer.start()
         if identifier is None:
@@ -196,7 +191,6 @@ class WorkerLink(QObject):
                     self._job_failed(key, dict(code='worker.disconnected', message=message, details={}))
 
     def submit_job(self, key, route, args, cpu_limit):
-        """Keep this submit until the worker confirms its durable job ID."""
         from tm1.file_io.text_file import write_text
         params = dict(route=route, idempotency_key=key, cpu_limit=cpu_limit, args=None)
         message = dict(jsonrpc='2.0', id='0' * 32, method='job.submit', params=params)
@@ -219,7 +213,6 @@ class WorkerLink(QObject):
         try:
             self.start()
         except OSError:
-            # The submit did not reach a worker. A later handshake must not send it.
             del self.jobs[key]
             raise
 

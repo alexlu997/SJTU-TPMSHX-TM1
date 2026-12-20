@@ -1,16 +1,3 @@
-"""Compressible validity checks for the SIMPLE/LTNE solvers.
-
-The full solver qualifies actual cell absolute pressures and local Mach
-numbers, together with physical inlet-pressure matching in the coupled loop.
-A positive/subsonic field with the wrong inlet pressure is not a solution of
-the requested operating point.
-
-The 1D Forchheimer estimate describes straight, isothermal flow. Its failure
-is not proof that a turning, non-isothermal coupled flow has no solution.
-``predict_outlet_p_sq`` retains that limited estimate; full 2D/3D startup
-and bounded pressure updates live in the native pressure driver.
-The final-field floor, nonfinite and Mach gates below remain unchanged.
-"""
 from __future__ import annotations
 
 import numpy as np
@@ -32,40 +19,20 @@ ENVELOPE_MODES = ('raise', 'warn', 'off')
 # its relative tolerance, is outside the compressible envelope.
 PRESSURE_FLOOR_PA = _MODEL_PARAMETERS['envelope']['pressure_floor_pa']
 
-
 def predict_outlet_p_sq(P_in: float, T_in: float, C_est: float, L: float,
                         *, R: float = R_AIR_DEFAULT) -> float:
-    """1D compressible Forchheimer outlet pressure squared.
-
-    ``P_out^2 = P_in^2 - 2 R T C_est L`` with ``C_est = mu*G/K + cF*G^2`` and
-    ``G = rho*u`` (mass flux, constant along the pipe). Returns a float that is
-    nonpositive when that isothermal 1D model has no positive outlet state.
-    """
     square = _native_result_checks.pressure_square(non_boolean_float(P_in))
     return _native_result_checks.outlet_pressure_squared(
         square, non_boolean_float(R), non_boolean_float(T_in), non_boolean_float(C_est), non_boolean_float(L))
 
-
-
-
 def mach(vmax: float, T_ref: float, *, R: float = R_AIR_DEFAULT,
          gamma: float = GAMMA_AIR) -> float:
-    """Mach number of speed ``vmax`` against the local sound speed at T_ref."""
     c = _native_result_checks.sound_speed(
         non_boolean_float(gamma), non_boolean_float(R), non_boolean_float(T_ref))
     return _native_result_checks.mach_from_sound(non_boolean_float(vmax), c)
 
-
 def mach_field_max(vmag: ArrayLike, T_field: ArrayLike, *, R: float = R_AIR_DEFAULT,
                    gamma: float = GAMMA_AIR) -> float:
-    """Conservative peak Mach over a field: max over cells of
-    ``|v|_cell / sqrt(gamma R T_cell)``.
-
-    Using each cell's LOCAL temperature (not the hot inlet T) matters because
-    the peak |v| sits at the low-density / low-pressure end where the gas can be
-    colder than the inlet — a colder cell has a lower sound speed and thus a
-    HIGHER Mach, which a single hot-inlet sound speed would under-estimate.
-    """
     if not (isinstance(vmag, np.ndarray) and vmag.size == 0):
         reject_boolean(vmag)
     v = np.asarray(vmag, dtype=np.float64)
@@ -81,18 +48,10 @@ def mach_field_max(vmag: ArrayLike, T_field: ArrayLike, *, R: float = R_AIR_DEFA
         raise ValueError('operands could not be broadcast together with shapes ' + ' '.join(shapes) + ' ') from None
     return _native_result_checks.field_mach_max(v, c)
 
-
 def assess_solution_validity(P_abs_min: float, vmax: float, T_ref: float, *,
                              mach_limit: float = 1.0, R: float = R_AIR_DEFAULT,
                              gamma: float = GAMMA_AIR,
                              ma_max: float | None = None) -> tuple[bool, list[str]]:
-    """Post-solve physical-validity check on the converged fields.
-
-    Return ``(valid, reasons)``. A nonfinite minimum pressure or peak Mach
-    number is invalid. The minimum absolute pressure must exceed the floor
-    plus its relative tolerance. The peak Mach number must be below mach_limit.
-    Use ma_max when supplied. Otherwise compute Mach from vmax and T_ref.
-    """
     reasons = []
     # A diverged solve can leave NaN/inf in the pressure/velocity field. Every
     # float comparison against NaN is False, so the floor/Mach branches below
@@ -120,22 +79,10 @@ def assess_solution_validity(P_abs_min: float, vmax: float, T_ref: float, *,
             f"supersonic: Ma_max = {Ma:.2f} >= {float(mach_limit):g}")
     return (len(reasons) == 0, reasons)
 
-
 def gate_solution(P_abs_min: float, vmax: float, T_ref: float, *,
                   mode: str = 'raise', dims: str = '3D', mach_limit: float = 1.0,
                   R: float = R_AIR_DEFAULT, gamma: float = GAMMA_AIR,
                   ma_max: float | None = None) -> tuple[bool, list[str]]:
-    """Post-solve gate shared by the 2D and 3D pipelines.
-
-    Runs :func:`assess_solution_validity`; with ``mode='raise'`` raise
-    :class:`ChokedFlowError` (labelled by ``dims``) when the converged field is
-    non-physical, otherwise just return ``(valid, reasons)``. ``'warn'`` /
-    ``'off'`` never raise.
-
-    ``mode`` is validated against :data:`ENVELOPE_MODES`, so an unknown mode fails
-    loudly instead of silently degrading a ``'raise'`` intent into ``'off'``
-    (audit 2026-06-28).
-    """
     if mode not in ENVELOPE_MODES:
         raise ValueError(f"unknown envelope mode {mode!r}; "
                          f"expected one of {ENVELOPE_MODES}")

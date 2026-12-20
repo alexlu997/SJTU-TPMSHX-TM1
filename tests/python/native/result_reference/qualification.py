@@ -1,23 +1,17 @@
-"""One result verdict for postprocessing and application consumers."""
 import numpy as np
-
 
 from .applicability import evaluate_applicability
 from tests.python.result_balance_reference import evaluate_physical_balance
 
-
 _REQUIRED_METRICS = ('Q', 'Q_B', 'dP_A', 'dP_B', 'T_out_A', 'T_out_B')
-
 
 def _all_known(values):
     values = tuple(values)
     return False if False in values else True if values and all(v is True for v in values) else None
 
-
 def _verdict(passed, source, **evidence):
     return dict(status='passed' if passed is True else 'failed' if passed is False else 'unverified',
                 passed=passed, source=source, **evidence)
-
 
 def _energy_gates(field):
     from .shared_math import compute_phase2a as raw_certificate
@@ -60,9 +54,7 @@ def _energy_gates(field):
     certificate = compute_phase2a(field)
     return [list(gate) for gate in certificate['gates']]
 
-
 def evaluate_qualification(result, metrics):
-    """Use saved state and existing gates; do not run a solver or property model."""
     metadata = result.metadata
     execution = result.run_status.get('execution')
     completed = execution == 'completed' if execution is not None else None
@@ -150,7 +142,6 @@ def evaluate_qualification(result, metrics):
     has_transfer = bool(transfer_flags)
     has_speed = bool(speed_flags)
     eligible = False if (has_transfer or has_speed) else _all_known(requirements.values())
-    # Model accuracy stays unverified when the user studies sCO2 designs.
     deferred = ['model_scope'] if recorded_sides and sco2_scope else []
     optimization_requirements = {name: passed for name, passed in requirements.items()
                                  if name not in deferred}
@@ -187,7 +178,6 @@ def evaluate_qualification(result, metrics):
         metrics=metric_verdict, model_scope=model_scope, optimization=optimization,
         design=design)
 
-
 _KNOWN_TRANSFER_FLAG_TEXTS = {
     'size transfer': 'size_transfer',
     'unknown port transfer': 'port_transfer',
@@ -196,7 +186,6 @@ _KNOWN_TRANSFER_FLAG_TEXTS = {
      'The HX/specimen sF ratio is assumed constant for all cell geometries. '
      'Only one HX geometry has data.'): 'geometry_extrapolation',
 }
-
 
 def _collect_c1_flags(metadata):
     from collections.abc import Mapping

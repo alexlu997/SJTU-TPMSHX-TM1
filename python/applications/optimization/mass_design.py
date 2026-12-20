@@ -1,4 +1,3 @@
-"""Core-mass objective and absolute limits for each operating condition."""
 from copy import deepcopy
 from dataclasses import replace
 
@@ -8,7 +7,6 @@ from tm1.data_types.metric_spec import MetricSpec, full_metric_version
 from tm1.data_types.portable_data import mutable_data
 from tm1.file_io.result_io import load_result
 from tm1.postprocess.api import evaluate
-
 
 LIMIT_KEYS = ('Q_min_W', 'dP_A_max_Pa', 'dP_B_max_Pa')
 CONSTRAINT_KEYS = ('heat_shortfall', 'pressure_excess_A', 'pressure_excess_B')
@@ -26,15 +24,11 @@ _LIMIT_METRICS = {
     'P_out_B_max_Pa': ('P_out_B', 'Pa', 'outlet_pressure_excess_B', False),
 }
 
-
 def constraint_keys(requirements):
-    """Keep the requested model outputs in a fixed order."""
     selected = set().union(*(row for row in requirements['conditions'].values()))
     return tuple(spec[2] for key, spec in _LIMIT_METRICS.items() if key in selected)
 
-
 def mass_lower_bound(config, field_spec, density, control_count):
-    """Use the selected geometry model to bound mass for every clipped field."""
     from tm1.physical_models import co2_correlations, tpms_geometry
     from tm1.cpp_interface import _native_result_checks
 
@@ -51,9 +45,7 @@ def mass_lower_bound(config, field_spec, density, control_count):
     return dict(mass_kg=float(mass), geometry_model=model.__name__.rsplit('.', 1)[-1],
                 x_decision=[point['L_mm']]*control_count + [point['t_mm']]*control_count)
 
-
 def validate_mass_requirements(requirements, condition_ids):
-    """Require positive limits and ordered optional outlet ranges."""
     required = {'solid_density_kg_m3', 'conditions'}
     if (not isinstance(requirements, dict) or not required <= set(requirements)
             or set(requirements) - required - {'allow_nu_re_extrapolation'}):
@@ -80,9 +72,7 @@ def validate_mass_requirements(requirements, condition_ids):
                     raise ValueError(f'{name}: {lower} must not exceed {upper}')
     return deepcopy(requirements)
 
-
 def mass_observation(summaries, requirements):
-    """Use qualified native metrics and retain each condition's constraint margin."""
     checks = {}
     mass = None
     all_residuals = {key: [] for key in constraint_keys(requirements)}
@@ -132,9 +122,7 @@ def mass_observation(summaries, requirements):
     objectives = dict(core_mass_kg=mass, **worst)
     return objectives, checks
 
-
 def model_observation(objectives, *, constrained, constraint_names=CONSTRAINT_KEYS):
-    """Return maximized objectives and nonpositive feasible constraint outputs."""
     if constrained:
         return [-float(objectives['core_mass_kg']),
                 *(float(objectives[key]) for key in constraint_names)]

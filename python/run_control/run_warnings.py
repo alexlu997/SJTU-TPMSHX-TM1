@@ -1,4 +1,3 @@
-"""Run-local closure warnings, independent of Python's global warning filters."""
 from contextlib import contextmanager
 from contextvars import ContextVar
 from dataclasses import dataclass, replace
@@ -11,15 +10,12 @@ from tm1.data_types.numeric_inputs import reject_boolean
 
 from .diagnostics import diagnostic_record
 
-
 _current = ContextVar('run_warnings', default=None)
 _cache_records = ContextVar('cached_warnings', default=None)
 _range_context = ContextVar('range_context', default=('unbound', 'unbound', 'source'))
 
-
 @contextmanager
 def range_context(*, side=None, stage=None, layout=None):
-    """Override supplied labels, retaining enclosing side/stage for nested sources."""
     token = _range_context.set(tuple(
         old if new is None else new
         for old, new in zip(_range_context.get(), (side, stage, layout))))
@@ -28,10 +24,8 @@ def range_context(*, side=None, stage=None, layout=None):
     finally:
         _range_context.reset(token)
 
-
 @dataclass(frozen=True)
 class RangeRecord:
-    """Finite extrema and one worst snapshot, never accumulated cell counts."""
     label: str
     quantity: str
     unit: str
@@ -51,14 +45,11 @@ class RangeRecord:
             minimum = other.minimum
         if other.maximum is not None and (maximum is None or other.maximum[0] > maximum[0]):
             maximum = other.maximum
-        # Keys include shape: equal fractions retain the first joined snapshot.
         worst = other if other.low + other.high > self.low + self.high else self
         return replace(worst, minimum=minimum, maximum=maximum,
                        nonfinite=max(self.nonfinite, other.nonfinite), last=other.last)
 
-
 def record_range(source, values, bounds, *, label, quantity, unit, collect):
-    """Collect source values before the floor. Return whether this run owns the notices."""
     records, cached = _current.get(), _cache_records.get()
     if records is None and cached is None:
         return False
@@ -75,9 +66,7 @@ def record_range(source, values, bounds, *, label, quantity, unit, collect):
                         sample.low, sample.high, sample.size, sample.nonfinite)
     return record_sample((*source, array.shape, _range_context.get()), value)
 
-
 def record_sample(key, value):
-    """Store the same detached sample for a native or Python observer."""
     records, cached = _current.get(), _cache_records.get()
     value = replace(value, last={name: getattr(value, name) for name in _SAMPLE_FIELDS})
     if cached is not None:
@@ -89,13 +78,9 @@ def record_sample(key, value):
         records[key] = value if previous is None else previous.merged(value)
     return records is not None
 
-
-
 _SAMPLE_FIELDS = ('minimum', 'maximum', 'low', 'high', 'size', 'nonfinite')
 
-
 def range_observations(records, *, last=False):
-    """Copy source bounds and either aggregate or last-call observations."""
     rows = []
     for key, value in records.items():
         if not isinstance(value, RangeRecord):
@@ -107,7 +92,6 @@ def range_observations(records, *, last=False):
                          bounds=value.bounds, captured=sample is not None,
                          **({} if sample is None else sample)))
     return rows
-
 
 def _range_message(key, value):
     shape, (side, stage, layout) = key[-2:]
@@ -124,7 +108,6 @@ def _range_message(key, value):
         '(not classified inside range).'
     )
 
-
 _RANGE_CODES = {
     'T': ('property.temperature_range', '_K'),
     'Re': ('nu.re_range', ''),
@@ -134,9 +117,7 @@ _RANGE_CODES = {
     'wall thickness': ('geometry.fit_range', '_mm'),
 }
 
-
 def range_diagnostics(records, route):
-    """Copy bound source samples before the native error or result is released."""
     rows = []
     for key, value in records.items():
         if not isinstance(value, RangeRecord):
@@ -163,12 +144,7 @@ def range_diagnostics(records, route):
         rows.append(diagnostic_record(code, _range_message(key, value) if outside else '', details))
     return tuple(rows)
 
-
 def warning_messages(records):
-    """Return the warning texts as a list of strings (the ComputeResult/UI/export contract).
-
-    A list, not a generator: Quick Design results store it and cross the loky process boundary.
-    """
     messages = []
     for key, value in records.items():
         if not isinstance(value, RangeRecord):
@@ -179,23 +155,18 @@ def warning_messages(records):
         messages.append(_range_message(key, value))
     return messages
 
-
 def current_warnings():
     return _current.get()
 
-
 @contextmanager
 def warning_scope(records):
-    """Install a run/worker's dict, or None for standalone warning behavior."""
     token = _current.set(records)
     try:
         yield records
     finally:
         _current.reset(token)
 
-
 def record_warning(key, message):
-    """True means this run owns the warning, including an already-seen key."""
     cached = _cache_records.get()
     if cached is not None:
         cached.setdefault(key, message)
@@ -205,23 +176,15 @@ def record_warning(key, message):
     records.setdefault(key, message)
     return True
 
-
 @contextmanager
 def cache_warning_records(records):
-    """Inside lru_cache, retain source notices even on a standalone cache miss.
-
-    Recording here does not take ownership: standalone warning emission and
-    its once-per-session registries still run at their original call sites.
-    """
     token = _cache_records.set(records)
     try:
         yield records
     finally:
         _cache_records.reset(token)
 
-
 def merge_warnings(target, sources, *, bind_context=False):
-    """Merge workers in join order; bind unowned cache facts only on replay."""
     if target is not None:
         for source in sources:
             for key, value in source.items():
@@ -233,12 +196,9 @@ def merge_warnings(target, sources, *, bind_context=False):
                 else:
                     target.setdefault(key, value)
 
-
 def captured_scope_notes(case, records):
-    """Keep complete host notices and callback records in their original order."""
     return tuple(dict.fromkeys((*case.metadata.get('notices', ()),
         *(value for key, value in records.items() if key[0] == 'nu-evidence'))))
-
 
 def replay_sco2_notices(notices, stage):
     for side, raw in zip('AB', notices):

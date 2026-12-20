@@ -1,4 +1,3 @@
-"""Floating colormap and scale popover (色阶) in Style P2."""
 from __future__ import annotations
 
 from math import isfinite
@@ -46,7 +45,6 @@ _ICON_PATHS: dict[str, str] = {
     "reset": '<path d="M3 12a9 9 0 1 0 3-6.7L3 8"/><path d="M3 3v5h5"/>',
 }
 
-
 def _render_icon(name: str, color: str, size: int = 15, stroke: float = 1.55) -> QIcon:
     svg = (
         f'<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none" '
@@ -62,7 +60,6 @@ def _render_icon(name: str, color: str, size: int = 15, stroke: float = 1.55) ->
     painter.end()
     pixmap.setDevicePixelRatio(3)
     return QIcon(pixmap)
-
 
 def _cmap_swatch_pixmap(name: str, width: int = 92, height: int = 12) -> QPixmap:
     cmap = mpl.colormaps[name]
@@ -83,9 +80,7 @@ def _cmap_swatch_pixmap(name: str, width: int = 92, height: int = 12) -> QPixmap
     pixmap.setDevicePixelRatio(3)
     return pixmap
 
-
 class _Hairline(QWidget):
-    """Single-device-pixel horizontal divider inside a popover."""
 
     def __init__(self, color_hex: str, parent: QWidget | None = None) -> None:
         super().__init__(parent)
@@ -99,9 +94,7 @@ class _Hairline(QWidget):
         painter.drawLine(QPointF(0.0, 0.25), QPointF(float(self.width()), 0.25))
         painter.end()
 
-
 class ToggleSwitch(QAbstractButton):
-    """Compact 34x20 pill toggle switch styled with Style P2 tokens."""
 
     def __init__(
         self,
@@ -119,7 +112,6 @@ class ToggleSwitch(QAbstractButton):
         self.setCursor(Qt.CursorShape.PointingHandCursor)
 
     def apply_theme(self, tokens: Mapping[str, Any]) -> None:
-        """Update track colors from Style P2 theme tokens."""
         self._tokens.update(tokens)
         self.update()
 
@@ -138,9 +130,7 @@ class ToggleSwitch(QAbstractButton):
         painter.drawEllipse(QPointF(cx, 10.0), 8.0, 8.0)
         painter.end()
 
-
 class ColormapPopover(QFrame):
-    """Floating popover for selecting a curated colormap and scale options."""
 
     colormap_selected = Signal(str)
     sync_temp_scale_changed = Signal(bool)
@@ -189,39 +179,31 @@ class ColormapPopover(QFrame):
         self._rebuild()
 
     def current_colormap(self) -> str:
-        """Return the selected colormap name."""
         return self._current_colormap
 
     def set_colormap(self, name: str) -> None:
-        """Set the active colormap name without emitting ``colormap_selected``."""
         self._current_colormap = name
         self._rebuild()
 
     def set_quantity_label(self, label: str) -> None:
-        """Set the quantity name shown in the group title (for example, 温度)."""
         self._quantity_label = label
         self._rebuild()
 
     def sync_temp_scale(self) -> bool:
-        """Return True when phases share one temperature color scale."""
         return self._sync_temp_scale
 
     def set_sync_temp_scale(self, enabled: bool) -> None:
-        """Set the temperature scale sync switch state."""
         self._sync_temp_scale = enabled
         self._rebuild()
 
     def shared_pressure_scale(self) -> bool:
-        """Return True when fluid pressures share one color scale."""
         return self._shared_pressure_scale
 
     def set_shared_pressure_scale(self, enabled: bool) -> None:
-        """Set the shared pressure scale switch state."""
         self._shared_pressure_scale = enabled
         self._rebuild()
 
     def range_mode(self) -> str:
-        """Return the active 3D color-range mode (``'global'``, ``'local'``, or ``'custom'``)."""
         return self._range_mode
 
     def set_range_controls(
@@ -232,7 +214,6 @@ class ColormapPopover(QFrame):
         limits: tuple[float, float] = (0.0, 1.0),
         unit: str = "",
     ) -> None:
-        """Configure the 3D color-range selector and custom Min/Max inputs."""
         self._show_range_controls = bool(visible)
         self._range_mode = mode
         self._custom_range = (float(limits[0]), float(limits[1]))
@@ -240,12 +221,10 @@ class ColormapPopover(QFrame):
         self._rebuild()
 
     def apply_theme(self, tokens: Mapping[str, Any]) -> None:
-        """Apply Style P2 theme tokens to the popover."""
         self._tokens.update(tokens)
         self._rebuild()
 
     def popup_below(self, anchor: QWidget, offset_y: int = 6) -> None:
-        """Open the popover right-aligned below an anchor widget."""
         self.setWindowFlags(Qt.WindowType.Popup | Qt.WindowType.FramelessWindowHint)
         self.setAttribute(Qt.WidgetAttribute.WA_TranslucentBackground, True)
         self.adjustSize()

@@ -1,10 +1,8 @@
-"""Read and write length-prefixed UTF-8 JSON."""
 import json
 import math
 import struct
 
 MAX_FRAME = 16 * 1024 * 1024
-
 
 class ProtocolError(ValueError):
     def __init__(self, number, code, message, **details):
@@ -15,11 +13,9 @@ class ProtocolError(ValueError):
     def reply(self, request_id):
         return error_reply(request_id, self.number, self.data)
 
-
 def error_reply(request_id, number, data):
     return dict(jsonrpc='2.0', id=request_id,
                 error=dict(code=number, message=data['message'], data=data))
-
 
 def _finite(value):
     number = float(value)
@@ -27,22 +23,17 @@ def _finite(value):
         raise ValueError('JSON number must be finite')
     return number
 
-
 def _integer(value):
     _finite(value)
     return int(value)
 
-
 def decode_json(payload):
-    """Read UTF-8 JSON and require finite numbers."""
     return json.loads(payload.decode('utf-8'), parse_constant=_finite, parse_float=_finite,
                       parse_int=_integer)
-
 
 def json_bytes(message):
     return json.dumps(message, ensure_ascii=False, allow_nan=False, separators=(',', ':')).encode(
         'utf-8', 'backslashreplace')
-
 
 def encode(message):
     data = json_bytes(message)
@@ -50,9 +41,7 @@ def encode(message):
         raise ProtocolError(-32603, 'protocol.frame_too_large', 'Frame exceeds 16 MiB')
     return struct.pack('>I', len(data)) + data
 
-
 class FrameDecoder:
-    """Yield complete messages in order. Keep the incomplete tail between reads."""
 
     def __init__(self):
         self.buffer = bytearray()
@@ -77,7 +66,6 @@ class FrameDecoder:
     def finish(self):
         if self.buffer:
             raise ProtocolError(-32600, 'protocol.bad_frame', 'End of pipe inside a frame')
-
 
 def read_frames(reader):
     decoder = FrameDecoder()

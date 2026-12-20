@@ -1,4 +1,3 @@
-"""Shared 3D verification policy built only on postprocess evidence."""
 from __future__ import annotations
 
 from collections.abc import Mapping, Sequence
@@ -17,8 +16,6 @@ FINE_METRIC_TOL = 0.01
 FINE_DP_METRIC_TOL = 0.02
 DP_FINE_METRICS = ('dP_hot_Pa', 'dP_cold_Pa')
 MAX_APPROVED_LOW_RE_HEAT_SHARE = DEFAULT_MAX_LOW_RE_HEAT_SHARE
-# Temporary assumption ASSUMP-PARAMETRIC-LOW-RE-NU (docs/model-resources.en.md):
-# remove the 5% low-Re heat-share cap on the parametric 3D path only.
 PARAMETRIC_MAX_LOW_RE_HEAT_SHARE = 1.0
 FIVE_METRICS = ('Q_hot_W', 'dP_hot_Pa', 'dP_cold_Pa', 'T_out_hot_K', 'T_out_cold_K')
 POLICY_MODES = ('quick', 'bo')
@@ -39,9 +36,7 @@ BO_FINE_METRIC_NATIVE_SPECS: dict[str, tuple[str, str]] = {
     'T_out_cold_K': ('T_out_B', 'K'),
 }
 
-
 def bo_expected_metric_specs() -> dict[str, tuple[str, str]]:
-    """Return expected (unit, definition_version) pairs for all six 3D BO fine-check metrics."""
     return {
         key: (unit, full_metric_version(native_name))
         for key, (native_name, unit) in BO_FINE_METRIC_NATIVE_SPECS.items()
@@ -98,16 +93,13 @@ PER_SIDE_ACCURACY_STATEMENT: dict[str, Any] = {
     },
 }
 
-
 def validate_low_re_corner_policy(allow_low_re_corners: bool, max_low_re_heat_share: float) -> None:
-    """Enforce PR 2a approved low-Re corner threshold (hard 5% cap at recommendation boundary)."""
     low_re_corner_settings(allow_low_re_corners, max_low_re_heat_share)
     if float(max_low_re_heat_share) > MAX_APPROVED_LOW_RE_HEAT_SHARE:
         raise ValueError(
             f'max_low_re_heat_share={max_low_re_heat_share} exceeds the approved 5% '
             f'({MAX_APPROVED_LOW_RE_HEAT_SHARE}) PR 2a recommendation cap'
         )
-
 
 def validate_parametric_research_policy(
     allow_low_re_corners: bool = False,
@@ -117,7 +109,6 @@ def validate_parametric_research_policy(
     allow_df_speed_admission: bool = False,
     allow_calibration_transfer: bool = False,
 ) -> dict[str, Any]:
-    """Validate parametric research flags, allow low-Re share in [0, 1], and reject high-Re extrapolation."""
     if type(allow_nu_re_extrapolation) is not bool:
         raise ValueError('allow_nu_re_extrapolation must be a boolean')
     if allow_nu_re_extrapolation:
@@ -137,9 +128,7 @@ def validate_parametric_research_policy(
         'allow_calibration_transfer': allow_calibration_transfer,
     }
 
-
 def validate_fine_metric_tol(fine_metric_tol: float) -> float:
-    """Enforce the 1% heat/temperature final-check gate ceiling (callers may tighten, never loosen)."""
     if (isinstance(fine_metric_tol, bool)
             or not isinstance(fine_metric_tol, (int, float))
             or not math.isfinite(fine_metric_tol)
@@ -151,9 +140,7 @@ def validate_fine_metric_tol(fine_metric_tol: float) -> float:
         )
     return float(fine_metric_tol)
 
-
 def validate_fine_dp_metric_tol(fine_dp_metric_tol: float) -> float:
-    """Enforce the 2% pressure-drop final-check gate ceiling (callers may tighten, never loosen)."""
     if (isinstance(fine_dp_metric_tol, bool)
             or not isinstance(fine_dp_metric_tol, (int, float))
             or not math.isfinite(fine_dp_metric_tol)
@@ -165,9 +152,7 @@ def validate_fine_dp_metric_tol(fine_dp_metric_tol: float) -> float:
         )
     return float(fine_dp_metric_tol)
 
-
 def validate_strict_refinement(coarse: Sequence[int], fine: Sequence[int]) -> None:
-    """Require strict refinement in every direction (Nx, Ny, Nz)."""
     if len(coarse) != 3 or len(fine) != 3:
         raise ValueError('coarse and fine grids must each contain 3 axis counts (Nx, Ny, Nz)')
     if not all(
@@ -179,9 +164,7 @@ def validate_strict_refinement(coarse: Sequence[int], fine: Sequence[int]) -> No
             'in every direction (Nx, Ny, Nz)'
         )
 
-
 def drag_source_entry(side: str, df_app_side: Any, df_meta_side: Any, df_mode: str | None) -> dict[str, Any]:
-    """Merge base df_metadata with per-side df_application and flag conflicts."""
     merged: dict[str, Any] = {}
     if df_mode:
         merged['mode'] = str(df_mode)
@@ -239,9 +222,7 @@ def drag_source_entry(side: str, df_app_side: Any, df_meta_side: Any, df_mode: s
         merged['source_conflict'] = True
     return merged
 
-
 def known_side_source_key(entry: Any) -> tuple[str | None, str | None, str | None] | None:
-    """Return canonical (mode, campaign, scope) key only when campaign or scope is known."""
     if not isinstance(entry, Mapping):
         return None
     if entry.get('campaign') is None and entry.get('scope') is None:
@@ -252,12 +233,9 @@ def known_side_source_key(entry: Any) -> tuple[str | None, str | None, str | Non
         str(entry['scope']) if entry.get('scope') is not None else None,
     )
 
-
 def format_side_source_key(side: str, key: tuple[str | None, str | None, str | None]) -> str:
-    """Format one side's canonical drag-source key."""
     mode, campaign, scope = key
     return f'{side}={campaign or mode or "unknown"}/{scope or "unknown"}'
-
 
 def _row_drag_sources(row: Mapping[str, Any]) -> Mapping[str, Any]:
     el = row.get('eligibility')
@@ -270,15 +248,9 @@ def _row_drag_sources(row: Mapping[str, Any]) -> Mapping[str, Any]:
         return direct
     return {}
 
-
 def collect_per_side_drag_sources(
     conditions: Sequence[Mapping[str, Any]],
 ) -> tuple[dict[str, Any], list[dict[str, Any]], bool, list[str]]:
-    """Collect known per-side drag sources and verify single-basis consistency per side.
-
-    Report a mismatch only when the same side (A or B) has two known and different
-    sources. Never treat an unknown side (for example after a failure) as a second source.
-    """
     known_by_side: dict[str, dict[tuple[str | None, str | None, str | None], dict[str, Any]]] = {
         'A': {}, 'B': {},
     }
@@ -353,7 +325,6 @@ def collect_per_side_drag_sources(
             })
     return merged_sources, records, consistent, signatures
 
-
 def detect_transfer_and_extrapolation_flags(
     field_metadata: Mapping[str, Any],
     qualification: Mapping[str, Any],
@@ -363,7 +334,6 @@ def detect_transfer_and_extrapolation_flags(
     max_low_re_heat_share_cap: float = MAX_APPROVED_LOW_RE_HEAT_SHARE,
     allow_low_re_within_margin: bool = False,
 ) -> dict[str, Any]:
-    """Detect transfer, extrapolation, and research-exception flags with item-by-item matching."""
     if (isinstance(max_low_re_heat_share_cap, bool)
             or not isinstance(max_low_re_heat_share_cap, (int, float))
             or not math.isfinite(max_low_re_heat_share_cap)
@@ -831,25 +801,21 @@ def detect_transfer_and_extrapolation_flags(
         'drag_sources': drag_sources,
     }
 
-
 def _finite_real(value: Any) -> float | None:
     if isinstance(value, bool) or not isinstance(value, (int, float)):
         return None
     val = float(value)
     return val if math.isfinite(val) else None
 
-
 def _validate_policy_mode(mode: str) -> str:
     if type(mode) is not str or mode not in POLICY_MODES:
         raise ValueError(f'unsupported verification policy mode: {mode!r}; expected {POLICY_MODES}')
     return mode
 
-
 def _normalize_spec_pair(raw: Any) -> tuple[str, str] | None:
     if isinstance(raw, (list, tuple)) and len(raw) == 2 and all(isinstance(v, str) for v in raw):
         return (raw[0], raw[1])
     return None
-
 
 def _bo_metric_specs_valid(
     coarse: Mapping[str, Any],
@@ -869,7 +835,6 @@ def _bo_metric_specs_valid(
             return False
     return True
 
-
 def compare_coarse_fine_metrics(
     coarse_conditions: Sequence[Mapping[str, Any]],
     fine_conditions: Sequence[Mapping[str, Any]],
@@ -879,17 +844,6 @@ def compare_coarse_fine_metrics(
     mode: str = 'quick',
     id_key: str = 'case',
 ) -> dict[str, Any]:
-    """Compare coarse and fine metrics across all conditions under an explicit policy mode.
-
-    In ``mode='quick'`` (default), compares FIVE_METRICS (Q_hot_W, dP_hot_Pa, dP_cold_Pa,
-    T_out_hot_K, T_out_cold_K), ignores optional metric_specs metadata, and keeps legacy
-    Quick condition matching.
-    In ``mode='bo'``, compares all six BO_FINE_METRICS (including both Q_A and -Q_B so
-    max(rel_diff(Q_A), rel_diff(-Q_B)) <= rel_tol), requires complete current 3D native
-    metric_specs (W, Pa, K) on both grids, and enforces exact condition-set equality.
-    Heat duties and outlet temperatures (absolute K denominator) use ``rel_tol`` (<= 1%);
-    pressure drops (dP_hot_Pa, dP_cold_Pa) use ``dp_rel_tol`` (<= 2%).
-    """
     policy_mode = _validate_policy_mode(mode)
     is_bo = policy_mode == 'bo'
     tol = validate_fine_metric_tol(rel_tol)
@@ -1003,9 +957,7 @@ def compare_coarse_fine_metrics(
         result['mode'] = 'bo'
     return result
 
-
 def summarize_stage_conditions(conditions: Sequence[Mapping[str, Any]]) -> dict[str, Any]:
-    """Aggregate constraints, eligibility, drag sources, exceptions, and timings across one stage."""
     if not conditions:
         return {
             'all_completed': False,
@@ -1118,16 +1070,13 @@ def summarize_stage_conditions(conditions: Sequence[Mapping[str, Any]]) -> dict[
         'total_input_ready_s': total_input_ready_s,
     }
 
-
 def condition_eligibility_tier(cond: Mapping[str, Any]) -> str:
-    """Return 'formal', 'exploration', or 'rejected' for one condition row."""
     el = cond.get('eligibility') or {}
     if el.get('formal_eligible'):
         return 'formal'
     if el.get('exploration_eligible'):
         return 'exploration'
     return 'rejected'
-
 
 def _grid_counts(row: Mapping[str, Any]) -> tuple[int, int, int] | None:
     grid = row.get('grid')
@@ -1137,7 +1086,6 @@ def _grid_counts(row: Mapping[str, Any]) -> tuple[int, int, int] | None:
     if all(type(v) is int and v >= 2 for v in counts):
         return counts[0], counts[1], counts[2]
     return None
-
 
 def check_fine_grid_flips(
     coarse_conditions: Sequence[Mapping[str, Any]],
@@ -1151,12 +1099,6 @@ def check_fine_grid_flips(
     mode: str | None = None,
     id_key: str = 'case',
 ) -> list[str]:
-    """Detect fine-grid flips using the same explicit Quick or BO mode as metric comparison.
-
-    When ``mode`` is omitted, inherits ``comparison['mode']`` (defaulting to ``'quick'`` for
-    legacy comparison records). In ``'bo'`` mode, always enforces strict 3-axis grid
-    refinement, explicit worst_margin_norm sign-flip checks, and extra fine condition checks.
-    """
     cmp_mode = _validate_policy_mode(comparison.get('mode', 'quick'))
     if mode is None:
         policy_mode = cmp_mode

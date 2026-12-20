@@ -1,4 +1,3 @@
-"""Declarations retain their meaning across memory and native HDF5 handoffs."""
 from dataclasses import replace
 
 import numpy as np
@@ -9,7 +8,6 @@ from tm1.file_io.hdf5_data import write_record
 from tm1.file_io.result_io import load_result, save_result
 from tm1.postprocess.api import evaluate
 from tests.python.postprocess_tm1.test_reduction_reuse import native_result
-
 
 def archived_native_result(dimension):
     result = native_result(dimension)
@@ -25,7 +23,6 @@ def archived_native_result(dimension):
         field_metadata={'Ta': dict(unit='K', axes=axes, location='cell', state='main')},
         run_status=dict(execution='completed', converged=False))
 
-
 @pytest.mark.parametrize('dimension,basis', [(2, 'total'), (3, 'per_unit_depth')])
 @pytest.mark.parametrize('boundary', ['memory', 'save', 'load'])
 def test_conflicting_quantity_basis_rejected(tmp_path, dimension, basis, boundary):
@@ -33,7 +30,6 @@ def test_conflicting_quantity_basis_rejected(tmp_path, dimension, basis, boundar
     result = replace(result, metadata={**result.metadata, 'quantity_basis': basis})
     path = tmp_path / 'contradictory.h5'
     if boundary == 'load':
-        # An external producer bypasses the public writer's validation.
         write_record(path, result, 'FieldResult')
     with pytest.raises(ValueError, match='quantity_basis'):
         if boundary == 'memory':
@@ -42,7 +38,6 @@ def test_conflicting_quantity_basis_rejected(tmp_path, dimension, basis, boundar
             save_result(result, path)
         else:
             load_result(path)
-
 
 @pytest.mark.parametrize('dimension', [2, 3])
 @pytest.mark.parametrize('mode', ['unexpected_new_mode', None, '', 'screening'])
@@ -59,7 +54,6 @@ def test_unknown_explicit_mode_can_archive_but_not_evaluate(tmp_path, dimension,
     for source in (result, loaded):
         with pytest.raises(ValueError, match='unsupported postprocessing mode'):
             evaluate(source)
-
 
 @pytest.mark.parametrize('dimension', [2, 3])
 def test_grid_dimension_is_authoritative_when_metadata_omits_it(tmp_path, dimension):
@@ -81,10 +75,8 @@ def test_grid_dimension_is_authoritative_when_metadata_omits_it(tmp_path, dimens
         assert actual['mass_flow_A'].value == 2.
         assert actual['mass_flow_A'].spec.unit == ('kg/(s m)' if dimension == 2 else 'kg/s')
 
-
 @pytest.mark.parametrize('dimension', [2, 3])
 def test_omitted_declarations_and_partial_evidence_remain_supported(tmp_path, dimension):
-    # Metadata-only dimension remains usable for small in-memory evidence.
     result = native_result(dimension)
     expected = evaluate(result).metrics
     declared = replace(result, metadata={**result.metadata, 'mode': 'full',
@@ -99,12 +91,10 @@ def test_omitted_declarations_and_partial_evidence_remain_supported(tmp_path, di
     assert 'mode' not in loaded.metadata and 'quantity_basis' not in loaded.metadata
     assert evaluate(loaded).metrics == evaluate(result).metrics
 
-
 def test_missing_dimension_is_not_inferred_from_a_container():
     result = FieldResult('result', 'case', 'fixture')
     with pytest.raises(ValueError, match='physical dimension'):
         evaluate(result)
-
 
 @pytest.mark.parametrize('dimension,evidence,unit', [
     (2, 'pressure', 'kPa'), (3, 'pressure', 'kPa'),
@@ -133,7 +123,6 @@ def test_conflicting_native_evidence_units_rejected(tmp_path, dimension, evidenc
     if boundary == 'save':
         assert path.read_bytes() == original
 
-
 @pytest.mark.parametrize('dimension,unit', [(2, 'kg/(s m)'), (2, 'kg/(m s)'), (3, 'kg/s')])
 def test_canonical_evidence_units_preserve_partial_metrics(tmp_path, dimension, unit):
     result = archived_native_result(dimension)
@@ -146,7 +135,6 @@ def test_canonical_evidence_units_preserve_partial_metrics(tmp_path, dimension, 
         for name in ('Q', 'mass_flow_A', 'mass_flow_B'):
             assert actual[name] == expected[name]
         assert actual['dP_A'].status == actual['dP_B'].status == 'insufficient_data'
-
 
 @pytest.mark.parametrize('axis_count', [0, 1, 2, 4])
 def test_incomplete_3d_mass_faces_do_not_claim_available_balance(tmp_path, axis_count):
@@ -164,7 +152,6 @@ def test_incomplete_3d_mass_faces_do_not_claim_available_balance(tmp_path, axis_
         assert values['Q'].value == 10.
         assert values['mass_flow_B'].value == 2.
         assert values['mass_imbalance_rel_B'].value == 0.
-
 
 def test_complete_zero_3d_mass_faces_remain_available(tmp_path):
     result = archived_native_result(3)

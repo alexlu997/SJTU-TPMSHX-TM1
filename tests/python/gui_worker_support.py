@@ -1,4 +1,3 @@
-"""Function-scoped worker test window and its existing lifecycle helpers."""
 from contextlib import contextmanager, ExitStack
 from copy import deepcopy
 from pathlib import Path
@@ -12,7 +11,6 @@ from shiboken6 import isValid
 
 from tm1.data_types.compute_config import ComputeConfig, SolverConfig
 
-
 def _wait_for(predicate, timeout=10):
     deadline = time.monotonic() + timeout
     while not predicate() and time.monotonic() < deadline:
@@ -21,9 +19,7 @@ def _wait_for(predicate, timeout=10):
         time.sleep(0.001)
     assert predicate(), 'Qt worker/lifecycle did not finish'
 
-
 def _fill_inlets(window, sides='AB'):
-    """Wait for each requested fluid to publish a new readout."""
     labels = [getattr(window, '_v_Re' + side) for side in sides]
     for label in labels:
         label.clear()
@@ -31,10 +27,8 @@ def _fill_inlets(window, sides='AB'):
         getattr(window, 'auto_fill_fluid_' + side.lower())()
     _wait_for(lambda: all(label.text() for label in labels))
 
-
 @contextmanager
 def configured_window(tmp_path, monkeypatch, control):
-    """Create a window with its session, host settings and complete worker shutdown."""
     from tm1.applications.gui.controllers.session_manager import SessionManager
     from tm1.applications.gui.ui.main_window import Main_Menu
 
@@ -51,7 +45,6 @@ def configured_window(tmp_path, monkeypatch, control):
         if isValid(window):
             window.single_run.cancel()
             _wait_for(window.single_run.is_idle)
-            # A test can leave an invalid draft. Discard it when closing the fixture.
             with monkeypatch.context() as cleanup:
                 cleanup.setattr(QMessageBox, 'warning',
                                 lambda *args: QMessageBox.StandardButton.Discard)
@@ -60,7 +53,6 @@ def configured_window(tmp_path, monkeypatch, control):
         if isValid(window):
             window.deleteLater()
             QCoreApplication.sendPostedEvents(None, QEvent.Type.DeferredDelete)
-
 
 @pytest.fixture
 def win(tmp_path, monkeypatch):
@@ -78,9 +70,7 @@ def win(tmp_path, monkeypatch):
                             lambda *args: window._test_error_dialogs.append(args))
         yield window
 
-
 def _accept_preflight(win, monkeypatch):
-    """Isolate the solve lifecycle from the separate preflight process."""
     call = win.worker_link.call
 
     def dispatch(method, params, receive, error):
@@ -91,7 +81,6 @@ def _accept_preflight(win, monkeypatch):
 
     monkeypatch.setattr(win.worker_link, 'call', dispatch)
 
-
 def _configure(win, monkeypatch, mode):
     cfg = ComputeConfig(solver=SolverConfig(Nz=2 if mode == '3d' else 1))
     win.combo_dim.setCurrentIndex(1 if mode == '3d' else 0)
@@ -99,19 +88,62 @@ def _configure(win, monkeypatch, mode):
                         lambda *args, **kwargs: cfg)
     return cfg
 
+def _synthetic_results(dimension=3, *, delta_levelset=0.0):
+    import numpy as np
+    from tm1.data_types.field_result import FieldResult
+    from tm1.data_types.metric_spec import MetricSpec
+    from tm1.data_types.performance_result import MetricValue, PerformanceResult
+
+    cell = np.arange(24.).reshape(2, 3, 4) if dimension == 3 else np.arange(6.).reshape(2, 3)
+    L_m, t_m = .004 + cell * .0001, .0003 + cell * .00001
+    grid = dict(dimension=3, axis_order=('x', 'y', 'z'), length_unit='m',
+                dx=np.array([.05, .15]), dy=np.array([.01, .03, .06]),
+                dz=np.array([.005, .01, .015, .02]))
+    native_fields = {name: cell + offset for offset, name in enumerate(
+        ('Ta', 'Tb', 'Ts', 'ucA', 'vcA', 'wcA',
+         'ucB', 'vcB', 'wcB', 'vmag_A', 'vmag_B', 'h_vA', 'h_vB'))}
+    for side, pressure in (('A', 101325.), ('B', 202650.)):
+        native_fields['P_f' + side + '_display'] = pressure + cell
+        native_fields['P_gauge_' + side] = cell
+        native_fields['P_report_' + side] = pressure + cell + 500.
+    parameters = dict(L=.2, H=.1, Lz=.05, extrap_reasons=[],
+                      tpms_type='Gyroid', dir_A=1, dir_B=4, zone_config=None,
+                      static_properties=dict(geometry=dict(epsilon=.8, D_h=.003, A_0=.01)),
+                      fluid_A_cfg=dict(dir=1, in_ctr=.05, in_w=.1, out_ctr=.05, out_w=.1),
+                      fluid_B_cfg=dict(dir=4, in_ctr=.16, in_w=.04, out_ctr=.03, out_w=.02,
+                                       in_z_ctr=.025, in_z_w=.01, out_z_ctr=.07, out_z_w=.02),
+                      prepared=dict(geometry=dict(epsilon=.8, D_h=.003, A_0=.01)))
+    if dimension == 2:
+        grid.update(dimension=2, axis_order=('x', 'y'))
+        del grid['dz']
+        parameters['run_settings'] = dict(geometry=dict(tpms='Gyroid', delta_levelset=delta_levelset))
+    else:
+        parameters['delta_levelset'] = delta_levelset
+    native = FieldResult('synthetic-result', 'synthetic-case', 'test', grid=grid,
+        fields=native_fields, run_status=dict(execution='completed', converged=True),
+        metadata=dict(parameters=parameters,
+                      design_fields=dict(L_field_m=L_m, t_field_m=t_m),
+                      diagnostics=dict(dir_A=1, dir_B=4, mass_imbalance_rel_A=0., mass_imbalance_rel_B=0.,
+                                       Q_A=100., Q_B=-100., energy_imbalance_rel=0.,
+                                       Q_richardson_warn=False, residuals_A={}, residuals_B={}),
+                      application=dict(coeffs={}, props={}, zones=None), design_mode='uniform',
+                      model_metadata={}, df_metadata={}, quantity_basis='total', notices=[]))
+    performance = PerformanceResult('synthetic-metrics', native.result_id, {
+        name: MetricValue(value, MetricSpec(name, 'W/m' if dimension == 2 and unit == 'W' else unit,
+            'pressure_face_v1' if name.startswith('dP') else 'native_boundary_v1'))
+        for name, value, unit in (('Q', 100., 'W'), ('Q_A', 100., 'W'), ('Q_B', -100., 'W'),
+                                 ('dP_A', 10., 'Pa'), ('dP_B', 20., 'Pa'),
+                                 ('T_out_A', 330., 'K'), ('T_out_B', 310., 'K'))})
+    return native, performance
 
 
 def _stub_stages(monkeypatch, mode, prepare):
-    """Keep the real workflow and display mapping; replace numerical stages."""
-    from tests.python.test_module_result_mapping import _synthetic_results
     native, performance = _synthetic_results(2 if mode == '2d' else 3)
     monkeypatch.setattr('tm1.preprocess.api.prepare_case', prepare)
     monkeypatch.setattr('tm1.solvers.api.run_case', lambda *a: native)
     monkeypatch.setattr('tm1.postprocess.api.evaluate', lambda *a: performance)
 
-
 class ControlledJob:
-    """Deliver a chosen public job event to the real page and saved-result reader."""
 
     def __init__(self, win, monkeypatch):
         self.link = win.worker_link
@@ -159,22 +191,12 @@ class ControlledJob:
         assert (mode, expected_result_id) == (actual_mode, identity)
         return display.fields
 
-
 def controlled_job(win, monkeypatch):
     if not hasattr(win, '_test_jobs'):
         monkeypatch.setattr(win, '_test_jobs', ControlledJob(win, monkeypatch), raising=False)
     return win._test_jobs
 
-
 class InProcessJobs(QObject):
-    """Run each submitted route with its real handler in a thread of the test process.
-
-    The test patches the route stages in this process. The checks at the worker boundary stay real:
-    the strict JSON encoding of the submit, the job.submit and route schemas, the worker output form,
-    the action list of the route, the handler exception capture, the output check and the job.event
-    schema. Without a link this object is the link. A failed check of the outcome goes to
-    `contract_errors` and to job_error.
-    """
     job_snapshot = Signal(str, object)
     job_event = Signal(str, object)
     job_error = Signal(str, object)
@@ -203,7 +225,6 @@ class InProcessJobs(QObject):
         from tm1.run_control.module_ports import RunControl
 
         catalog = Catalog()
-        # WorkerLink.submit_job encodes the submit before it keeps the job: a NaN raises ValueError here.
         params = dict(route=route, idempotency_key=key, cpu_limit=cpu_limit, args=args)
         params = json.loads(json.dumps(params, ensure_ascii=False, allow_nan=False))
         catalog.validate('job.submit', 'params', params)

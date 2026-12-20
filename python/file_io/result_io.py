@@ -1,4 +1,3 @@
-"""Archive completed or explicitly rejected native results independently of solvers."""
 from __future__ import annotations
 
 from collections.abc import Mapping
@@ -13,16 +12,13 @@ from tm1.data_types.model_refs import ModelRef, freeze_mapping, freeze_value
 from tm1.data_types.persistence_validation import validate_result
 from .hdf5_data import ArrayDescriptor, read_record, read_record_selection, write_record
 
-# Cell-shaped TPMS geometry design fields documented in docs/contracts/three_module_v1/.
 _DESIGN_FIELD_UNITS: dict[str, str] = {
     'L_field_m': 'm',
     't_field_m': 'm',
 }
 
-
 @dataclass(frozen=True)
 class SelectedResultField:
-    """One validated field and its physical grid from a saved FieldResult."""
 
     source_result_id: str
     name: str
@@ -35,10 +31,8 @@ class SelectedResultField:
     dtype: np.dtype[Any]
     state: str
 
-
 @dataclass(frozen=True)
 class ResultHeader:
-    """Validated metadata, physical grid, and field inventory from a saved FieldResult."""
 
     result_id: str
     case_id: str
@@ -53,27 +47,21 @@ class ResultHeader:
     metadata: Mapping[str, Any]
     model_refs: tuple[ModelRef, ...]
 
-
 def _validate_selected_result_data(data: dict[str, Any]) -> tuple[int, ...]:
-    """Run the same identity, container, and schema validation as load_result."""
     record = SimpleNamespace(**data)
     validate_field_result_invariants(record, freeze=False, preserved_types=(ArrayDescriptor,))
     validate_result(record, allow_descriptors=True)
     grid = data['grid']
     return tuple(len(grid['d' + axis]) for axis in grid['axis_order'])
 
-
 def save_result(result, path):
     validate_result(result)
     return write_record(path, result, 'FieldResult')
 
-
 def load_result(path):
     return validate_result(read_record(path, FieldResult, 'FieldResult'))
 
-
 def load_result_field(path, field_name: str) -> SelectedResultField:
-    """Read one validated field and its physical grid from a saved result file."""
     if not isinstance(field_name, str) or not field_name:
         raise ValueError('field_name must be a non-empty string')
     data = read_record_selection(
@@ -104,9 +92,7 @@ def load_result_field(path, field_name: str) -> SelectedResultField:
         state=str(meta['state']),
     )
 
-
 def load_result_design_field(path, field_name: str) -> SelectedResultField:
-    """Read one validated cell-shaped design field from metadata.design_fields."""
     if not isinstance(field_name, str) or not field_name:
         raise ValueError('field_name must be a non-empty string')
     data = read_record_selection(
@@ -141,9 +127,7 @@ def load_result_design_field(path, field_name: str) -> SelectedResultField:
         state='design',
     )
 
-
 def load_result_header(path, *, include_model_parameters: bool = True) -> ResultHeader:
-    """Read the grid and field inventory. A public header can omit model parameters."""
     data = read_record_selection(
         path,
         FieldResult,

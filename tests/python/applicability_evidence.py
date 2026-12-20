@@ -1,9 +1,3 @@
-"""Select applicability evidence in Python from a completed result.
-
-The saved native stages make this selection. Tests use this function as an
-independent reference for the native record.
-"""
-
 from tm1.run_control.run_warnings import captured_scope_notes
 
 _INLET_STAGES = {'inlet', 'inlet-preflight', 'prepared-df', 'df-application',
@@ -11,9 +5,7 @@ _INLET_STAGES = {'inlet', 'inlet-preflight', 'prepared-df', 'df-application',
 _FINAL_STAGES = {'main', 'main-hv', 'property-refresh', 'final', 'main-duty',
                  'richardson-duty', 'richardson-return'}
 
-
 def capture_applicability(case, result, records):
-    """Keep last source calls distinct from aggregate iteration warnings."""
     rows = result.metadata.get('_last_closure_ranges', ())
     inlet = list(case.metadata.get('applicability_inputs', ()))
     inlet.extend(row for row in rows if row['stage'] in _INLET_STAGES)

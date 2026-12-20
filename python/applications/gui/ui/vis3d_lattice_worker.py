@@ -1,4 +1,3 @@
-"""Build and color one closed lattice domain on a dedicated worker thread."""
 from collections import OrderedDict
 from dataclasses import dataclass
 from hashlib import blake2b
@@ -15,11 +14,8 @@ from tm1.data_types.numeric_inputs import reject_boolean
 from tm1.physical_models.tpms_geometry import lattice_cell_size, signed_wall_grid
 from tm1.run_control.cancellation import CancelledError
 
-
-# Samples per cell length L for the 细节 levels 低, 中 and 高.
 _DETAIL = {'low': 4.5, 'medium': 8, 'high': 12}
 _STAGES = ('采样 φ', '壁面', '封口', '法线', '着色')
-
 
 def _physical_memory_bytes():
     if os.name == 'nt':
@@ -30,10 +26,8 @@ def _physical_memory_bytes():
         return kib.value * 1024
     return os.sysconf('SC_PAGE_SIZE') * os.sysconf('SC_PHYS_PAGES')
 
-
 @dataclass(frozen=True, kw_only=True)
 class LatticeRequest:
-    """Snapshot of one recorded cell field in (x, y, z) order. Widths use m. L and t use mm."""
 
     result_id: str
     field_name: str
@@ -69,25 +63,20 @@ class LatticeRequest:
         if self.phase not in ('A', 'B', 'S') or self.detail not in _DETAIL:
             raise ValueError('select phase A, B or S and detail low, medium or high')
 
-
 def _check_cancel(cancel):
     if cancel.is_set():
         raise CancelledError()
 
-
 def _sample_cells(values, centers, coordinates):
-    """Interpolate cell-center values. Extend each end value to the box face."""
     if np.ndim(values) == 0:
         return values
     points = tuple(np.clip(x, axis[0], axis[-1]) for x, axis in zip(coordinates, centers))
     return RegularGridInterpolator(centers, values)(points)
 
-
 def _contour(values, spacing):
     grid = pv.ImageData(dimensions=values.shape, spacing=spacing)
     grid.point_data['wall'] = values.ravel(order='F')
     return grid.contour([0.], scalars='wall', method='flying_edges', compute_scalars=False)
-
 
 def _geometry(request, cell, centers, lengths, stage, cancel):
     stage(1)
@@ -110,7 +99,6 @@ def _geometry(request, cell, centers, lengths, stage, cancel):
     for field in fields:
         _check_cancel(cancel)
         pieces.append(_contour(field, spacing))
-    # Flying edges orients triangles towards decreasing values. Reverse A and the upper solid wall.
     if request.phase in ('A', 'S'):
         pieces[-1].flip_faces(inplace=True)
 
@@ -123,7 +111,6 @@ def _geometry(request, cell, centers, lengths, stage, cancel):
                 outer = fields[1].take(index, axis=axis)
             else:
                 outer = np.full_like(face, 1. if request.phase == 'A' else -1.)
-            # Project this two-layer contour onto the box face. Its edges match the wall cuts.
             cap = _contour(np.stack((face, outer), axis=axis), spacing)
             cap.points[:, axis] = 0. if index == 0 else span
             inward_face = -1 if request.phase == 'A' else 0
@@ -131,8 +118,6 @@ def _geometry(request, cell, centers, lengths, stage, cancel):
                 cap.flip_faces(inplace=True)
             pieces.append(cap)
 
-    # A level through a grid vertex can give several copies of that vertex at roundoff distance.
-    # The merge collapses some triangles. Remove them: a collapsed triangle has no area.
     clean = vtkStaticCleanPolyData()
     clean.SetInputData(pv.merge(pieces, merge_points=False))
     clean.SetTolerance(8 * np.finfo(float).eps)
@@ -145,9 +130,7 @@ def _geometry(request, cell, centers, lengths, stage, cancel):
                              split_vertices=False, inplace=True)
     return mesh
 
-
 class LatticeCache:
-    """Share one byte limit across geometry and sampled colors on the serial worker."""
 
     def __init__(self, limit_bytes=None):
         if limit_bytes is not None and limit_bytes < 0:
@@ -168,7 +151,6 @@ class LatticeCache:
         self.size_bytes += size
 
     def build(self, request, cancel, progress):
-        """Return the colored mesh and whether its geometry and colors remain in the cache."""
         def stage(number):
             progress(number, _STAGES[number - 1])
             _check_cancel(cancel)
@@ -194,7 +176,6 @@ class LatticeCache:
         if color is None:
             stage(5)
             values = np.empty(mesh.n_points)
-            # Bound interpolation scratch and check cancellation during a large color change.
             for start in range(0, mesh.n_points, 65_536):
                 _check_cancel(cancel)
                 part = slice(start, start + 65_536)
@@ -209,18 +190,12 @@ class LatticeCache:
         if retained:
             self._store(color_key, *color)
         if geometry_bytes <= self.limit_bytes:
-            # A geometry entry stays newer than all colors that use its point order.
             self._store(geometry_key, *geometry)
         while self.size_bytes > self.limit_bytes:
             self.size_bytes -= self._entries.popitem(last=False)[1][1]
         return output, retained
 
-
 class LatticeBuilder(QObject):
-    """Submit, cancel, and close from the GUI thread. Signals carry the request generation.
-
-    The ready signal returns the mesh in mm and its cache status. Treat its shared arrays as read-only.
-    """
 
     progress = Signal(int, int, str)
     ready = Signal(int, object, bool)
@@ -275,7 +250,6 @@ class LatticeBuilder(QObject):
             self.cancelled.emit(self._generation)
 
     def close(self):
-        """Stop pending work before the panel releases the worker and its cache."""
         self.cancel()
         self._pool.waitForDone()
         self.cache.clear()

@@ -1,4 +1,3 @@
-"""Quick Design floating peek card and Optimization selected-design drawer content."""
 from __future__ import annotations
 
 from dataclasses import dataclass
@@ -26,14 +25,10 @@ from PySide6.QtWidgets import (
 from tm1.applications.gui.ui.symbols import SYM, val_unit
 from tm1.applications.gui.ui.theme import get_theme
 
-# Minimum widths of the Rule A value column. The text sets a larger width when it needs more space.
 _FIELD_WIDTH_DESKTOP = 168
 _FIELD_WIDTH_COMPACT = 150
-# Minimum widths of the front-list ID, primary, and secondary columns.
 _FRONT_COLUMN_WIDTHS = (28, 60, 72)
-# The dot track becomes narrower to this width when the front-list text needs the space.
 _TRACK_MIN_WIDTH = 12
-# A width that is larger than any single line in the drawer.
 _ONE_LINE_PROBE = 4096
 
 _STATUS_COLOR_KEY: dict[str, str] = {
@@ -62,10 +57,8 @@ _ICON_PATHS: dict[str, str] = {
     "chevr": '<path d="m9 18 6-6-6-6"/>',
 }
 
-
 @dataclass(frozen=True)
 class PeekDesignData:
-    """Plain-value Quick Design summary shown in ``DesignPeekCard``."""
 
     index: int
     topo: str
@@ -81,29 +74,23 @@ class PeekDesignData:
     validity_kind: str = "ok"
     validity_text: str = "域内"
 
-
 @dataclass(frozen=True)
 class ObjectiveCell:
-    """Single objective readout cell inside ``SelectedDesignPanel``."""
 
     label: str
     value: str
     tone: str = "fg"
 
-
 @dataclass(frozen=True)
 class SpecRow:
-    """Key-value specification row inside ``SelectedDesignPanel``."""
 
     label: str
     value: str
     status_kind: str | None = None
     tone: str = "fg"
 
-
 @dataclass(frozen=True)
 class FrontListItem:
-    """Single clickable row in the dot-track Pareto or candidate front list."""
 
     index: int
     primary_value: float
@@ -111,20 +98,16 @@ class FrontListItem:
     secondary_text: str
     secondary_tone: str = "sub"
 
-
 @dataclass(frozen=True)
 class ConditionCell:
-    """Single operating condition entry in the condition grid."""
 
     condition_id: str
     mass_flow_a_kg_s: float | None = None
     mass_flow_b_kg_s: float | None = None
     detail_text: str = ""
 
-
 @dataclass(frozen=True)
 class SelectedQuickDesignData:
-    """Plain-value Quick Design snapshot shown in the ``所选设计`` drawer tab."""
 
     title_html: str
     tags: Sequence[str] = ()
@@ -135,10 +118,8 @@ class SelectedQuickDesignData:
     spec_rows: Sequence[SpecRow] = ()
     case_rows: Sequence[tuple[str, str]] = ()
 
-
 @dataclass(frozen=True)
 class SelectedDesignData:
-    """Plain-value snapshot rendered by ``SelectedDesignPanel``."""
 
     index: int
     objectives: tuple[ObjectiveCell, ObjectiveCell]
@@ -153,20 +134,17 @@ class SelectedDesignData:
     can_load: bool = True
     can_export: bool = True
 
-
 def format_objective_summary(
     n_conditions: int,
     objective_mode: str = "mean",
     *,
     imported: bool = False,
 ) -> str:
-    """Format the locked objective wording for optimization drawers."""
     if objective_mode in ("mass", "mass_requirements"):
         return "逐项达标"
     if not imported and n_conditions <= 1:
         return "当前工况"
     return f"{n_conditions} 工况均值"
-
 
 def _render_icon(name: str, color: str, size: int = 14, stroke: float = 1.65) -> QIcon:
     svg = (
@@ -184,15 +162,12 @@ def _render_icon(name: str, color: str, size: int = 14, stroke: float = 1.65) ->
     pixmap.setDevicePixelRatio(3)
     return QIcon(pixmap)
 
-
 def _enable_tnum(widget: QWidget) -> None:
     font = widget.font()
     font.setFeature(QFont.Tag("tnum"), 1)
     widget.setFont(font)
 
-
 class _ConditionName(QLabel):
-    """Wrap a plain condition ID even when it has no spaces."""
 
     _flags = Qt.TextFlag.TextWrapAnywhere | Qt.AlignmentFlag.AlignLeading | Qt.AlignmentFlag.AlignVCenter
 
@@ -207,9 +182,7 @@ class _ConditionName(QLabel):
         self.style().drawItemText(painter, self.contentsRect(), self._flags, self.palette(),
                                   self.isEnabled(), self.text(), self.foregroundRole())
 
-
 class _WrapLabel(QLabel):
-    """Word-wrapped label that keeps its text on one line when the layout gives it the space."""
 
     def __init__(self, text: str = "", parent: QWidget | None = None) -> None:
         super().__init__(text, parent)
@@ -219,7 +192,6 @@ class _WrapLabel(QLabel):
     def sizeHint(self) -> QSize:
         key = (self.text(), self.font().key())
         if self._line_hint is None or self._line_hint[0] != key:
-            # Find the smallest width that keeps the text on the lines of an unlimited width.
             lines = self.heightForWidth(_ONE_LINE_PROBE)
             lo, hi = max(1, self.minimumSizeHint().width()), _ONE_LINE_PROBE
             while lo < hi:
@@ -231,12 +203,7 @@ class _WrapLabel(QLabel):
             self._line_hint = (key, QSize(lo, lines))
         return self._line_hint[1]
 
-
 def _align_columns(columns: Sequence[Sequence[QWidget]], minimums: Sequence[int]) -> list[int]:
-    """Give each widget in a column the widest text width of that column, and return the widths.
-
-    Call this after the widgets are in the panel, so that their style sheet fonts apply.
-    """
     widths = []
     for widgets, minimum in zip(columns, minimums, strict=True):
         for widget in widgets:
@@ -247,16 +214,9 @@ def _align_columns(columns: Sequence[Sequence[QWidget]], minimums: Sequence[int]
         widths.append(width)
     return widths
 
-
 def _add_spec_rows(
     panel_layout: QVBoxLayout, rows: Sequence[SpecRow], field_w: int, tokens: Mapping[str, Any]
 ) -> None:
-    """Add the key-value rows with one aligned value column under Alignment Rule A.
-
-    A status row can show a long message, for example a list of validity warnings.
-    Its message wraps in the value column. The other values set the width of the value column.
-    A field label wraps when the row is too narrow. A row with wrapped text becomes taller.
-    """
     t = tokens
     spec_block = QWidget()
     spec_block.setStyleSheet("background: transparent;")
@@ -299,7 +259,6 @@ def _add_spec_rows(
     for holder in wrapped:
         holder.setFixedWidth(width)
 
-
 def _make_label(
     text: str,
     size_px: float,
@@ -320,7 +279,6 @@ def _make_label(
     )
     _enable_tnum(lab)
     return lab
-
 
 def _status_mark(kind: str, tokens: Mapping[str, Any], size: float = 6.5) -> QLabel:
     color = QColor(tokens[_STATUS_COLOR_KEY.get(kind, "tert")])
@@ -352,9 +310,7 @@ def _status_mark(kind: str, tokens: Mapping[str, Any], size: float = 6.5) -> QLa
     lab.setStyleSheet("background: transparent;")
     return lab
 
-
 class _Hairline(QWidget):
-    """Single-device-pixel horizontal or vertical divider."""
 
     def __init__(
         self,
@@ -386,7 +342,6 @@ class _Hairline(QWidget):
             painter.drawLine(QPointF(0.0, 0.25), QPointF(float(self.width()), 0.25))
         painter.end()
 
-
 def _inset_hairline(color_hex: str, left: int = 16, right: int = 0) -> QWidget:
     wrap = QWidget()
     wrap.setStyleSheet("background: transparent;")
@@ -396,9 +351,7 @@ def _inset_hairline(color_hex: str, left: int = 16, right: int = 0) -> QWidget:
     lay.addWidget(_Hairline(color_hex))
     return wrap
 
-
 class _CrispFrame(QFrame):
-    """Rounded frame with a crisp 1-device-pixel border."""
 
     def __init__(
         self,
@@ -423,7 +376,6 @@ class _CrispFrame(QFrame):
         painter.drawRoundedRect(rect, self._radius, self._radius)
         painter.end()
 
-
 def _tag_chip(text: str, tokens: Mapping[str, Any], *, accent: bool = False) -> QFrame:
     bg = tokens["accent_soft"] if accent else tokens["sunken"]
     fg = tokens["accent_fg"] if accent else tokens["sub"]
@@ -437,12 +389,7 @@ def _tag_chip(text: str, tokens: Mapping[str, Any], *, accent: bool = False) -> 
     lay.addWidget(_make_label(text, 10.5, fg, weight=weight))
     return chip
 
-
 class MinimalDotTrack(QWidget):
-    """Compact horizontal position track with a single dot marker.
-
-    ``width`` is the preferred width. The track becomes narrower when its row needs the space for text.
-    """
 
     def __init__(
         self,
@@ -468,7 +415,6 @@ class MinimalDotTrack(QWidget):
         return QSize(self._width, 16)
 
     def apply_theme(self, tokens: Mapping[str, Any]) -> None:
-        """Update track and dot colors from Style P2 theme tokens."""
         self._tokens.update(tokens)
         self.update()
 
@@ -487,9 +433,7 @@ class MinimalDotTrack(QWidget):
         painter.drawEllipse(QPointF(cx, cy), radius, radius)
         painter.end()
 
-
 class _FrontRow(QFrame):
-    """Clickable Pareto front row with dot track and hover highlight."""
 
     clicked = Signal(int)
 
@@ -566,7 +510,6 @@ class _FrontRow(QFrame):
             return
         super().mousePressEvent(event)
 
-
 def _band_header(
     title: str,
     tokens: Mapping[str, Any],
@@ -577,7 +520,6 @@ def _band_header(
     right_text: str | None = None,
     actions: Sequence[tuple[str, str, bool, Callable[[], None]]] = (),
 ) -> QWidget:
-    """Neutral section band header without colored side strips or underlines."""
     wrap = QWidget()
     wrap.setStyleSheet("background: transparent;")
     vl = QVBoxLayout(wrap)
@@ -595,7 +537,6 @@ def _band_header(
     hl.setContentsMargins(16, 4, 12, 4)
     hl.setSpacing(6)
 
-    # The title wraps when the band is too narrow, and the band becomes taller.
     hl.addWidget(_make_label(title, 11.5, tokens["sub"], weight=600, label_type=_WrapLabel))
     if count is not None:
         hl.addWidget(_make_label(str(count), 11.5, tokens["tert"], weight=500))
@@ -628,9 +569,7 @@ def _band_header(
     vl.addWidget(_Hairline(tokens["border"]))
     return wrap
 
-
 class DesignPeekCard(QWidget):
-    """Floating bottom-left peek card for a selected Quick Design candidate."""
 
     details_requested = Signal(int)
 
@@ -658,13 +597,11 @@ class DesignPeekCard(QWidget):
         self._rebuild()
 
     def set_design(self, data: PeekDesignData | None) -> None:
-        """Update the displayed design summary, or hide when None."""
         self._data = data
         self.setVisible(data is not None)
         self._rebuild()
 
     def apply_theme(self, tokens: Mapping[str, Any]) -> None:
-        """Apply Style P2 theme tokens and rebuild the peek card."""
         self._tokens.update(tokens)
         self._rebuild()
 
@@ -764,14 +701,7 @@ class DesignPeekCard(QWidget):
         self._outer.addWidget(card)
         self.adjustSize()
 
-
 class SelectedDesignPanel(QWidget):
-    """Selected-design drawer content for Optimization in Style P2.
-
-    Displays two objective cells, key-value specification rows, a clickable
-    dot-track front list, and the operating-condition grid. Contains no mini
-    Pareto chart, no grey captions, and no colored side strips.
-    """
 
     load_requested = Signal(int)
     export_requested = Signal(int)
@@ -800,19 +730,16 @@ class SelectedDesignPanel(QWidget):
         self._rebuild()
 
     def set_data(self, data: SelectedDesignData | None) -> None:
-        """Replace the selected design snapshot and rebuild the drawer body."""
         self._data = data
         self._rebuild()
 
     def set_compact(self, compact: bool) -> None:
-        """Switch column and dot-track widths for narrow viewports."""
         if self._compact == compact:
             return
         self._compact = compact
         self._rebuild()
 
     def apply_theme(self, tokens: Mapping[str, Any]) -> None:
-        """Apply Style P2 theme tokens and rebuild."""
         self._tokens.update(tokens)
         self._rebuild()
 
@@ -846,7 +773,6 @@ class SelectedDesignPanel(QWidget):
             self._layout.addWidget(empty)
             return
 
-        # 1. Header band with Load and Export actions.
         self._layout.addWidget(
             _band_header(
                 f"方案 #{d.index}",
@@ -870,7 +796,6 @@ class SelectedDesignPanel(QWidget):
             )
         )
 
-        # 2. Two objective cells side by side.
         obj_bar = QWidget()
         obj_bar.setStyleSheet("background: transparent;")
         obj_bar.setFixedHeight(52)
@@ -892,12 +817,10 @@ class SelectedDesignPanel(QWidget):
         self._layout.addWidget(obj_bar)
         self._layout.addWidget(_Hairline(t["border"]))
 
-        # 3. Specification rows under Alignment Rule A.
         field_w = _FIELD_WIDTH_COMPACT if self._compact else _FIELD_WIDTH_DESKTOP
         if d.spec_rows:
             _add_spec_rows(self._layout, d.spec_rows, field_w, t)
 
-        # 4. Dot-track front list.
         if d.front_items:
             self._layout.addWidget(
                 _band_header(
@@ -941,7 +864,6 @@ class SelectedDesignPanel(QWidget):
             self._layout.addWidget(fwrap)
             _align_columns(tuple(zip(*(row.columns for row in rows))), _FRONT_COLUMN_WIDTHS)
 
-        # 5. Condition grid with locked mass-flow header and objective wording.
         if d.conditions:
             n_cond = len(d.conditions)
             obj_text = format_objective_summary(
@@ -1031,9 +953,7 @@ class SelectedDesignPanel(QWidget):
             cw.addWidget(cgrid)
             self._layout.addWidget(cwrap)
 
-
 class QuickVerificationPanel(QWidget):
-    """Show the shortlist controls and the selected condition from its verification record."""
 
     options_changed = Signal()
 
@@ -1231,9 +1151,7 @@ class QuickVerificationPanel(QWidget):
             margin_norm = margin.get("margin_norm")
             cells[3].setText(f"{100 * margin_norm:.3g}" if isinstance(margin_norm, (float, int)) else "—")
 
-
 class SelectedQuickDesignPanel(QWidget):
-    """Selected-design drawer content for Quick Design in Style P2."""
 
     def __init__(
         self,
@@ -1257,19 +1175,16 @@ class SelectedQuickDesignPanel(QWidget):
         self._rebuild()
 
     def set_data(self, data: SelectedQuickDesignData | None) -> None:
-        """Replace the selected Quick Design snapshot and rebuild."""
         self._data = data
         self._rebuild()
 
     def set_compact(self, compact: bool) -> None:
-        """Adjust value column width for compact viewports."""
         if self._compact == compact:
             return
         self._compact = compact
         self._rebuild()
 
     def apply_theme(self, tokens: Mapping[str, Any]) -> None:
-        """Apply Style P2 theme tokens and rebuild."""
         self._tokens.update(tokens)
         self._rebuild()
 
@@ -1350,7 +1265,6 @@ class SelectedQuickDesignPanel(QWidget):
                 rl.addWidget(_make_label(summary, 11.0, t["sub"], weight=400))
                 cv.addWidget(rw)
             self._layout.addWidget(cblock)
-
 
 __all__ = [
     "ConditionCell",

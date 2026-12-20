@@ -1,4 +1,3 @@
-"""Ranked volume-versus-pressure-drop dot plot for Quick Design in Style P2."""
 from __future__ import annotations
 
 from dataclasses import dataclass
@@ -30,19 +29,15 @@ _TAG_LABELS: dict[str, str] = {
     "min-dP": "最小压损",
 }
 
-
 @dataclass(frozen=True)
 class CasePressureLimit:
-    """Per-case hot and cold fractional pressure-drop limits."""
 
     case_id: str
     hot_limit_frac: float
     cold_limit_frac: float
 
-
 @dataclass(frozen=True)
 class VolumeDpDesign:
-    """Plain-value Quick Design record rendered by ``VolumeDpView``."""
 
     index: int
     topo: str
@@ -57,7 +52,6 @@ class VolumeDpDesign:
     cold_limit_frac: float | None = None
     hot_case_id: str = ""
     cold_case_id: str = ""
-
 
 def _mpl_rc_overrides(tokens: Mapping[str, Any]) -> dict[str, Any]:
     if sys.platform == "darwin":
@@ -92,10 +86,8 @@ def _mpl_rc_overrides(tokens: Mapping[str, Any]) -> dict[str, Any]:
         "mathtext.default": "regular",
     }
 
-
 def _frac_rect(x: float, y: float, w: float, h: float, total_w: float, total_h: float) -> list[float]:
     return [x / total_w, 1.0 - (y + h) / total_h, w / total_w, h / total_h]
-
 
 def _topo_marker_color(topo: str, tokens: Mapping[str, Any]) -> tuple[str, str]:
     if topo in _TOPO_STYLE:
@@ -103,16 +95,13 @@ def _topo_marker_color(topo: str, tokens: Mapping[str, Any]) -> tuple[str, str]:
         return marker, tokens[key]
     return "s", tokens["accent"]
 
-
 def _format_tags(tags: Sequence[str]) -> str:
     return " · ".join(_TAG_LABELS.get(tag, tag) for tag in tags)
-
 
 def _resolve_common_limit(
     rows: Sequence[VolumeDpDesign],
     case_limits: Sequence[CasePressureLimit],
 ) -> float | None:
-    """Return a single limit fraction only when every supplied limit matches."""
     values: list[float] = []
     for cl in case_limits:
         values.append(float(cl.hot_limit_frac))
@@ -129,9 +118,7 @@ def _resolve_common_limit(
         return first
     return None
 
-
 class _ScopedFigureCanvas(FigureCanvasQTAgg):
-    """Figure canvas that applies Style P2 Matplotlib typography on each draw."""
 
     def __init__(self, figure: Figure, owner: VolumeDpView) -> None:
         self._owner = owner
@@ -148,13 +135,7 @@ class _ScopedFigureCanvas(FigureCanvasQTAgg):
         if w > 50 and h > 50:
             self._owner._redraw(w, h)
 
-
 class VolumeDpView(QWidget):
-    """Ranked Quick Design dot plot of core volume and hot/cold pressure drop.
-
-    Feasible designs are sorted by core volume ``V`` ascending. Clicking any
-    row selects that design and emits ``design_picked`` with its design index.
-    """
 
     design_picked = Signal(int)
 
@@ -194,16 +175,13 @@ class VolumeDpView(QWidget):
 
     @property
     def figure(self) -> Figure:
-        """Return the underlying Matplotlib figure for export or copy."""
         return self._figure
 
     @property
     def canvas(self) -> FigureCanvasQTAgg:
-        """Return the embedded Qt Matplotlib canvas."""
         return self._canvas
 
     def selected_index(self) -> int | None:
-        """Return the currently selected design index, or None."""
         return self._selected_index
 
     def set_data(
@@ -214,7 +192,6 @@ class VolumeDpView(QWidget):
         case_limits: Sequence[CasePressureLimit] = (),
         partial_text: str = "",
     ) -> None:
-        """Replace designs, rank feasible entries by volume ascending, and redraw."""
         feasible = [d for d in designs if d.feasible]
         self._rows = sorted(feasible, key=lambda d: (d.V_m3, d.index))
         self._case_limits = list(case_limits)
@@ -228,7 +205,6 @@ class VolumeDpView(QWidget):
         self._redraw()
 
     def set_selected_index(self, index: int | None) -> None:
-        """Select a design index visually without emitting ``design_picked``."""
         valid_ids = {d.index for d in self._rows}
         target = index if index in valid_ids else None
         if target == self._selected_index:
@@ -237,7 +213,6 @@ class VolumeDpView(QWidget):
         self._redraw()
 
     def set_bottom_pad(self, px: int) -> None:
-        """Set bottom plot padding in pixels (for example 152 with a peek card, 56 without)."""
         val = max(44, int(px))
         if val == self._bottom_pad:
             return
@@ -245,13 +220,11 @@ class VolumeDpView(QWidget):
         self._redraw()
 
     def apply_theme(self, tokens: Mapping[str, Any]) -> None:
-        """Apply Style P2 theme tokens and redraw."""
         self._tokens.update(tokens)
         self._figure.patch.set_facecolor(self._tokens["canvas"])
         self._redraw()
 
     def clear(self) -> None:
-        """Clear all designs and show the empty state."""
         self._rows.clear()
         self._case_limits.clear()
         self._partial_text = ""
@@ -552,7 +525,6 @@ class VolumeDpView(QWidget):
         ys: np.ndarray,
         xhi_d: float,
     ) -> None:
-        """Render per-row governing limits or distinct per-case limit guides."""
         t = self._tokens
         has_row_limits = any(
             row.hot_limit_frac is not None or row.cold_limit_frac is not None for row in rows
@@ -614,7 +586,6 @@ class VolumeDpView(QWidget):
             )
             return
 
-        # Group identical numeric limits so reference lines do not collide.
         grouped: dict[float, list[str]] = {}
         for cl in self._case_limits:
             hp = round(cl.hot_limit_frac * 100.0, 6)
@@ -727,6 +698,5 @@ class VolumeDpView(QWidget):
                 ),
             )
         self._canvas.draw_idle()
-
 
 __all__ = ["CasePressureLimit", "VolumeDpDesign", "VolumeDpView"]

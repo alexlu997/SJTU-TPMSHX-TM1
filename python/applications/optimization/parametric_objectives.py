@@ -1,4 +1,3 @@
-"""Parametric 3D optimization objectives, constraints, and native box-mass queries."""
 from __future__ import annotations
 
 from collections.abc import Mapping, Sequence
@@ -52,26 +51,20 @@ _ALLOWED_REQUIREMENT_KEYS = frozenset({
     'conditions',
 })
 
-
 def _positive_finite_float(value: Any, name: str) -> float:
     reject_boolean(value)
     if not isinstance(value, (int, float)) or not math.isfinite(value) or float(value) <= 0.0:
         raise ValueError(f'{name} must be finite and positive, got {value!r}')
     return float(value)
 
-
 def uses_plain_co2_geometry(fluid_a: str, fluid_b: str) -> bool:
-    """Match native preparation: switch to co2_correlations only when plain 'co2' is present."""
     return 'co2' in (str(fluid_a), str(fluid_b))
 
-
 def envelope_volume_m3(L_dom_m: float, H_dom_m: float, Lz_m: float) -> float:
-    """Return the outer core box volume in m3."""
     length = _positive_finite_float(L_dom_m, 'L_dom_m')
     height = _positive_finite_float(H_dom_m, 'H_dom_m')
     depth = _positive_finite_float(Lz_m, 'Lz_m')
     return float(length * height * depth)
-
 
 def core_solid_mass_kg(
     tpms: str,
@@ -85,7 +78,6 @@ def core_solid_mass_kg(
     uses_co2: bool = False,
     material_label: str = DEFAULT_SOLID_MATERIAL_LABEL,
 ) -> dict[str, Any]:
-    """Compute uniform-cell core solid mass via total porosity epsilon and native box_solid_mass."""
     length = _positive_finite_float(L_dom_m, 'L_dom_m')
     height = _positive_finite_float(H_dom_m, 'H_dom_m')
     depth = _positive_finite_float(Lz_m, 'Lz_m')
@@ -95,7 +87,6 @@ def core_solid_mass_kg(
     if not isinstance(material_label, str) or not material_label.strip():
         raise ValueError('material_label must be a nonempty string')
 
-    # Use total porosity epsilon from the selected geometry model, never single-side porosity.
     if uses_co2:
         geom = co2_correlations.geometry(tpms, cell, wall)
         geom_model = 'co2_correlations'
@@ -122,7 +113,6 @@ def core_solid_mass_kg(
         'volume_unit': 'm3',
     }
 
-
 def resolve_pressure_limit_pa(
     limit_pa: float | None = None,
     *,
@@ -130,7 +120,6 @@ def resolve_pressure_limit_pa(
     P_in_Pa: float | None = None,
     label: str = 'dP_max',
 ) -> float:
-    """Resolve an explicit Pa limit or convert a relative inlet pressure fraction to Pa."""
     if (limit_pa is None) == (limit_frac is None):
         raise ValueError(f'{label}: specify exactly one of limit_pa or limit_frac')
     if limit_pa is not None:
@@ -139,12 +128,10 @@ def resolve_pressure_limit_pa(
     p_in = _positive_finite_float(P_in_Pa, f'{label}.P_in_Pa')
     return float(frac * p_in)
 
-
 def validate_objective_degrees_of_freedom(
     objective_mode: str,
     active_variables: Sequence[str],
 ) -> None:
-    """Reject objective modes that have zero effective degrees of freedom in the active variables."""
     if objective_mode not in OBJECTIVE_MODES:
         raise ValueError(f'unsupported objective_mode: {objective_mode!r}; expected {OBJECTIVE_MODES}')
     active = set(active_variables)
@@ -161,12 +148,10 @@ def validate_objective_degrees_of_freedom(
     if objective_mode == 'pareto_q_dp' and len(active) < 2:
         raise ValueError('pareto_q_dp requires at least 2 active decision variables')
 
-
 def validate_parametric_requirements(
     requirements: Mapping[str, Any],
     condition_ids: Sequence[str],
 ) -> dict[str, Any]:
-    """Validate parametric objectives, limits, density, and all-or-none Q_min_W rules."""
     if not isinstance(requirements, Mapping):
         raise ValueError('requirements must be a mapping')
     unknown = set(requirements) - _ALLOWED_REQUIREMENT_KEYS
@@ -263,7 +248,6 @@ def validate_parametric_requirements(
         result['Q_ref_W'] = q_ref_w
     return deepcopy(result)
 
-
 def _normalize_requirements(requirements: Mapping[str, Any]) -> dict[str, Any]:
     if not isinstance(requirements, Mapping):
         raise ValueError('requirements must be a mapping')
@@ -272,15 +256,7 @@ def _normalize_requirements(requirements: Mapping[str, Any]) -> dict[str, Any]:
         raise ValueError('requirements.conditions must be a mapping')
     return validate_parametric_requirements(requirements, tuple(raw_conditions))
 
-
 def extra_constraint_keys(requirements: Mapping[str, Any]) -> tuple[str, ...]:
-    """Return non-redundant GP constraint column names in deterministic order.
-
-    Under pareto_q_dp with M2 (worst_ratio), both heat and pressure constraints derive
-    from the posterior [U, -R] tensor without duplicate GP columns.
-    Under pareto_q_dp with M1 (mean_ratio), mean U >= 1 does not imply every condition
-    passes, so worst heat_shortfall enters as an explicit GP column.
-    """
     req = _normalize_requirements(requirements)
     selected_outlet = set().union(*(row for row in req['conditions'].values()))
     outlet_keys = tuple(
@@ -293,13 +269,11 @@ def extra_constraint_keys(requirements: Mapping[str, Any]) -> tuple[str, ...]:
         return ('heat_shortfall', *outlet_keys)
     return outlet_keys
 
-
 def parametric_reference_point(
     requirements: Mapping[str, Any],
     *,
     n_completed: int | None = None,
 ) -> list[float] | None:
-    """Return the fixed hypervolume reference point for pareto_q_dp, or None when unavailable."""
     req = _normalize_requirements(requirements)
     if req['objective_mode'] != 'pareto_q_dp':
         return None
@@ -310,9 +284,7 @@ def parametric_reference_point(
     q_ref = float(req.get('Q_ref_W', DEFAULT_UNBOUNDED_Q_REF_W))
     return [q_ref, float(PRESSURE_RATIO_REF_VALUE)]
 
-
 def parametric_model_schema(requirements: Mapping[str, Any]) -> dict[str, Any]:
-    """Return the explicit model output columns, derived constraints, and reference point."""
     req = _normalize_requirements(requirements)
     mode = req['objective_mode']
     extra_keys = extra_constraint_keys(req)
@@ -341,7 +313,6 @@ def parametric_model_schema(requirements: Mapping[str, Any]) -> dict[str, Any]:
         'heat_aggregation': req['heat_aggregation'],
     }
 
-
 def _read_native_metric(summary: Mapping[str, Any], cid: str, name: str, expected_unit: str) -> float:
     metrics = summary['performance'].metrics
     metric = metrics.get(name)
@@ -353,7 +324,6 @@ def _read_native_metric(summary: Mapping[str, Any], cid: str, name: str, expecte
             or metric.spec.definition_version != full_metric_version(name)):
         raise ValueError(f'{cid}: {name} requires a current available native metric in {expected_unit}')
     return float(metric.value)
-
 
 def _geometry_from_summary(summary: Mapping[str, Any]) -> tuple[str, float, float, float, float, float, bool]:
     cfg = summary['config_snapshot']
@@ -372,12 +342,10 @@ def _geometry_from_summary(summary: Mapping[str, Any]) -> tuple[str, float, floa
         uses_co2,
     )
 
-
 def evaluate_parametric_observation(
     summaries: Mapping[str, Mapping[str, Any]],
     requirements: Mapping[str, Any],
 ) -> tuple[dict[str, Any], dict[str, Any]]:
-    """Compute parametric objectives ([U, -R], -m, -V) and per-condition constraint checks."""
     req = _normalize_requirements(requirements)
     condition_ids = tuple(req['conditions'])
     if set(summaries) != set(condition_ids):
@@ -488,7 +456,6 @@ def evaluate_parametric_observation(
             cond_entry['eligibility'] = summary['eligibility']
         checks[cid] = cond_entry
 
-    # Optional analytic mass/volume hard limits.
     analytic_residuals: dict[str, float] = {}
     if 'M_max_kg' in req:
         analytic_residuals['mass_excess'] = core_mass / req['M_max_kg'] - 1.0
@@ -549,16 +516,10 @@ def evaluate_parametric_observation(
 
     return objectives, checks
 
-
 def parametric_model_observation(
     objectives: Mapping[str, Any],
     requirements: Mapping[str, Any],
 ) -> list[float]:
-    """Return maximized model columns and nonpositive feasible constraint columns.
-
-    Under pareto_q_dp, columns [0, 1] are strictly [U, -R] for IdentityMCMultiOutputObjective.
-    Under min_mass / min_volume, column 0 is -core_mass_kg / -envelope_volume_m3.
-    """
     req = _normalize_requirements(requirements)
     mode = req['objective_mode']
     extra_keys = extra_constraint_keys(req)

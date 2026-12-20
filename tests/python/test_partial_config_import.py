@@ -1,10 +1,8 @@
-"""A partial import changes supplied inputs without reinterpreting the rest."""
 import json
 
 import pytest
 
 from tests.python.gui_io_support import win as win  # shared real Main_Menu fixture
-
 
 @pytest.mark.parametrize('payload', [
     {'line_edits': {'le_L': '0.15'}},
@@ -40,7 +38,6 @@ def test_partial_import_preserves_unsupplied_physical_inputs(win, tmp_path, monk
         assert after.get(section) == before.get(section)
     assert win.le_L.text() == ('0.15' if 'temp_unit' not in payload else before['line_edits']['le_L'])
 
-
 @pytest.mark.parametrize('dimension', [0, 1])
 @pytest.mark.parametrize('method', ['sobol', 'qlognei'])
 def test_partial_import_keeps_full_continuous_field_and_conditions(win, tmp_path, monkeypatch, dimension, method):
@@ -69,7 +66,6 @@ def test_partial_import_keeps_full_continuous_field_and_conditions(win, tmp_path
     assert 'le_rho_s' not in after['line_edits']
     assert after == before
     assert win.optimization.method.currentData() == method
-
 
 @pytest.mark.parametrize('kind', ['continuous', 'zones'])
 def test_partial_import_rejects_conflicting_context_without_mutation(
@@ -102,7 +98,6 @@ def test_partial_import_rejects_conflicting_context_without_mutation(
     assert win.case_files.capture_current_preset('before') == before
     assert win.cache.get_result('3d') is previous_result
 
-
 @pytest.mark.parametrize('kind', ['continuous', 'zones'])
 def test_partial_field_update_uses_current_dimension_and_axis(
         win, tmp_path, monkeypatch, kind):
@@ -133,7 +128,6 @@ def test_partial_field_update_uses_current_dimension_and_axis(
     assert win.case_files.load_config_path(str(path)), errors
     expected[name] = updated
     assert win.case_files.capture_current_preset('before') == expected
-
 
 @pytest.mark.parametrize('section,value', [
     ('line_edits', [['le_L', '0.333']]),

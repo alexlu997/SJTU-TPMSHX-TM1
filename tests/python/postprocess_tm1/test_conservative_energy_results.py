@@ -1,4 +1,3 @@
-"""Portable conservative energy uses captured powers, including SOU outlets."""
 from dataclasses import replace
 import subprocess
 import sys
@@ -12,7 +11,6 @@ from tm1.file_io.result_io import load_result, save_result
 from tm1.postprocess.api import evaluate
 
 FACES = ('x-', 'x+', 'y-', 'y+', 'z-', 'z+')
-
 
 def result_fixture(dimension, algorithm='temperature_sou', version=1):
     shape = (2, 3, 1 if dimension == 2 else 2)
@@ -31,7 +29,6 @@ def result_fixture(dimension, algorithm='temperature_sou', version=1):
     tb = np.full(shape, 310.)
     plane_shapes = (shape[1:], shape[1:], (shape[0], shape[2]),
                     (shape[0], shape[2]), shape[:2], shape[:2])
-    # Hand-specified outward powers, not reconstructed from the cell h below.
     totals_a = (-31., 17., 4., -5., 0., 0.) if dimension == 2 else (-31., 17., 4., -6., 2., -1.)
     totals_b = (10., -1., -8., 14., 0., 0.) if dimension == 2 else (10., -1., -8., 11., 3., 0.)
     powers = {side: {name: np.full(size, total / np.prod(size))
@@ -58,10 +55,8 @@ def result_fixture(dimension, algorithm='temperature_sou', version=1):
             diagnostics=dict(richardson_info=dict(extrapolated=True)),
             reporting_reference=dict(Q=-999., Q_A=-999., Q_B=-999.)))
 
-
 def sources(result, tmp_path):
     return result, load_result(save_result(result, tmp_path / 'result.h5'))
-
 
 @pytest.mark.parametrize('dimension', [2, 3])
 @pytest.mark.parametrize('algorithm,version', [('temperature_fou', 1),
@@ -87,7 +82,6 @@ def test_captured_power_and_transport_survive_save_replay(tmp_path, dimension, a
                                       result.boundary_fluxes['true_h']['actual_conductivity_A'])
         if dimension == 2:
             assert actual['Q_richardson_A'].status == actual['Q_richardson_B'].status == 'unsupported'
-
 
 @pytest.mark.parametrize('dimension', [2, 3])
 @pytest.mark.parametrize('defect', ['missing_algorithm', 'algorithm', 'missing_version', 'version',
@@ -120,7 +114,6 @@ def test_candidate_header_does_not_fall_back_to_legacy_h(tmp_path, dimension, de
             assert actual[name].status == ('insufficient_data' if defect.startswith('missing_') else 'invalid')
             assert actual[name].value is None
         assert actual['T_out_A'].status == actual['mass_flow_A'].status == 'available'
-
 
 @pytest.mark.parametrize('dimension', [2, 3])
 @pytest.mark.parametrize('defect', ['missing_side', 'missing_face', 'extra', 'rank', 'empty',
@@ -158,7 +151,6 @@ def test_power_plane_errors_are_side_specific_after_archival(tmp_path, dimension
         assert actual['Q_B'].value == pytest.approx(-15.)
         assert actual['T_out_A'].status == actual['mass_flow_A'].status == 'available'
 
-
 @pytest.mark.parametrize('dimension', [2, 3])
 def test_zero_and_sequence_planes_need_no_h_or_conductivity_reconstruction(tmp_path, dimension):
     result = result_fixture(dimension)
@@ -173,7 +165,6 @@ def test_zero_and_sequence_planes_need_no_h_or_conductivity_reconstruction(tmp_p
         actual = evaluate(source).metrics
         assert actual['Q'].value == actual['Q_A'].value == actual['Q_B'].value == 0.
         assert actual['energy_imbalance_rel'].value == 0.
-
 
 @pytest.mark.parametrize('algorithm,version', [('temperature_fou', 1),
     ('temperature_sou', 1), ('temperature_sou', 2)])

@@ -1,4 +1,3 @@
-"""Style P2 OKLCH theme system and per-quantity colormaps for the TM1 GUI."""
 from __future__ import annotations
 
 import math
@@ -13,33 +12,21 @@ from tm1.postprocess.result_display import (
     field_spec,
 )
 
-# Runtime per-quantity colormap overrides; unset quantities use DEFAULT_COLORMAPS.
 _cmap_overrides: dict[str, str] = {}
-
 
 def _colormap_quantity(key_or_quantity: str) -> str:
     if key_or_quantity in COLORMAP_QUANTITIES:
         return key_or_quantity
     return field_spec(key_or_quantity).quantity
 
-
 def resolve_cmap(key_or_quantity: str) -> str:
-    """Resolve the active colormap name for a field key or quantity at draw time."""
     quantity = _colormap_quantity(key_or_quantity)
     return _cmap_overrides.get(quantity, DEFAULT_COLORMAPS[quantity])
 
-
 def get_colormap_overrides() -> dict[str, str]:
-    """Return active per-quantity colormap overrides."""
     return dict(_cmap_overrides)
 
-
 def set_cmap(quantity: str, cmap: str | None, *, persist: bool = False) -> bool:
-    """Set or reset the colormap for one quantity family.
-
-    When ``persist`` is True, write the setting before updating live state and
-    return False without changing the active colormap if storage fails.
-    """
     if quantity not in COLORMAP_QUANTITIES:
         raise ValueError(
             f"Unknown colormap quantity {quantity!r}, expected {COLORMAP_QUANTITIES}"
@@ -64,16 +51,12 @@ def set_cmap(quantity: str, cmap: str | None, *, persist: bool = False) -> bool:
         _cmap_overrides[quantity] = resolved
     return True
 
-
 def apply_saved_colormaps(saved: dict[str, str]) -> None:
-    """Apply validated per-quantity colormap preferences from appearance storage."""
     for quantity in COLORMAP_QUANTITIES:
         value = saved.get(f"cmap_{quantity}")
         if value in COLORMAP_CHOICES:
             set_cmap(quantity, value)
 
-
-# ── Typography & spacing constants ─────────────────────────────────────────
 FONT_STATUS = 9
 FONT_BTN = 10
 FONT_LABEL = 10
@@ -90,10 +73,7 @@ RADIUS_INPUT = 6
 RADIUS_BTN = 7
 RADIUS_CARD = 12
 
-
-# ── Style P2 OKLCH surface & contrast palette ──────────────────────────────
 def oklch_to_hex(L: float, C: float, H_deg: float) -> str:
-    """Convert an OKLCH color triple to an uppercase sRGB hex string."""
     h = math.radians(H_deg)
     a = C * math.cos(h)
     b = C * math.sin(h)
@@ -112,7 +92,6 @@ def oklch_to_hex(L: float, C: float, H_deg: float) -> str:
     return "#{:02x}{:02x}{:02x}".format(
         *(int(round(_enc(x) * 255)) for x in (r, g, b_))
     )
-
 
 OKLCH_SPEC: dict[str, dict[str, tuple[float, float, float]]] = {
     "light": {
@@ -147,7 +126,6 @@ OKLCH_SPEC: dict[str, dict[str, tuple[float, float, float]]] = {
     },
 }
 
-
 def _build_p2_theme(mode: str, extras: dict[str, Any]) -> dict[str, Any]:
     d: dict[str, Any] = {k: oklch_to_hex(*v) for k, v in OKLCH_SPEC[mode].items()}
     d["sheet"] = d["canvas"]
@@ -161,7 +139,6 @@ def _build_p2_theme(mode: str, extras: dict[str, Any]) -> dict[str, Any]:
     d["row_hover"] = d["hover"] if mode == "light" else d["seg_on"]
     d.update(extras)
 
-    # Map existing widget and panel keys onto the Style P2 tokens.
     d.update(
         surface_base=d["window"],
         surface_raised=d["panel"],
@@ -234,7 +211,6 @@ def _build_p2_theme(mode: str, extras: dict[str, Any]) -> dict[str, Any]:
         switch_thumb="#FFFFFF",
     )
     return d
-
 
 _THEMES: dict[str, dict[str, Any]] = {
     "light": _build_p2_theme(
@@ -311,7 +287,6 @@ _THEMES: dict[str, dict[str, Any]] = {
     ),
 }
 
-# ── Active theme & density state ───────────────────────────────────────────
 _active_theme = "light"
 
 _DENSITY_PROFILES = {
@@ -321,14 +296,11 @@ _DENSITY_PROFILES = {
 }
 _active_density = "cozy"
 
-
 def get_theme() -> dict[str, Any]:
     return _THEMES[_active_theme]
 
-
 def get_theme_name() -> str:
     return _active_theme
-
 
 def set_theme(name: str) -> None:
     global _active_theme
@@ -336,9 +308,7 @@ def set_theme(name: str) -> None:
         raise ValueError(f"Unknown theme {name!r}, expected {list(_THEMES)}")
     _active_theme = name
 
-
 def set_accent_override(hex_color: str | None) -> None:
-    """Set a custom accent color for both themes in this process."""
     if not hex_color:
         return
     for t in _THEMES.values():
@@ -349,10 +319,8 @@ def set_accent_override(hex_color: str | None) -> None:
         t["chk_checked_border"] = hex_color
         t["prog_chunk"] = hex_color
 
-
 def get_density() -> str:
     return _active_density
-
 
 def set_density(name: str) -> None:
     global _active_density
@@ -362,23 +330,17 @@ def set_density(name: str) -> None:
         )
     _active_density = name
 
-
 def _density_profile() -> dict[str, float]:
     return _DENSITY_PROFILES[_active_density]
 
-
 def glass_surface(t: dict[str, Any]) -> str:
-    """Neutral Style P2 surface card with crisp border."""
     return (
         f"background:{t['panel']};"
         f"border:1px solid {t['border']};"
         f"border-radius:{RADIUS_CARD}px;"
     )
 
-
-# ── Style builder ──────────────────────────────────────────────────────────
 def _build_styles(theme_name: str | None = None) -> dict[str, str]:
-    """Build Qt stylesheet tokens for the active Style P2 theme."""
     if theme_name is None:
         theme_name = _active_theme
     t = _THEMES[theme_name]
@@ -556,9 +518,7 @@ def _build_styles(theme_name: str | None = None) -> dict[str, str]:
     )
     return s
 
-
 def apply_mpl_theme() -> None:
-    """Set Matplotlib colors and sans UI fonts for the active Style P2 theme."""
     import matplotlib as mpl
     from tm1.applications.gui.ui.typography import screen_matplotlib_font_families
 
@@ -600,8 +560,6 @@ def apply_mpl_theme() -> None:
     mpl.rcParams["legend.frameon"] = True
     mpl.rcParams["legend.framealpha"] = 0.95
 
-
 def _btn_styles() -> dict[str, str]:
-    """Resolve dialog button styles from the current theme at call time."""
     s = _build_styles()
     return {"tertiary": s["BTN_TERTIARY"], "secondary": s["BTN_SECONDARY"]}

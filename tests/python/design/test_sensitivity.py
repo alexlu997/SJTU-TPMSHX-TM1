@@ -1,9 +1,7 @@
-"""Air sensitivity estimates for a fixed screening case."""
 import numpy as np
 
 from tm1.applications.design.sensitivity import sweep_axis, sweep_row
 from tm1.physical_models.tpms_calc import compute
-
 
 def test_ratio_grid_matches_air_point_queries():
     fixed = dict(tpms='Gyroid', u_A=12., T_in=365., P_in=101325.)

@@ -1,10 +1,7 @@
-"""Check bounded warm-start refinement with a known minimum volume."""
-
 import pytest
 
 from tm1.applications.design import optimize
 from tm1.applications.design.sizing import Design
-
 
 def test_warmstart_not_worse_than_baseline(monkeypatch):
     target_t = 0.45

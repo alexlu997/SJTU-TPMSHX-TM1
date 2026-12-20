@@ -1,4 +1,3 @@
-"""Publish the accepted single-run result and display its fields and diagnostics."""
 from __future__ import annotations
 
 from copy import deepcopy
@@ -11,13 +10,11 @@ from tm1.applications.gui.ui.fmt import claim_reasons, recorded_elapsed_s
 from tm1.applications.gui.ui.ui_constants import TOAST_MS_SHORT
 from tm1.postprocess.claims import claim_fields
 
-
 class FieldResults:
     def __init__(self, window):
         self.window = window
 
     def finalize_plots(self):
-        """Show the initial temperature plot; other fields render on demand."""
         window = self.window
         from tm1.applications.gui.ui.plot_2d_results import finalize_plots, ensure_result_plot
         window.setUpdatesEnabled(False)
@@ -31,7 +28,6 @@ class FieldResults:
         return out
 
     def publish(self, result, *, result_file=None, source_result_id=None, available_fields=()):
-        """Publish one ComputeResult for rendering, diagnostics and export."""
         window = self.window
         if not getattr(result, 'converged', True):
             _nc_msg = ("求解未收敛 — Q/ΔP 来自未收敛场，仅供参考"
@@ -39,8 +35,6 @@ class FieldResults:
             if _nc_msg not in result.warnings:
                 result.warnings.insert(0, _nc_msg)
 
-        # Only the latest published run owns the summary, plots and exports.
-        # A new accepted result also invalidates readiness of the old 3D views.
         window.workbench.volume_ready = False
         window.workbench.volume_error = False
         window.workbench.requested_3d_result = None
@@ -50,7 +44,6 @@ class FieldResults:
             panel.hide()
         window.workbench.rendered_slices = False
         mode = result.diagnostics.get('mode', '2d')
-        # Isolate published containers while sharing the field arrays.
         published = replace(
             result, fields=dict(result.fields), coeffs=dict(result.coeffs),
             residuals=dict(result.residuals), zones=deepcopy(result.zones),
@@ -72,7 +65,6 @@ class FieldResults:
         clear_sample_points(window)
 
     def open_result_file(self, path=None) -> bool:
-        """Open a saved HDF5 result file and load only the active view's fields."""
         from PySide6.QtWidgets import QFileDialog, QMessageBox
         from tm1.applications.gui.controllers.result_field_loader import build_saved_compute_result
 
@@ -104,7 +96,6 @@ class FieldResults:
         return success
 
     def summary(self):
-        """Read diagnostics and scalar values from the published result."""
         window = self.window
         result = window.cache.get_result()
         if result is None:
@@ -145,7 +136,6 @@ class FieldResults:
         }
 
     def refresh_summary(self):
-        """Refresh the visible footer from the published result."""
         window = self.window
         from tm1.applications.gui.ui.builders_sidebar import (
             refresh_result_sidebar, update_result_sidebar_visibility,
@@ -154,8 +144,6 @@ class FieldResults:
         update_result_sidebar_visibility(window)
 
     def diagnostic_text(self):
-        """Plain-text diagnostics block (ui-plan3-workbench T3) — pasteable
-        into 组会/周报. Returns '' when no run has landed."""
         window = self.window
         d = self.summary()
         if not d:
@@ -213,8 +201,6 @@ class FieldResults:
         return "\n".join(lines)
 
     def show_diag_dialog(self):
-        """诊断详情 dialog: energy ledger, coefficients, iterations,
-        warnings, one-click copy (ui-plan3-workbench T3)."""
         window = self.window
         txt = self.diagnostic_text()
         if not txt:
@@ -249,7 +235,6 @@ class FieldResults:
         dlg.exec()
 
     def render(self, mode):
-        """Render the published result and report presentation success."""
         window = self.window
         if mode == '3d':
             from tm1.applications.gui.ui.plot_2d_results import ensure_result_plot
@@ -272,11 +257,6 @@ class FieldResults:
                     lambda: None, background=True))
             return success
 
-        # 2D mode (default).
-        # 2026-05-09 — wrap finalize_plots so a panel crash (e.g. NaN
-        # contourf, water-side LTNE divergence) does NOT block 2D results
-        # from unlocking. The user still benefits from valid velocity /
-        # pressure canvases even when one panel fails to render.
         _finalize_ok = True
         try:
             self.finalize_plots()
@@ -297,7 +277,6 @@ class FieldResults:
         return _finalize_ok
 
     def present(self, result, *, mode, provenance, elapsed, result_file, source_result_id, available_fields):
-        """Publish the accepted run before drawing. Keep it when drawing fails."""
         window = self.window
         started = perf_counter()
         published = False
@@ -367,7 +346,4 @@ class FieldResults:
                 )
             window.workbench.update_tab_visibility()
             window.result_export.refresh_export_button()
-            window.history.stamp_result_provenance(total_elapsed)
-            if success:
-                window.history.push_recent_run()
         return success

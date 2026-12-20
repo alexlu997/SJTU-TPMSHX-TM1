@@ -1,4 +1,3 @@
-"""True XYZ control fields and their portable two-/three-dimensional contract."""
 from copy import deepcopy
 from dataclasses import replace
 
@@ -13,20 +12,17 @@ from tm1.physical_models.continuous_field import (
     from_decision_vector,
 )
 
-
 def _field(L, t, order=2):
     return from_decision_vector(
         encode_decision_vector(L, t, False), 'Gyroid', 16., .182, .042,
         n_ctrl_x=L.shape[0], n_ctrl_y=L.shape[1], symmetric_y=False,
         spline_order=order, n_ctrl_z=L.shape[2], Lz_domain=.042)
 
-
 @pytest.mark.parametrize('order', [1, 2, 3])
 def test_tensor_field_reproduces_physical_polynomial_on_nonuniform_and_finer_grid(order):
     lengths = (.182, .042, .042)
 
     def analytic(x, y, z):
-        # Physical coordinates in metres; every axis, including z, varies.
         L = 5. + 2*x + 3*y + 4*z
         t = .38 + .1*x + .2*y + .3*z
         if order >= 2:
@@ -51,7 +47,6 @@ def test_tensor_field_reproduces_physical_polynomial_on_nonuniform_and_finer_gri
             np.testing.assert_allclose(sampled, exact, rtol=3e-14, atol=3e-14)
             assert np.all(np.ptp(sampled, axis=2) > 0.)
 
-
 @pytest.mark.parametrize('order', [1, 2, 3])
 def test_constant_xyz_field_is_exact_and_stays_within_bounds(order):
     shape = (order+1,)*3
@@ -64,7 +59,6 @@ def test_constant_xyz_field_is_exact_and_stays_within_bounds(order):
     L, t = field.evaluate_volume(13, 11, 9)
     assert np.all((L >= 4.) & (L <= 8.))
     assert np.all((t >= .3) & (t <= .6))
-
 
 @pytest.mark.parametrize('ny,symmetric', [(3, False), (3, True), (4, True)])
 def test_xyz_decision_layout_keeps_z_values_and_only_mirrors_y(ny, symmetric):
@@ -82,7 +76,6 @@ def test_xyz_decision_layout_keeps_z_values_and_only_mirrors_y(ny, symmetric):
         np.testing.assert_array_equal(L, L[:, ::-1, :])
     assert np.all(np.ptp(L, axis=2) > 0.)
 
-
 def _config(nz=3, n_ctrl_z=3):
     count = 9*(1 if n_ctrl_z is None else n_ctrl_z)
     spec = dict(x_decision=np.r_[np.linspace(4.123456789012345, 7.812345678901234, count),
@@ -97,7 +90,6 @@ def _config(nz=3, n_ctrl_z=3):
         fluid_B=FluidConfig(type='water', u_mps=.1, T_in_K=300.),
         solver=SolverConfig(Nz=nz), zones=ZoneInputConfig(enabled=True, axis='continuous', config=spec),
         df_mode='experimental')
-
 
 @pytest.mark.parametrize('nz,n_ctrl_z', [(1, None), (3, None), (3, 3)])
 def test_json_replay_preserves_complete_xy_or_xyz_field(tmp_path, nz, n_ctrl_z):
@@ -116,7 +108,6 @@ def test_json_replay_preserves_complete_xy_or_xyz_field(tmp_path, nz, n_ctrl_z):
         sampled.append(field.evaluate_grid(7, 5) if n_ctrl_z is None else field.evaluate_volume(7, 5, 4))
     for original_values, replayed in zip(*sampled):
         np.testing.assert_array_equal(original_values, replayed)
-
 
 @pytest.mark.parametrize('damage,match', [
     ('2d_z', '2D continuous'), ('few_z', '>=1 controls'), ('float_z', 'integer'),
@@ -150,14 +141,12 @@ def test_continuous_contract_rejects_wrong_dimension_geometry_and_values(damage,
     with pytest.raises(ValueError, match=match):
         cfg.validate()
 
-
 @pytest.mark.parametrize('widths', [np.array([.021, .021]), np.array([0., .01, .032]),
                                   np.array([.01, np.nan, .02]), np.array([.01, .01, .01])])
 def test_volume_rejects_cell_widths_that_do_not_describe_its_domain(widths):
     field = _field(np.full((3, 3, 3), 7.), np.full((3, 3, 3), .6))
     with pytest.raises(ValueError, match='cell widths'):
         field.evaluate_volume(4, 4, 3, dz_arr=widths)
-
 
 def test_volume_requires_full_valid_xyz_controls():
     field = _field(np.full((3, 3, 3), 7.), np.full((3, 3, 3), .6))

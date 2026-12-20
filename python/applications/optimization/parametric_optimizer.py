@@ -1,19 +1,3 @@
-"""Parametric 3D Bayesian optimization engine, failure rules, coarse persistence, and fine checks.
-
-This module implements ``optimization_parametric_v1`` independently from the
-continuous-field D1 path in ``multi_condition_optimizer.py``. Proposals use a
-pre-filtered discrete candidate pool (Layer 1 analytic feasibility on both raw
-and rounded designs, deduplication, and normalized L-infinity failure
-exclusion). When at least one non-analytic physical failure is observed or any
-converged water condition drops below ``15.0 K`` subcooling margin, BO
-proposals activate the decoupled two-channel failure model
-``gp_failure_handling_v1`` (continuous water-subcooling and low-Re margin GP
-channels plus an orthogonal residual usability GP) together with the locked
-``G-1`` override guard (``p_min = 0.70``) and feasibility-first fallback in log
-space without altering the objective GP or ``X_baseline``. Automatic and
-on-demand fine-grid verification and formal-first recommendations live in
-``parametric_fine_check.py``.
-"""
 from __future__ import annotations
 
 from collections.abc import Mapping, Sequence
@@ -169,14 +153,12 @@ _FAILURE_MODEL_SUMMARY_KEYS = frozenset({
     'total_failure_eval_elapsed_s',
 })
 
-
 def _expected_failure_model_for_method(method: Any) -> str:
     if method == 'sobol':
         return SOBOL_FAILURE_MODEL
     if method in ('qlognehvi', 'qlognei'):
         return DEFAULT_BO_FAILURE_MODEL
     raise ValueError(f'parametric_v1 supports method qlognehvi, qlognei, or sobol; got {method!r}')
-
 
 def _finite_number(value: Any, label: str) -> float:
     if isinstance(value, bool) or not isinstance(value, (int, float)):
@@ -186,13 +168,10 @@ def _finite_number(value: Any, label: str) -> float:
         raise ValueError(f'{label} must be finite, got {value!r}')
     return num
 
-
 def _empty_stage_rejection_counts() -> dict[str, int]:
     return {stage: 0 for stage in PRESCREEN_REJECTION_STAGES}
 
-
 def _summarize_failure_model(method: str, proposals: Sequence[Mapping[str, Any]]) -> dict[str, Any]:
-    """Compute top-level failure_model_summary directly from recorded proposals."""
     if method == 'sobol':
         return {
             'model': SOBOL_FAILURE_MODEL,
@@ -251,19 +230,14 @@ def _summarize_failure_model(method: str, proposals: Sequence[Mapping[str, Any]]
         'total_failure_eval_elapsed_s': float(total_eval),
     }
 
-
 class _CandidatePoolExhausted(RuntimeError):
-    """Raised when deterministic pool expansion finds fewer than q_batch valid candidates."""
 
     def __init__(self, stats: dict[str, Any]):
         super().__init__('No analytically feasible, non-excluded candidates remained in the expanded discrete pool')
         self.stats = stats
 
-
 def _bo_versions() -> dict[str, str]:
-    """Import optional BO dependencies before spending any physical evaluations."""
     return {name: import_module(name).__version__ for name in ('torch', 'botorch', 'gpytorch')}
-
 
 _ALLOWED_HISTORY_ROW_KEYS = frozenset({
     'index',
@@ -296,7 +270,6 @@ _ALLOWED_HISTORY_ROW_KEYS = frozenset({
     'elapsed_s',
 })
 
-
 def _batch_failure_kind(batch: Mapping[str, Any]) -> str:
     return next(
         (
@@ -307,9 +280,7 @@ def _batch_failure_kind(batch: Mapping[str, Any]) -> str:
         'other',
     )
 
-
 def _pareto_mask_max(Y: np.ndarray, *, valid: np.ndarray | None = None) -> np.ndarray:
-    """Boolean mask of non-dominated rows under maximization semantics."""
     n = Y.shape[0]
     mask = np.isfinite(Y).all(axis=1)
     if valid is not None:
@@ -325,14 +296,12 @@ def _pareto_mask_max(Y: np.ndarray, *, valid: np.ndarray | None = None) -> np.nd
                 break
     return mask
 
-
 def compute_hypervolume(
     Y_obj: Sequence[Sequence[float]] | np.ndarray,
     ref_point: Sequence[float] | None,
     *,
     feasible_mask: Sequence[bool] | np.ndarray | None = None,
 ) -> float | None:
-    """Compute exact 2D dominated hypervolume under maximization of (U, -R) without Torch."""
     if ref_point is None:
         return None
     ref = np.asarray(ref_point, dtype=np.float64)
@@ -348,7 +317,6 @@ def compute_hypervolume(
     if pts.shape[0] == 0:
         return 0.0
     front = pts[_pareto_mask_max(pts)]
-    # Deduplicate identical objective points, then sort by x ascending (y strictly descending).
     front = np.unique(front, axis=0)
     order = np.argsort(front[:, 0], kind='mergesort')
     front = front[order]
@@ -363,14 +331,11 @@ def compute_hypervolume(
             prev_x = float(x_val)
     return float(area)
 
-
 def _normalize_x(X: np.ndarray, lower: np.ndarray, upper: np.ndarray) -> np.ndarray:
     arr = np.asarray(X, dtype=np.float64).reshape(-1, lower.size)
     return (arr - lower) / (upper - lower)
 
-
 def _linf_min_distances(U_cand: np.ndarray, U_ref: np.ndarray) -> np.ndarray:
-    """Compute min L-infinity distance in unit space from each row of U_cand to U_ref."""
     n = U_cand.shape[0]
     if n == 0:
         return np.zeros(0, dtype=np.float64)
@@ -384,21 +349,17 @@ def _linf_min_distances(U_cand: np.ndarray, U_ref: np.ndarray) -> np.ndarray:
         out[start:stop] = np.min(np.max(diff, axis=2), axis=1)
     return out
 
-
 def _dedupe_unit_pool(U: np.ndarray, tol: float) -> np.ndarray:
-    """Keep rows in order while discarding duplicates within L-infinity <= tol."""
     n = U.shape[0]
     if n <= 1:
         return np.ones(n, dtype=bool)
     keep = np.ones(n, dtype=bool)
-    # Query slightly above tol for floating-point safety, then verify exact <= tol in index order.
     search_r = float(tol) * (1.0 + 1e-12) if tol > 0.0 else 0.0
     pairs = cKDTree(U).query_pairs(r=search_r, p=np.inf)
     for i, j in sorted(pairs):
         if keep[i] and float(np.max(np.abs(U[i] - U[j]))) <= tol:
             keep[j] = False
     return keep
-
 
 def _generate_local_perturbations(
     anchors_unit: np.ndarray,
@@ -407,7 +368,6 @@ def _generate_local_perturbations(
     seed: int,
     sigma: float = DEFAULT_LOCAL_SIGMA,
 ) -> np.ndarray:
-    """Draw deterministic truncated-Gaussian perturbations around feasible anchor points in (0, 1)^d."""
     dim = anchors_unit.shape[1]
     if n_local <= 0 or anchors_unit.shape[0] == 0:
         return np.empty((0, dim), dtype=np.float64)
@@ -415,14 +375,12 @@ def _generate_local_perturbations(
     idx = rng.integers(0, anchors_unit.shape[0], size=n_local)
     centers = anchors_unit[idx]
     samples = centers + rng.normal(0.0, sigma, size=(n_local, dim))
-    # Keep the deterministic 8-pass vectorized sequence for interior draws.
     for _ in range(8):
         oob = (samples <= 0.0) | (samples >= 1.0)
         if not np.any(oob):
             return samples
         redraw = centers + rng.normal(0.0, sigma, size=(n_local, dim))
         samples = np.where(oob, redraw, samples)
-    # Continue deterministic rejection resampling only on remaining out-of-box coordinates (no boundary clipping).
     oob = (samples <= 0.0) | (samples >= 1.0)
     while np.any(oob):
         n_oob = int(np.count_nonzero(oob))
@@ -430,13 +388,10 @@ def _generate_local_perturbations(
         oob = (samples <= 0.0) | (samples >= 1.0)
     return samples
 
-
 def _next_power_of_two(n: int) -> int:
     return 1 << (max(n, 1) - 1).bit_length()
 
-
 def _sobol_block_unit(dim: int, seed: int, count: int, *, skip: int = 0) -> np.ndarray:
-    """Draw ``count`` deterministic scrambled Sobol points in [0, 1]^d starting at index ``skip``."""
     if count <= 0:
         return np.empty((0, dim), dtype=np.float64)
     engine = qmc.Sobol(d=dim, scramble=True, seed=seed)
@@ -444,7 +399,6 @@ def _sobol_block_unit(dim: int, seed: int, count: int, *, skip: int = 0) -> np.n
     m = _next_power_of_two(total).bit_length() - 1
     block = engine.random_base2(m)
     return np.asarray(block[skip:total], dtype=np.float64)
-
 
 def select_initial_designs(
     space: ParametricSpace,
@@ -456,7 +410,6 @@ def select_initial_designs(
     dedupe_tol: float = DEFAULT_DEDUPE_TOL,
     capacity_reference: Mapping[str, Any] | None = None,
 ) -> tuple[np.ndarray, int, dict[str, Any], list[tuple[Any, Any]]]:
-    """Select and freeze ``n_init`` distinct analytically feasible initial designs before 3D solves."""
     if type(n_init) is not int or n_init < 1:
         raise ValueError(f'n_init must be an integer >= 1, got {n_init!r}')
     if type(seed) is not int or seed < 0:
@@ -525,7 +478,6 @@ def select_initial_designs(
         cap_ref = capacity_reference if capacity_reference is not None else space.build_capacity_reference()
         sobol_unit = _sobol_block_unit(space.dim, seed, limit)
         sobol_phys = lower + sobol_unit * (upper - lower)
-        # Screen in chunks so we rarely screen more points than needed while preserving exact order.
         chunk = max(64, 8 * n_init)
         for start in range(0, limit, chunk):
             if len(accepted) >= n_init:
@@ -587,7 +539,6 @@ def select_initial_designs(
     }
     return np.asarray(accepted, dtype=np.float64), sobol_cursor, summary, observed_masks
 
-
 def build_filtered_candidate_pool(
     space: ParametricSpace,
     *,
@@ -604,7 +555,6 @@ def build_filtered_candidate_pool(
     observed_port_masks: Sequence[tuple[Any, Any]] | None = None,
     capacity_reference: Mapping[str, Any] | None = None,
 ) -> tuple[np.ndarray, np.ndarray, dict[str, Any]]:
-    """Build and pre-filter a discrete candidate pool with up to two deterministic expansion rounds."""
     lower, upper = space.lower, space.upper
     dim = space.dim
     eval_unit = _normalize_x(evaluated_X, lower, upper) if len(evaluated_X) else np.empty((0, dim), dtype=np.float64)
@@ -618,7 +568,6 @@ def build_filtered_candidate_pool(
     port_vars_active = bool(set(space.variables) & PORT_VARIABLES)
     masks_arg = observed_port_masks if port_vars_active else None
 
-    # Initial round + up to 2 deterministic expansion rounds, capped at pool_max_global.
     round_globals = [pool_global]
     if pool_max_global > pool_global:
         mid = min(pool_global * 4, pool_max_global)
@@ -650,7 +599,6 @@ def build_filtered_candidate_pool(
         n_raw = pool_unit.shape[0]
         total_generated += n_raw
 
-        # 1. Dedupe against previously evaluated designs.
         if eval_unit.shape[0] > 0:
             keep = _linf_min_distances(pool_unit, eval_unit) > dedupe_tol
         else:
@@ -658,7 +606,6 @@ def build_filtered_candidate_pool(
         excluded_dedupe = int(np.count_nonzero(~keep))
         total_excluded_dedupe += excluded_dedupe
 
-        # 2. Failure exclusion radius around non-analytic failure points.
         if failure_exclusion_radius > 0.0 and fail_unit.shape[0] > 0 and np.any(keep):
             alive_idx = np.flatnonzero(keep)
             far = _linf_min_distances(pool_unit[alive_idx], fail_unit) > failure_exclusion_radius
@@ -668,7 +615,6 @@ def build_filtered_candidate_pool(
             excluded_failure = 0
         total_excluded_failure += excluded_failure
 
-        # 3. Full Layer 1 analytic pre-screen (ordered stages).
         if np.any(keep):
             alive_idx = np.flatnonzero(keep)
             phys_alive = lower + pool_unit[alive_idx] * (upper - lower)
@@ -687,7 +633,6 @@ def build_filtered_candidate_pool(
             round_rej = _empty_stage_rejection_counts()
         total_excluded_analytic += excluded_analytic
 
-        # 4. Dedupe within the surviving pool.
         extra_dups = 0
         if np.any(keep):
             cand_unit = pool_unit[keep]
@@ -731,20 +676,16 @@ def build_filtered_candidate_pool(
         raise _CandidatePoolExhausted(stats)
     return surviving_unit, surviving_phys, stats
 
-
 def _finite_share_value(value: Any) -> float | None:
     if isinstance(value, bool) or not isinstance(value, (int, float)):
         return None
     num = float(value)
     return num if math.isfinite(num) else None
 
-
 def _channel_label(kind: str, cid: str, side: str) -> str:
     return f'{kind}:{cid}.{side}'
 
-
 def _is_explicit_low_re_exceedance_token(reject: Any, side: str) -> bool:
-    """Return True iff reject explicitly names a low-Re heat-share cap exceedance on side."""
     if not isinstance(reject, str):
         return False
     if reject == f'{side}: low Re heat share exceeds the limit':
@@ -758,14 +699,7 @@ def _is_explicit_low_re_exceedance_token(reject: Any, side: str) -> bool:
             return True
     return False
 
-
 def _is_allowed_low_re_reject(reject: Any, violating_sides: frozenset[str]) -> bool:
-    """Return True iff an unapproved_rejects token is an allowed low-Re companion of violating_sides.
-
-    Matches verification_policy.py:454-467 and research_admission.py:609 without ever
-    allowing high-Re tokens (such as ``outside the permitted range`` or
-    ``unapproved_nu_re_extrapolation``).
-    """
     if not isinstance(reject, str):
         return False
     if reject in ('design_reject:applicability', 'optimization_reject:applicability'):
@@ -791,7 +725,6 @@ def _is_allowed_low_re_reject(reject: Any, violating_sides: frozenset[str]) -> b
                 return True
     return False
 
-
 def _extract_failure_channels_from_prefix(
     history_prefix: Sequence[Mapping[str, Any]],
     condition_ids: Sequence[str],
@@ -803,24 +736,6 @@ def _extract_failure_channels_from_prefix(
     water_subcooling_activate_K: float = DEFAULT_WATER_SUBCOOLING_ACTIVATE_K,
     water_subcooling_min_spread_K: float = DEFAULT_WATER_SUBCOOLING_MIN_SPREAD_K,
 ) -> dict[str, Any]:
-    """Build active continuous margin channels (water subcooling, low-Re) and residual failures.
-
-    Trigger state is separated from fittable channels:
-    - ``trigger_active`` is True when ``n_failed >= 1`` or any converged water condition
-      records ``margin_min_lo_K < water_subcooling_activate_K`` (proactive D2-D activation).
-    - Channel 1 keys are 3-tuples ``(kind, cid, side)`` in deterministic order:
-      all ``'water_subcooling'`` channels first, then ``'low_re_heat_share'`` channels.
-      * ``('water_subcooling', cid, side)``: finite ``margin_min_lo_K`` values across
-        converged prefix observations; active when ``len >= 2``, range ``> 1e-3 K``, and
-        (``n_failed >= 1`` or ``min_margin < water_subcooling_activate_K``). Target
-        ``g = T_buf - m`` (feasible iff ``<= 0``). Never exempts failures from Channel 2.
-      * ``('low_re_heat_share', cid, side)``: active only when ``n_failed >= 1``,
-        ``allow_low_re_corners == True``, ``max_low_re_heat_share < 1.0``, ``len >= 2``,
-        and spread ``> min_spread``. Target ``g = share - tau``.
-    - Channel 2 (residual binary GP): every failed row enters Channel 2 unless every
-      rejected condition is explained exclusively by active ``low_re_heat_share``
-      overshoots with explicit low-Re heat-share exceedance tokens and no unrelated rejects.
-    """
     terminal_rows = [
         row
         for row in history_prefix
@@ -872,7 +787,6 @@ def _extract_failure_channels_from_prefix(
     active_channel_keys: list[tuple[str, str, str]] = []
     margin_datasets: dict[tuple[str, str, str], tuple[list[list[float]], list[float]]] = {}
 
-    # 1a. Continuous water-subcooling margin channels.
     t_buf = float(water_subcooling_T_buf_K)
     for cid in condition_ids:
         for side in ('A', 'B'):
@@ -889,7 +803,6 @@ def _extract_failure_channels_from_prefix(
                 active_channel_keys.append(key)
                 margin_datasets[key] = (xs, [t_buf - m for m in margins])
 
-    # 1b. Continuous low-Re heat-share margin channels (dormant at 0 failures or cap >= 1.0).
     tau = float(max_low_re_heat_share)
     low_re_channel_enabled = bool(n_failed >= 1 and allow_low_re_corners and tau < 1.0)
     if low_re_channel_enabled:
@@ -991,10 +904,8 @@ def _extract_failure_channels_from_prefix(
         'n_failed': n_failed,
     }
 
-
 @contextmanager
 def _single_thread_torch():
-    """Run failure-model GP fitting and evaluation on 1 Torch CPU thread and restore prior count."""
     import torch
 
     orig_threads = int(torch.get_num_threads())
@@ -1007,10 +918,8 @@ def _single_thread_torch():
     finally:
         torch.set_num_threads(orig_threads)
 
-
 @contextmanager
 def _double_dtype_torch():
-    """Run failure-model GP construction, fitting, and evaluation in float64 and restore caller dtype."""
     import torch
 
     orig_dtype = torch.get_default_dtype()
@@ -1023,15 +932,7 @@ def _double_dtype_torch():
     finally:
         torch.set_default_dtype(orig_dtype)
 
-
 def _fit_margin_gp(train_X_unit, margin_y, *, seed: int, channel_index: int = 0):
-    """Fit one continuous margin SingleTaskGP (C1_default_rbf_obs) in an isolated RNG context.
-
-    Uses BoTorch defaults (ConstantMean, ARD RBFKernel with Hvarfner dimension-scaled
-    lengthscale prior, default GaussianLikelihood, Standardize(m=1)) over unit inputs.
-    Target ``margin_y`` is feasible iff ``<= 0`` (``T_buf - margin`` for water subcooling,
-    ``low_re_heat_share - max_low_re_heat_share`` for low-Re applicability).
-    """
     import torch
     from botorch.fit import fit_gpytorch_mll
     from botorch.models import SingleTaskGP
@@ -1062,9 +963,7 @@ def _fit_margin_gp(train_X_unit, margin_y, *, seed: int, channel_index: int = 0)
         fit_gpytorch_mll(ExactMarginalLogLikelihood(model.likelihood, model))
     return model
 
-
 def _margin_log_prob(margin_model, X):
-    """Evaluate closed-form log Phi(-mu_g / std_pred) with observation noise, returning shape (B,)."""
     import torch
 
     if X.ndim != 3:
@@ -1091,16 +990,7 @@ def _margin_log_prob(margin_model, X):
             raise ValueError('margin log probability returned invalid shape or non-finite values')
         return log_p
 
-
 def _fit_usability_gp(train_X_ok, train_X_fail, *, seed: int):
-    """Fit the orthogonal residual binary usability SingleTaskGP (S4b) in an isolated Torch RNG context.
-
-    Binds the approved S4b configuration: ConstantMean, ScaleKernel(Matern 5/2 ARD,
-    GammaPrior(3, 6), GreaterThan(0.15, transform=None, initial_value=0.35),
-    outputscale_prior=GammaPrior(2, 0.15)), GaussianLikelihood(LogNormalPrior(-4, 1),
-    Interval(1e-4, 0.05, transform=None, initial_value=min(mode, 0.02))), and
-    Standardize(m=1) over normalized unit inputs.
-    """
     import torch
     from botorch.fit import fit_gpytorch_mll
     from botorch.models import SingleTaskGP
@@ -1156,9 +1046,7 @@ def _fit_usability_gp(train_X_ok, train_X_fail, *, seed: int):
         fit_gpytorch_mll(ExactMarginalLogLikelihood(model.likelihood, model))
     return model
 
-
 def _usability_log_prob(fail_model, X):
-    """Evaluate closed-form log Phi((mu - 0.5) / std) on the latent posterior, returning shape (B,)."""
     import torch
 
     if X.ndim != 3:
@@ -1185,9 +1073,7 @@ def _usability_log_prob(fail_model, X):
             raise ValueError('usability log probability returned invalid shape or non-finite values')
         return log_p
 
-
 def _combined_failure_log_prob(margin_models: Sequence[Any], residual_model: Any | None, X):
-    """Evaluate joint log P_ok(X) = sum_m log P_m(X) + log P_res(X) in log space, shape (B,)."""
     import torch
 
     if X.ndim != 3:
@@ -1203,7 +1089,6 @@ def _combined_failure_log_prob(margin_models: Sequence[Any], residual_model: Any
         raise ValueError('combined failure log probability returned invalid shape or non-finite values')
     return total
 
-
 def _evaluate_pool_failure_log_prob(
     margin_models: Sequence[Any],
     residual_model: Any | None,
@@ -1212,7 +1097,6 @@ def _evaluate_pool_failure_log_prob(
     max_batch_size: int,
     p_min: float = DEFAULT_FAILURE_P_MIN,
 ) -> tuple[np.ndarray, dict[str, Any], float]:
-    """Evaluate joint log P_ok once across the filtered pool and compute safe-set summary."""
     import torch
 
     if isinstance(p_min, bool) or not isinstance(p_min, (int, float)) or not (0.0 < float(p_min) < 1.0):
@@ -1252,9 +1136,7 @@ def _evaluate_pool_failure_log_prob(
     }
     return log_p_np, summary, float(elapsed_s)
 
-
 def _eval_base_acq_batched(acq_base, X_2d, *, max_batch_size: int) -> np.ndarray:
-    """Evaluate a base log acquisition over a 2D candidate tensor in chunks with finiteness checks."""
     import torch
 
     if X_2d.ndim != 2 or X_2d.shape[0] == 0:
@@ -1275,7 +1157,6 @@ def _eval_base_acq_batched(acq_base, X_2d, *, max_batch_size: int) -> np.ndarray
         raise ValueError('base acquisition returned empty or non-finite values')
     return arr
 
-
 def _fit_failure_models_from_prefix(
     space: ParametricSpace,
     history_prefix: Sequence[Mapping[str, Any]],
@@ -1285,7 +1166,6 @@ def _fit_failure_models_from_prefix(
     allow_low_re_corners: bool,
     max_low_re_heat_share: float,
 ) -> tuple[list[Any], Any | None, dict[str, Any]]:
-    """Extract active channels from prefix rows and fit margin and optional residual GPs."""
     import torch
 
     lower, upper = space.lower, space.upper
@@ -1332,7 +1212,6 @@ def _fit_failure_models_from_prefix(
         residual_model = _fit_usability_gp(u_non_res, u_res_fail, seed=seed)
     return margin_models, residual_model, decomp
 
-
 def _select_guarded_discrete_candidates(
     acq_base,
     choices_tensor,
@@ -1342,21 +1221,6 @@ def _select_guarded_discrete_candidates(
     p_min: float = DEFAULT_FAILURE_P_MIN,
     max_batch_size: int = DEFAULT_ACQ_MAX_BATCH_SIZE,
 ) -> dict[str, Any]:
-    """Select ``q_batch`` distinct pool candidates under the G-1(p_min) guard.
-
-    Single-batch contract: callers must pass a fresh ``acq_base`` instance per
-    proposal batch. Restores ``acq_base.X_pending`` in ``finally``.
-
-    Uses one exact float64 threshold ``log_p_min = math.log(p_min)``:
-    - Safe subset: ``log_p >= log_p_min`` (size ``k``).
-    - If ``k >= q_batch`` (``guard_mode = 'floor_active'``): sequentially pick
-      from remaining safe candidates by ``argmax(base_acq(X | pending) + log_p)``
-      with ties broken by lowest original pool index.
-    - If ``k < q_batch`` (``guard_mode = 'feasibility_first_fallback'``): pick
-      the first ``k`` safe candidates by ``base_acq(X | pending) + log_p``, then
-      pick the remaining ``q_batch - k`` candidates from below-floor candidates by
-      exact lexicographic ``(log_p desc, base_acq desc, orig_pool_idx asc)``.
-    """
     import torch
 
     if isinstance(p_min, bool) or not isinstance(p_min, (int, float)) or not (0.0 < float(p_min) < 1.0):
@@ -1455,9 +1319,7 @@ def _select_guarded_discrete_candidates(
         'pool_safe_count': k_safe,
     }
 
-
 def _make_checked_base_acquisition(base_acq):
-    """Wrap an acquisition function to reject non-finite values before argmax."""
     import torch
     from botorch.acquisition import AcquisitionFunction
 
@@ -1487,7 +1349,6 @@ def _make_checked_base_acquisition(base_acq):
 
     return _FiniteCheckedLogAcquisition(base_acq)
 
-
 def _propose_parametric_bo(
     space: ParametricSpace,
     X_completed: np.ndarray,
@@ -1514,17 +1375,6 @@ def _propose_parametric_bo(
     capacity_reference: Mapping[str, Any] | None = None,
     on_stage=None,
 ) -> tuple[np.ndarray, dict[str, Any]]:
-    """Propose ``q_batch`` parametric designs via pre-filtered discrete pool selection.
-
-    Independent from ``multi_condition_optimizer._propose_bo``. Supports explicit
-    two-objective ``[U, -R]`` projection with derived M2 / explicit M1 / outlet
-    constraints for ``qlognehvi`` and single-objective ``-core_mass_kg`` or
-    ``-envelope_volume_m3`` with explicit performance constraints for ``qlognei``.
-    When ``len(failed_X) >= 1`` or any converged water condition drops below
-    ``15.0 K`` subcooling margin, activates the decoupled two-channel failure
-    model ``gp_failure_handling_v1`` and the ``G-1(0.70)`` override guard without
-    changing the objective GP or ``X_baseline``.
-    """
     import torch
     from botorch.acquisition.logei import qLogNoisyExpectedImprovement
     from botorch.acquisition.multi_objective.logei import qLogNoisyExpectedHypervolumeImprovement
@@ -1714,7 +1564,6 @@ def _propose_parametric_bo(
     sel_np = selected_unit.detach().cpu().numpy().reshape(q_batch, space.dim)
     if not np.all(np.isfinite(sel_np)):
         raise ValueError('discrete acquisition returned non-finite candidate coordinates')
-    # Match each selected discrete unit point back to its exact screened pool_phys row (no off-pool fallback).
     proposed_rows: list[np.ndarray] = []
     for row_idx in range(q_batch):
         dists = np.max(np.abs(pool_unit - sel_np[row_idx]), axis=1)
@@ -1727,7 +1576,6 @@ def _propose_parametric_bo(
             )
         proposed_rows.append(pool_phys[best_idx].copy())
     proposed = np.asarray(proposed_rows, dtype=np.float64)
-    # Authoritative analytic check on every proposed design before leaving proposal stage.
     port_vars_active = bool(set(space.variables) & PORT_VARIABLES)
     masks_local = list(observed_port_masks) if (port_vars_active and observed_port_masks) else []
     for row_idx in range(q_batch):
@@ -1783,7 +1631,6 @@ def _propose_parametric_bo(
     }
     return proposed, stats
 
-
 def _propose_sobol_step(
     space: ParametricSpace,
     *,
@@ -1796,7 +1643,6 @@ def _propose_sobol_step(
     observed_port_masks: Sequence[tuple[Any, Any]] | None = None,
     capacity_reference: Mapping[str, Any] | None = None,
 ) -> tuple[np.ndarray, int, dict[str, Any]]:
-    """Advance the paired scrambled Sobol stream with analytic pre-screen and deduplication."""
     t0 = perf_counter()
     lower, upper = space.lower, space.upper
     eval_unit = _normalize_x(evaluated_X, lower, upper) if len(evaluated_X) else np.empty((0, space.dim), dtype=np.float64)
@@ -1874,16 +1720,13 @@ def _propose_sobol_step(
         raise _CandidatePoolExhausted(stats)
     return np.asarray(picked, dtype=np.float64), cursor, stats
 
-
 _FORBIDDEN_LEGACY_RECOMMENDATION_KEYS = frozenset({
     'formal_recommended_indices',
     'exploration_recommended_indices',
     'fine_pareto_indices',
 })
 
-
 def _summarize_design_drag_sources(design_cond_rows: Sequence[Mapping[str, Any]]) -> dict[str, Any]:
-    """Build a design-level drag-source summary from this design's own condition rows only."""
     basis = check_study_drag_basis_consistency(design_cond_rows)
     if not basis['consistent']:
         raise ValueError(
@@ -1911,12 +1754,10 @@ def _summarize_design_drag_sources(design_cond_rows: Sequence[Mapping[str, Any]]
         summary[side] = merged
     return summary
 
-
 def _summarize_coarse_qualification(
     cond_elig: Mapping[str, Any],
     ids: Sequence[str],
 ) -> tuple[bool, bool]:
-    """Aggregate coarse formal and exploration qualification using direct shared verification policy fields."""
     eligs = [cond_elig.get(cid) for cid in ids]
     if not eligs or not all(isinstance(e, Mapping) for e in eligs):
         return False, False
@@ -1946,7 +1787,6 @@ def _summarize_coarse_qualification(
     )
     return coarse_formal, coarse_expl
 
-
 def _verify_saved_design_batch(
     source_root: Path,
     row: Mapping[str, Any],
@@ -1954,7 +1794,6 @@ def _verify_saved_design_batch(
     frozen: Mapping[str, Any],
     expected_cids: Sequence[str],
 ) -> dict[str, Any] | None:
-    """Verify saved design batch.json and batch-input.json against policy, inputs, and fatal-error rules."""
     index = int(row['index'])
     status = row['status']
     batch_dir = source_root / row['directory']
@@ -1971,7 +1810,6 @@ def _verify_saved_design_batch(
             f'parametric design {index} batch.json has unsupported format or backend: '
             f'{batch_doc.get("format")!r}/{batch_doc.get("backend")!r}'
         )
-    # Reject policy drift, invalid policy types, or high-Re bypass in any saved batch record.
     if batch_doc.get('allow_nu_re_extrapolation', False) is not False:
         raise ValueError(f'parametric design {index} batch.json enables forbidden allow_nu_re_extrapolation')
     for bool_key in ('allow_low_re_corners', 'allow_df_speed_admission', 'allow_calibration_transfer'):
@@ -1990,7 +1828,6 @@ def _verify_saved_design_batch(
             )
         batch_share = float(raw_share)
     else:
-        # research_admission.low_re_corner_settings omits both keys only for (False, 0.05).
         if (
             'allow_low_re_corners' in batch_doc
             or bool(frozen['allow_low_re_corners']) is not False
@@ -2006,7 +1843,6 @@ def _verify_saved_design_batch(
     batch_cids = [c.get('condition_id') for c in cond_rows if isinstance(c, Mapping)]
     if batch_cids != list(expected_cids):
         raise ValueError(f'parametric design {index} batch.json condition IDs differ from study')
-    # Always require and verify batch-input.json against this design's exact decoded configs and mass flows.
     batch_input_path = batch_dir / 'batch-input.json'
     if not batch_input_path.is_file():
         raise ValueError(f'parametric design {index} is missing batch-input.json')
@@ -2030,7 +1866,6 @@ def _verify_saved_design_batch(
         ):
             raise ValueError(f'parametric design {index} batch-input.json inputs differ from design decision')
         expected_cfg_dicts.append(req_cfg)
-    # Cross-check per-condition case_id, saved case.yaml, and condition input.json ownership when present.
     import yaml
     for (cid, _, _, _), req_cfg, c_row in zip(expected_inputs, expected_cfg_dicts, cond_rows, strict=True):
         case_id = c_row.get('case_id')
@@ -2073,7 +1908,6 @@ def _verify_saved_design_batch(
                     raise ValueError(
                         f'parametric design {index} condition {cid!r} input.json differs from design decision'
                     )
-    # Reject any fatal batch failure (including dual-write crash where optimization.json stayed 'running').
     if _batch_has_fatal_failure(batch_doc):
         raise ValueError(f'parametric design {index} batch.json recorded a fatal non-physical error')
     if status == 'failed':
@@ -2086,14 +1920,11 @@ def _verify_saved_design_batch(
         if _batch_failure_kind(batch_doc) != row['failure_kind']:
             raise ValueError(f'failed parametric design {index} failure_kind differs from saved batch.json')
     elif status == 'completed':
-        # A completed design interrupted during resume recheck may briefly leave batch status paused/cancelled
-        # while all condition rows remain completed; still reject failed/running batches or unfinished conditions.
         if batch_doc.get('status') not in ('completed', 'paused', 'cancelled'):
             raise ValueError(f'completed parametric design {index} batch.json does not confirm completion')
         if not all(isinstance(c, Mapping) and c.get('status') == 'completed' for c in cond_rows):
             raise ValueError(f'completed parametric design {index} batch.json has unfinished condition rows')
     return batch_doc
-
 
 def _validate_saved_parametric_policy(
     data: Mapping[str, Any],
@@ -2102,7 +1933,6 @@ def _validate_saved_parametric_policy(
     allow_pre_4d_archive: bool = False,
     is_input: bool = False,
 ) -> None:
-    """Reject any JSON or resume tampering with parametric low-Re, high-Re, Layer 1, or failure-model switches."""
     _validate_saved_parametric_policy_base(data, label)
     method = data.get('method')
     expected_failure_model = _expected_failure_model_for_method(method)
@@ -2125,14 +1955,12 @@ def _validate_saved_parametric_policy(
             raise ValueError(f'{label}: missing required layer1_prescreen_policy')
         _validate_layer1_prescreen_policy(data['layer1_prescreen_policy'], label)
 
-
 def _fixed_parametric_input(path: Path) -> dict[str, Any]:
     frozen = json.loads(path.read_text(encoding='utf-8'))
     if not isinstance(frozen, dict):
         raise ValueError('saved parametric input must be a JSON object')
     _validate_saved_parametric_policy(frozen, str(path.name), is_input=True)
     return frozen
-
 
 def _validate_proposal_failure_diagnostics(
     proposal: Mapping[str, Any],
@@ -2149,7 +1977,6 @@ def _validate_proposal_failure_diagnostics(
     pool_feasible: int | None,
     allow_pre_4d_archive: bool,
 ) -> None:
-    """Validate per-proposal failure-model diagnostics against the terminal history prefix."""
     for timing_key in ('elapsed_s', 'prescreen_elapsed_s', 'fit_elapsed_s', 'acq_elapsed_s'):
         if timing_key not in proposal:
             raise ValueError(f'saved parametric proposal {iteration} missing {timing_key}')
@@ -2408,13 +2235,11 @@ def _validate_proposal_failure_diagnostics(
             f'must equal pool max_log_p={s_mlp!r} when 0 < pool_safe_count={s_safe} <= q_batch={q_batch}'
         )
 
-
 def _validate_failure_model_summary(
     record: Mapping[str, Any],
     proposals: Sequence[Mapping[str, Any]],
     method: str,
 ) -> None:
-    """Validate top-level failure_model_summary against recomputed proposal totals."""
     summary = record.get('failure_model_summary')
     if not isinstance(summary, Mapping) or set(summary.keys()) != _FAILURE_MODEL_SUMMARY_KEYS:
         raise ValueError(
@@ -2463,7 +2288,6 @@ def _validate_failure_model_summary(
     if tot_eval < 0.0 or not math.isclose(tot_eval, expected['total_failure_eval_elapsed_s'], rel_tol=1e-12, abs_tol=1e-12):
         raise ValueError('optimization.json failure_model_summary.total_failure_eval_elapsed_s disagrees with proposals')
 
-
 def _verify_pending_bo_proposal_guard(
     space: ParametricSpace,
     requirements: Mapping[str, Any],
@@ -2479,7 +2303,6 @@ def _verify_pending_bo_proposal_guard(
     pool_feasible_saved: int,
     capacity_reference: Mapping[str, Any],
 ) -> None:
-    """Re-verify pending active BO proposal coordinates against the reconstructed pool and failure model."""
     import torch
 
     q_batch = int(frozen['q_batch'])
@@ -2609,7 +2432,6 @@ def _verify_pending_bo_proposal_guard(
                     f'log_p={actual_lps[j]!r} disagrees with feasibility-first rank {offset} ({float(unsafe_sorted[offset])!r})'
                 )
 
-
 def _check_saved_parametric_search(
     record: Mapping[str, Any],
     frozen: Mapping[str, Any],
@@ -2717,7 +2539,6 @@ def _check_saved_parametric_search(
     replay_eval = initial_designs.copy()
     replay_fail_list: list[list[float]] = []
     if proposals:
-        # Every saved proposal requires a complete, terminal initial design prefix before iteration 1.
         if len(history) < n_init or any(
             not isinstance(row, Mapping) or row.get('status') not in terminal_row_states
             for row in history[:n_init]
@@ -2746,7 +2567,6 @@ def _check_saved_parametric_search(
         if not isinstance(proposal, Mapping):
             raise ValueError(f'saved parametric proposal {iteration} must be a JSON object')
         iter_start = n_init + (iteration - 1) * q_batch
-        # Prior iteration prefix must be complete and terminal before this proposal can exist.
         if iteration > 1 and (
             len(history) < iter_start
             or any(
@@ -2837,7 +2657,6 @@ def _check_saved_parametric_search(
                     if chk['port_fraction_state'] is not None and chk['port_mask_signature'] is not None:
                         replay_masks.append((chk['port_fraction_state'], chk['port_mask_signature']))
         else:
-            # Verify every BO proposal chronologically against dedupe, failure radius, and full analytic constraints.
             fail_unit_now = (
                 _normalize_x(np.asarray(replay_fail_list, dtype=np.float64), lower, upper)
                 if replay_fail_list
@@ -2863,7 +2682,6 @@ def _check_saved_parametric_search(
                     replay_masks.append((chk['port_fraction_state'], chk['port_mask_signature']))
                 replay_eval = np.vstack((replay_eval, x_vec.reshape(1, -1)))
                 replay_eval_unit = np.vstack((replay_eval_unit, u_vec))
-        # Advance true physical failed points observed in this iteration before checking the next iteration.
         iter_end = iter_start + q_batch
         for row in history[iter_start:iter_end]:
             if isinstance(row, Mapping) and row.get('status') == 'failed' and 'x_decision' in row:
@@ -3084,9 +2902,7 @@ def _check_saved_parametric_search(
                 capacity_reference=bo_cap_ref,
             )
 
-
 def _record_has_any_pr4d_markers(frozen: Mapping[str, Any], record: Mapping[str, Any]) -> bool:
-    """Return True if frozen or record contains any PR 4d-exclusive or retired failure-model key."""
     if any(k in frozen for k in ('failure_model', 'failure_model_summary', 'layer1_prescreen_policy')):
         return True
     if any(
@@ -3139,7 +2955,6 @@ def _record_has_any_pr4d_markers(frozen: Mapping[str, Any], record: Mapping[str,
         return True
     return False
 
-
 def _validate_completed_archive_summaries(
     record: Mapping[str, Any],
     *,
@@ -3149,7 +2964,6 @@ def _validate_completed_archive_summaries(
     q_batch: int,
     allow_pre_4d_archive: bool = False,
 ) -> None:
-    """Validate terminal stop-reason evidence and recomputed top-level summary fields from history."""
     history = record['history']
     proposals = record['proposals']
     stop_reason = record.get('stop_reason')
@@ -3304,22 +3118,11 @@ def _validate_completed_archive_summaries(
         if record.get('hypervolume_status') != 'not_applicable' or record.get('hypervolume') is not None:
             raise ValueError('completed single-objective parametric archive must mark hypervolume not_applicable')
 
-
 def validate_completed_parametric_archive(
     study_dir: str | Path,
     *,
     allow_pre_4d_archive: bool = False,
 ) -> dict[str, Any]:
-    """Validate a completed ``optimization_parametric_v1`` archive read-only.
-
-    Strict PR 4d Layer 1 policy, failure-model fields, and per-proposal
-    diagnostics are required by default. Pass ``allow_pre_4d_archive=True``
-    only for read-only loading of completed uniform pre-4d archives (all
-    PR 4d failure-model and Layer 1 policy keys must be uniformly absent;
-    mixed, half-upgraded, or retired ``gp_usability_v1``/``gp_margin_usability_v2``
-    records are always rejected). ``resume_parametric_optimization`` and
-    ``repeat_parametric_optimization`` never enable this flag.
-    """
     if type(allow_pre_4d_archive) is not bool:
         raise ValueError('allow_pre_4d_archive must be a boolean')
     root = Path(study_dir).resolve(strict=True)
@@ -3471,7 +3274,6 @@ def validate_completed_parametric_archive(
     )
     return record
 
-
 def run_parametric_optimization(
     conditions: Sequence[ConditionInput],
     *,
@@ -3501,7 +3303,6 @@ def run_parametric_optimization(
     pause_check=None,
     on_output_created=None,
 ) -> dict[str, Any]:
-    """Start a parametric 3D optimization study and retain fixed inputs for recovery."""
     return _run_parametric_optimization(
         conditions,
         output_dir=output_dir,
@@ -3531,7 +3332,6 @@ def run_parametric_optimization(
         on_output_created=on_output_created,
     )
 
-
 def resume_parametric_optimization(
     checkpoint_file: str | Path,
     *,
@@ -3542,7 +3342,6 @@ def resume_parametric_optimization(
     pause_check=None,
     on_output_created=None,
 ) -> dict[str, Any]:
-    """Validate and continue a saved optimization_parametric_v1 search in a new directory."""
     source = Path(checkpoint_file).resolve(strict=True)
     if source.name != 'optimization.json':
         raise ValueError('select optimization.json to continue a search')
@@ -3580,7 +3379,6 @@ def resume_parametric_optimization(
         **space_kwargs,
     )
 
-
 def repeat_parametric_optimization(
     input_file: str | Path,
     *,
@@ -3591,7 +3389,6 @@ def repeat_parametric_optimization(
     on_update=None,
     pause_check=None,
 ) -> dict[str, Any]:
-    """Start a fresh parametric search from a saved optimization-input.json."""
     given = Path(input_file).absolute()
     source = given.resolve(strict=True)
     if source.name != 'optimization-input.json':
@@ -3629,7 +3426,6 @@ def repeat_parametric_optimization(
         on_output_created=on_output_created,
         **space_kwargs,
     )
-
 
 def _run_parametric_optimization(
     conditions: Sequence[ConditionInput],
@@ -3737,7 +3533,6 @@ def _run_parametric_optimization(
         )
     workers = condition_worker_count(workers, len(normalized_inputs), control)
 
-    # Check BO dependency availability before writing files or running solves.
     versions = {'scipy': scipy_version}
     if method != 'sobol':
         versions.update(_bo_versions())
@@ -3914,7 +3709,6 @@ def _run_parametric_optimization(
     }
     resumed_exhausted_iteration: int | None = None
     if resume_from is not None:
-        # Reconstruct from canonical template rather than copying untrusted top-level keys from saved report.
         history = deepcopy(saved['history'])
         record['history'] = history
         record['proposals'] = deepcopy(saved['proposals'])
@@ -3963,7 +3757,6 @@ def _run_parametric_optimization(
             if isinstance(saved.get('fine_check_summary'), Mapping):
                 record['fine_check_summary'] = deepcopy(dict(saved['fine_check_summary']))
 
-    # Track port masks from resumed proposals/history so mask degeneration stays consistent.
     port_vars_active = bool(set(space.variables) & PORT_VARIABLES)
     if resume_from is not None and port_vars_active:
         for prop in record['proposals']:
@@ -4146,7 +3939,6 @@ def _run_parametric_optimization(
                     record['formal_hypervolume'] = None
                     record['exploration_hypervolume'] = None
                     record['hypervolume_status'] = 'unavailable'
-                # Recompute monotonic overall and per-track hypervolume histories across all evaluated steps.
                 hv_hist: list[float | None] = []
                 formal_hv_hist: list[float | None] = []
                 expl_hv_hist: list[float | None] = []
@@ -4251,7 +4043,6 @@ def _run_parametric_optimization(
         )
 
     def evaluate_design(x: np.ndarray, iteration: int) -> bool:
-        """Evaluate one design; return True if consecutive non-analytic failures hit K_fail_stop."""
         nonlocal batch_started, condition_states, cursor
         previous = deepcopy(history[cursor]) if cursor < len(history) else None
         if previous is None:
@@ -4393,8 +4184,6 @@ def _run_parametric_optimization(
             primary_error = exc
             record['status'] = 'failed'
             record['stop_reason'] = 'fatal_error'
-            # Isolate invalidated fine-check state when a resumed/existing row fails fatally,
-            # so the fatal-error diagnostic remains cleanly reopenable with empty recommendations.
             if record.get('fine_checks') or record.get('auto_fine_check_deferrals'):
                 record['fine_checks'] = {}
                 record['auto_fine_check_deferrals'] = {}
@@ -4414,7 +4203,6 @@ def _run_parametric_optimization(
                             h_row.pop(fc_key, None)
                         if h_row.get('status') == 'completed':
                             h_row['point_verification_status'] = 'pending_fine_check'
-            # Never leave a row that failed verification as 'completed' or 'failed' contributing to fronts/counts.
             row.pop('failure_kind', None)
             row.update(
                 status='error',
@@ -4466,8 +4254,6 @@ def _run_parametric_optimization(
                     or (disk_fc_cfg is not None and own_cfg is None)
                 )
                 if primary_error is not None and concurrent_newer:
-                    # A concurrent writer already committed a newer revision or budget config.
-                    # Never overwrite its committed state, budget target/max, or status with a late pause/cancel/error.
                     history[:] = on_disk['history']
                     record.clear()
                     record.update(on_disk)
@@ -4532,8 +4318,6 @@ def _run_parametric_optimization(
                 _progress=fc_progress,
             )
         except StaleRecommendationError as exc:
-            # Optimistic concurrency conflict is not a study failure: keep the valid completed study and
-            # newer on-disk recommendation intact so callers can verify remaining designs cleanly.
             _log.warning('Built-in automatic fine checks stopped after concurrent recommendation update: %s', exc)
             return
         history[:] = updated['history']

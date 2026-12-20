@@ -1,4 +1,3 @@
-"""Verify ownership, recovery and cancellation with real OS processes and private pipes."""
 from contextlib import contextmanager
 import subprocess
 import sys
@@ -14,7 +13,6 @@ from .client import Client, worker
 from .job_probe import wait_file
 from .test_jobs import run_args
 
-
 @contextmanager
 def probe(store, mode, *extra):
     command = [sys.executable, '-m', 'tests.python.worker.job_probe', 'serve', mode, str(store), *map(str, extra)]
@@ -28,20 +26,17 @@ def probe(store, mode, *extra):
             process.stdin.close()
             process.wait(timeout=60)
 
-
 def submit_params(tmp_path, *, interval=True):
     args = run_args(tmp_path / 'output')
     if interval:
         args['checkpoint_interval_s'] = 30
     return dict(route='run.full', idempotency_key='run-one', cpu_limit=2, args=args)
 
-
 @pytest.mark.parametrize('cut', ['cut-record', 'cut-submitted', 'cut-spawned'])
 def test_worker_dies_during_submit_before_the_reply(tmp_path, cut):
     store = tmp_path / 'jobs'
     params = submit_params(tmp_path)
     with probe(store, cut) as original:
-        # The native query handler is independent of job-control processing.
         original.send('job.submit', params)
         assert original.process.wait(timeout=60) == 71
     job_file, = store.glob('*/job.json')
@@ -55,9 +50,7 @@ def test_worker_dies_during_submit_before_the_reply(tmp_path, cut):
         assert sum(e['data'].get('state') in TERMINAL for e in log['events']) == 1
     assert not (job_file.parent / 'route-ran.json').exists()
 
-
 def test_worker_exit_right_after_the_child_start_leaves_no_child(tmp_path):
-    """A worker that ends before it records its new child leaves a running child that stops."""
     from time import monotonic, sleep
     store = tmp_path / 'jobs'
     with probe(store, 'cut-created') as original:
@@ -69,9 +62,7 @@ def test_worker_exit_right_after_the_child_start_leaves_no_child(tmp_path):
         assert monotonic() < deadline, f'the child {pid} of the ended worker still runs'
         sleep(.05)
 
-
 def test_child_starts_when_born_before_parent_finishes_spawn(tmp_path):
-    """A child interpreter created before spawn finishes still joins its Job Object and runs."""
     store = tmp_path / 'jobs'
     with probe(store, 'spawn-after-child-born') as client:
         job = client.call('job.submit', submit_params(tmp_path))
@@ -82,9 +73,7 @@ def test_child_starts_when_born_before_parent_finishes_spawn(tmp_path):
         client.call('job.cancel', dict(job_id=job['job_id']))
         assert client.wait_state(job['job_id'], TERMINAL)['state'] == 'cancelled'
 
-
 def test_handle_inheritance_reset_error_fails_start_reclaims_child_and_keeps_idempotent_state(tmp_path):
-    """An OSError when clearing Job Object handle inheritance records one start failure and reclaims the child."""
     store = tmp_path / 'jobs'
     params = submit_params(tmp_path)
     with probe(store, 'clear-inheritable-error') as client:
@@ -102,10 +91,8 @@ def test_handle_inheritance_reset_error_fails_start_reclaims_child_and_keeps_ide
             'submitted', 'failed']
         assert not (store / first['job_id'] / 'route-ran.json').exists()
 
-
 if sys.platform != 'win32':
     del test_handle_inheritance_reset_error_fails_start_reclaims_child_and_keeps_idempotent_state
-
 
 @pytest.mark.parametrize('point', ['before-lock', 'after-lock'])
 def test_original_worker_stops_revoked_child_and_confirms_its_exit(tmp_path, point):
@@ -120,7 +107,6 @@ def test_original_worker_stops_revoked_child_and_confirms_its_exit(tmp_path, poi
         wait_file(directory / 'wait-returned')
         assert client.call('job.status', dict(job_id=job['job_id']))['reclaim'] is None
         (directory / 'confirm-exit').touch()
-        # The worker confirms the exit when it handles it, while its reader has not drained the pipe yet.
         wait_file(store / 'exit-seen')
         reclaim = client.call('job.status', dict(job_id=job['job_id']))['reclaim']
         assert reclaim['state'] == 'confirmed' and reclaim['exit_code'] != 0
@@ -130,10 +116,8 @@ def test_original_worker_stops_revoked_child_and_confirms_its_exit(tmp_path, poi
     with worker(store) as replacement:
         assert replacement.call('job.status', dict(job_id=job['job_id']))['reclaim'] == reclaim
 
-
 @pytest.mark.parametrize('deadline', [False, True])
 def test_child_ready_after_the_observed_exit_starts_nothing(tmp_path, deadline):
-    """A child.ready that the worker reads after the child exit, also after a start deadline, is no start."""
     from time import sleep
     store = tmp_path / 'jobs'
     with probe(store, 'ready-exit') as client:
@@ -154,10 +138,8 @@ def test_child_ready_after_the_observed_exit_starts_nothing(tmp_path, deadline):
             'submitted', 'spawned', 'interrupted']
         assert not (directory / 'reclaim.json').exists() and not (directory / 'route-ran.json').exists()
 
-
 @pytest.mark.parametrize('notice', ['ready', 'exit'])
 def test_notice_queued_before_the_start_deadline_decides_the_start(tmp_path, notice):
-    """The main thread takes the notice after the deadline. The queue arrival time before it decides."""
     store = tmp_path / 'jobs'
     with probe(store, 'late-' + notice) as client:
         job = client.call('job.submit', submit_params(tmp_path))
@@ -177,9 +159,7 @@ def test_notice_queued_before_the_start_deadline_decides_the_start(tmp_path, not
         if notice == 'exit':
             assert result['error']['code'] == 'worker.child_not_started'
 
-
 def test_first_exit_at_the_start_deadline_after_the_last_check_revokes_the_start(tmp_path):
-    """The worker checks the deadline before it handles an exit that arrived at the deadline."""
     store = tmp_path / 'jobs'
     with probe(store, 'deadline-exit') as client:
         job = client.call('job.submit', submit_params(tmp_path))
@@ -192,9 +172,7 @@ def test_first_exit_at_the_start_deadline_after_the_last_check_revokes_the_start
         assert [event['data'].get('state', event['data'].get('action')) for event in page['events']] == [
             'submitted', 'spawned', 'start_revoked', 'failed']
 
-
 def test_child_ready_after_a_failed_cancel_write_starts_nothing(tmp_path):
-    """A failed job.cancel write closes the private input. A child.ready that the worker takes later is no start."""
     store = tmp_path / 'jobs'
     with probe(store, 'ready-cancel') as client:
         job = client.call('job.submit', submit_params(tmp_path))
@@ -214,7 +192,6 @@ def test_child_ready_after_a_failed_cancel_write_starts_nothing(tmp_path):
             'submitted', 'spawned', 'cancel_requested', 'interrupted']
         assert not (directory / 'route-ran.json').exists()
 
-
 @pytest.mark.parametrize('cut', ['crash-revoke-control', 'crash-revoke-terminal'])
 def test_replacement_leaves_revoked_child_for_manual_reclaim(tmp_path, cut):
     store = tmp_path / 'jobs'
@@ -231,11 +208,9 @@ def test_replacement_leaves_revoked_child_for_manual_reclaim(tmp_path, cut):
             page = replacement.call('job.events', dict(job_id=job['job_id'], after_seq=0, until_seq=result['last_seq'], limit=100))
             assert sum(e['data'].get('state') in TERMINAL for e in page['events']) == 1
             assert not (directory / 'probe-exit').exists()
-            # Release this test's child after the replacement worker has made its decision.
             (directory / 'release-child').touch()
             wait_file(directory / 'probe-exit')
         assert not (directory / 'route-ran.json').exists()
-
 
 @pytest.mark.parametrize('tables', [False, True])
 def test_child_uses_resolved_host_and_job_cpu_without_inline_arguments(tmp_path, tables):
@@ -255,13 +230,11 @@ def test_child_uses_resolved_host_and_job_cpu_without_inline_arguments(tmp_path,
         client.call('job.cancel', dict(job_id=job['job_id']))
         terminal = client.wait_state(job['job_id'], TERMINAL)
         assert terminal['state'] == 'cancelled'
-        # The worker commits the terminal state after the last frame, also when its reader stalls.
         log = client.call('job.events', dict(job_id=job['job_id'], after_seq=0, until_seq=terminal['last_seq'],
                                              limit=100))['events']
         assert [event['type'] for event in log][-2:] == ['warning', 'state']
         assert log[-1]['data']['state'] == 'cancelled'
         assert [event['type'] for event in client.events if event['job_id'] == job['job_id']].count('warning') == 1
-
 
 @pytest.mark.parametrize('stop', ['worker', 'gui'])
 def test_parent_loss_during_progress_pauses_without_a_pipe_failure(tmp_path, stop):
@@ -283,7 +256,6 @@ def test_parent_loss_during_progress_pauses_without_a_pipe_failure(tmp_path, sto
         assert 'BrokenPipeError' not in (directory / 'child.log').read_text(encoding='utf-8')
     with worker(store) as replacement:
         assert replacement.wait_state(job['job_id'], TERMINAL)['state'] == 'paused'
-
 
 def test_file_submit_is_cancelled_at_first_route_boundary(tmp_path):
     from tm1.file_io.text_file import write_json
@@ -307,7 +279,6 @@ def test_file_submit_is_cancelled_at_first_route_boundary(tmp_path):
         assert start['cancel_requested'] and start['pause_requested']
         assert not (tmp_path / 'output').exists()
 
-
 def test_killed_worker_and_child_recover_through_the_lock(tmp_path):
     import os
     import signal
@@ -318,13 +289,10 @@ def test_killed_worker_and_child_recover_through_the_lock(tmp_path):
         wait_file(directory / 'progress-sent')
         original.process.kill()
         original.process.wait(timeout=60)
-        # Stop the child of this test before it can publish the cooperative outcome.
-        # The gate in progress mode lets this test choose the two process ends.
         os.kill(job['child_pid'], signal.SIGTERM)
     with worker(store) as replacement:
         state = replacement.wait_state(job['job_id'], TERMINAL)
         assert state['state'] == 'failed' and state['error']['code'] == 'worker.child_crashed'
-
 
 def test_real_window_remains_open_after_its_job_child_crashes(win, monkeypatch):
     import os
@@ -351,9 +319,7 @@ def test_real_window_remains_open_after_its_job_child_crashes(win, monkeypatch):
     assert errors and 'terminal record' in errors[0] and win._run_status_card.state == 'error'
     assert not win.cache.has_any_results()
 
-
 def _running(pid):
-    """Return True while the process exists and has not exited."""
     import os
     if os.name != 'nt':
         try:
@@ -377,9 +343,7 @@ def _running(pid):
     finally:
         api.CloseHandle(handle)
 
-
 def test_worker_rejects_the_cli_workbook_form_before_it_registers_a_job(tmp_path):
-    """Only the CLI writes the workbook. A worker job needs a new output_dir, also from an args file."""
     from tests.python.design.test_workflow import _route
     from tm1.file_io.text_file import write_json
     store = tmp_path / 'jobs'
@@ -397,9 +361,7 @@ def test_worker_rejects_the_cli_workbook_form_before_it_registers_a_job(tmp_path
             assert error['details']['path'] == 'params.args.output_dir'
     assert not list(store.glob('*/job.json')) and workbook.read_bytes() == b'previous workbook'
 
-
 def test_killed_quick_design_child_leaves_no_pool_process_and_other_jobs_answer(tmp_path, capsys):
-    """A loky pool runs in the job child. A kill of that child stops the pool; another job stays usable."""
     import os
     import signal
     from time import monotonic, sleep
@@ -424,12 +386,10 @@ def test_killed_quick_design_child_leaves_no_pool_process_and_other_jobs_answer(
     started = monotonic()
 
     def note(text):
-        # The pytest timeout can end the run during the probe cleanup. The terminal keeps the evidence.
         with capsys.disabled():
             print(f'\n[pool-kill {monotonic() - started:6.2f} s] {text}', flush=True)
 
     def evidence():
-        """Keep the failure stage, the PIDs and the durable job events before the probe cleanup."""
         facts = dict(stage=stage, **seen)
         facts['running'] = {pid: _running(pid) for pid in (*seen.get('workers', ()), *seen.get('interpreters', ()),
                                                            *seen.get('launchers', ()))}

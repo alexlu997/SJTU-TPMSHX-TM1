@@ -1,4 +1,3 @@
-"""Original parameter limits use actual final samples, not cell fractions."""
 import json
 from math import inf, nextafter
 import subprocess
@@ -15,13 +14,11 @@ from tm1.run_control.run_warnings import (
 )
 from tm1.postprocess.api import evaluate_applicability
 
-
 def sample(minimum, maximum, bounds=(100., 200.), *, size=2, **changes):
     return dict(source=('nu_raw', 'water', 'Gyroid'), side='A', stage='main', layout='cell',
                 shape=(size,), quantity='Re', unit='-', bounds=bounds, captured=True,
                 minimum=(minimum, (0,)), maximum=(maximum, (size-1,)), low=int(minimum < bounds[0]),
                 high=int(maximum > bounds[1]), size=size, nonfinite=0, **changes)
-
 
 @pytest.mark.parametrize('minimum,maximum,status', [
     (100., 200., 'within_original'), (90., 220., 'within_margin'),
@@ -32,13 +29,11 @@ def test_parameter_boundaries(minimum, maximum, status):
     assert row['status'] == status
     assert row['allowed_bounds'] == pytest.approx((90., 220.))
 
-
 def test_decimal_calibration_endpoint_and_one_bad_cell():
     assert assess_range(sample(.09, .10, (.10, .25)))['within_limit'] is True
     row = assess_range(sample(.08999, .10, (.10, .25), size=1000))
     assert row['low'] == 1 and row['within_limit'] is False
     assert row['relative_extrapolation'] > .1
-
 
 @pytest.mark.parametrize('bounds', [(0., 1.), (-1., 1.)])
 def test_nonpositive_bounds_require_a_domain_rule_for_extrapolation(bounds):
@@ -47,11 +42,9 @@ def test_nonpositive_bounds_require_a_domain_rule_for_extrapolation(bounds):
     with pytest.raises(ValueError, match='positive ordered'):
         parameter_bounds(bounds)
 
-
 def test_hard_bounds_are_not_expanded():
     assert assess_range(sample(95., 200., constraint='hard_bounds'))['within_limit'] is False
     assert assess_range(sample(nextafter(100., 0.), 200., constraint='hard_bounds'))['within_limit'] is False
-
 
 def test_nonfinite_samples_are_not_inside_the_range():
     row = sample(100., 200.)
@@ -60,7 +53,6 @@ def test_nonfinite_samples_are_not_inside_the_range():
     row = sample(100., inf)
     with pytest.raises(ValueError, match='finite ordered extrema'):
         assess_range(row)
-
 
 def test_last_actual_call_does_not_inherit_earlier_extrema():
     with warning_scope({}) as records, range_context(side='A', stage='main', layout='cell'):
@@ -80,7 +72,6 @@ def test_last_actual_call_does_not_inherit_earlier_extrema():
     unknown, = range_observations({next(iter(records)): old}, last=True)
     assert assess_range(unknown)['within_limit'] is None
 
-
 def result_with_evidence(*, final=True):
     row = sample(100., 200.)
     evidence = dict(version='applicability_evidence_v1', inlet_recorded=True,
@@ -91,7 +82,6 @@ def result_with_evidence(*, final=True):
     return FieldResult('range', 'case', 'fixture', grid=grid, run_status=dict(execution='completed', converged=False),
                        metadata=dict(dimension=2, quantity_basis='per_unit_depth', applicability_evidence=evidence))
 
-
 def test_missing_final_evidence_is_not_a_pass():
     summary = evaluate_applicability(result_with_evidence(final=False))
     assert summary['status'] == 'unverified' and summary['within_limits'] is None
@@ -99,7 +89,6 @@ def test_missing_final_evidence_is_not_a_pass():
     old = FieldResult('old', 'case', 'fixture')
     assert evaluate_applicability(old)['status'] == 'unavailable'
     assert 'design_eligible' not in evaluate_applicability(result_with_evidence())
-
 
 def test_new_process_reads_the_same_verdict_without_eos_or_solver(tmp_path):
     from tm1.file_io.result_io import save_result
@@ -116,14 +105,12 @@ for prefix in ('tm1.solvers', 'tm1.preprocess', 'CoolProp', 'numba', 'PySide6'):
     assert process.returncode == 0, process.stderr
     assert json.loads(process.stdout) == json.loads(json.dumps(evaluate_applicability(result)))
 
-
 @pytest.mark.parametrize('field,value', [('captured', 'yes'), ('constraint', 'unknown'), ('size', 0)])
 def test_invalid_policy_evidence_is_rejected(field, value):
     row = sample(100., 200.)
     row[field] = value
     with pytest.raises(ValueError):
         assess_range(row)
-
 
 def test_runtime_joint_scope_notice_is_preserved():
     from tm1.data_types.case_data import CaseData

@@ -1,4 +1,3 @@
-"""Load the checkout's Python package under its public import name."""
 from importlib.util import module_from_spec, spec_from_file_location
 from pathlib import Path
 import sys

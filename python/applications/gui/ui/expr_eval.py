@@ -1,16 +1,8 @@
-"""Safe expression evaluator for LineEdit fields.
-
-Users type `0.042 / 2`, `2 * pi * 0.01`, `atan(0.5) * 180 / pi`, etc; on
-commit the expression is replaced with the computed value. Parsing is
-AST-based with an allow-list of node types and function names — no
-`eval()` anywhere, no access to globals.
-"""
 from __future__ import annotations
 
 import ast
 import math
 
-# Allowed callable names — all pulled from `math` module.
 _ALLOWED_FUNCS = {
     'abs': abs, 'round': round, 'min': min, 'max': max,
     'sqrt': math.sqrt, 'pow': math.pow,
@@ -26,7 +18,6 @@ _ALLOWED_CONSTS = {
     'pi': math.pi, 'e': math.e, 'tau': math.tau, 'inf': math.inf,
 }
 
-# AST node types we accept — binary ops, unary ops, literals, names, calls.
 _ALLOWED_NODES = (
     ast.Expression, ast.BinOp, ast.UnaryOp, ast.Constant, ast.Name,
     ast.Call, ast.Load,
@@ -34,10 +25,7 @@ _ALLOWED_NODES = (
     ast.USub, ast.UAdd,
 )
 
-
 def is_expression(text):
-    """Heuristic: text looks like a formula (contains an operator) rather
-    than a plain number. Cheap to call on every editingFinished."""
     if text is None:
         return False
     s = text.strip()
@@ -51,14 +39,7 @@ def is_expression(text):
     return any(op in s for op in ('+', '-', '*', '/', '(', ')', '%', '^')) \
         or any(fn + '(' in s for fn in _ALLOWED_FUNCS)
 
-
 def eval_expr(text):
-    """Parse + evaluate `text` with the safe AST walker.
-
-    Returns float on success, None on any parse/eval failure. No
-    exception leaks — callers check `None` and leave the original
-    field text alone.
-    """
     if text is None:
         return None
     s = str(text).strip().replace('^', '**')  # Excel-style exponent
@@ -105,7 +86,6 @@ def eval_expr(text):
             if isinstance(op, ast.Div):      return a / b
             if isinstance(op, ast.Mod):      return a % b
             if isinstance(op, ast.Pow):
-                # shortcut: cap integer powers at 16K bits; expand for larger input needs.
                 if (isinstance(a, int) and isinstance(b, int)
                         and abs(a) > 1 and b > 0 and a.bit_length() * b > 16_384):
                     raise ValueError("integer power is too large")

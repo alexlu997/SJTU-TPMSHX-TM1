@@ -1,4 +1,3 @@
-"""Run a saved 3D volume in the selected solver extension and detach its results."""
 from contextlib import closing
 import json
 from pathlib import Path
@@ -20,14 +19,12 @@ _FINISHING_NAMES = (
 )
 _FLOW_FACE_AXES = (('u', 0), ('v', 1), ('w', 2))
 
-
 def _call(module, operation, fn, *args):
     try:
         return fn(*args)
     except module.VolumeError as error:
         problem = native_error('solver', operation, *error.args)
     raise problem
-
 
 class StageDriver:
     def __init__(self, library, *, table_directory=None):
@@ -47,7 +44,6 @@ class StageDriver:
     def mesh_shape(self, case):
         return saved_volume.mesh_shape(case, self.module)
 
-
 def _callbacks(control):
     def cancelled():
         return control.cancel_check is not None and bool(control.cancel_check())
@@ -63,18 +59,15 @@ def _callbacks(control):
 
     return cancelled, progress, outer
 
-
 def _copy(value, shape=None):
     if value is None:
         return None
     out = value.copy()
     return out if shape is None else out.reshape(shape)
 
-
 def _finishing_checks(rows):
     return [dict(iterations=iterations, gates=[(name, bool(flag)) for name, flag in zip(_FINISHING_NAMES, gates)])
             for iterations, gates in rows]
-
 
 def _require_completed(capture, operation):
     stop = capture['stop']
@@ -85,9 +78,7 @@ def _require_completed(capture, operation):
     if stop not in (0, 1):
         raise RuntimeError('invalid native full 3D exit')
 
-
 def copy_result(capture, case, shape, cpu_threads, *, emit_audit):
-    """Build the portable 3D stage records from detached native buffers."""
     report = json.loads(capture['report'])
     report['effective_settings'] = record_value(report['effective_settings'])
     evidence = capture['evidence']
@@ -284,10 +275,8 @@ def copy_result(capture, case, shape, cpu_threads, *, emit_audit):
     output['sco2_notices'] = tuple(capture['sco2_notices'])
     return output
 
-
 def run_stage(driver, case, shape, cell_mm, wall_mm, nu, control, *,
               resume_state=None, checkpoint=None, checkpoint_due=None):
-    """Run the saved 3D stage and detach every native output before release."""
     control.check_cancelled()
     module = driver.module
     cfg = case.parameters

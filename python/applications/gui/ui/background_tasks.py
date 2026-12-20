@@ -1,10 +1,8 @@
-"""Desktop task lifetime and background imports for the 3D views."""
 from __future__ import annotations
 
 from importlib import import_module
 
 from PySide6.QtCore import QThread, QTimer, Qt, Signal, Slot
-
 
 class ViewImports(QThread):
     prepared = Signal()
@@ -37,7 +35,6 @@ class ViewImports(QThread):
             workbench.import_worker = None
             self.settled.emit()
             self.deleteLater()
-
 
 def has_active_tasks(window) -> bool:
     return not all(owner.is_idle() for owner in (

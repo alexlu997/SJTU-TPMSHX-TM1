@@ -1,16 +1,9 @@
-"""Independent float64 sigmoid bodies from the pre-port source at 8f850367.
-
-Keep source operation order in float64. Production math does not supply
-expected values. The locked SciPy RGI supplies the LUT reference.
-"""
 import numpy as np
 from scipy.interpolate import RegularGridInterpolator
-
 
 def _sigmoid(x, center, width):
     arr = np.asarray(x, dtype=np.float64)
     return 1.0 / (1.0 + np.exp(np.clip(-(arr - float(center)) / float(width), -50.0, 50.0)))
-
 
 def _blend_1d(x, boundaries, values, width):
     arr = np.asarray(x, dtype=np.float64)
@@ -22,7 +15,6 @@ def _blend_1d(x, boundaries, values, width):
                      if hasattr(values[index + 1], 'copy') else np.full_like(arr, float(values[index + 1])))
         result = result * (1.0 - alpha) + following * alpha
     return result
-
 
 def sigmoid_field_2d(XF, YF, ctrl_inlet, ctrl_outlet, val_uniform,
                      y_trans_in, y_trans_out, width_x=.05, width_y=.02):
@@ -45,9 +37,7 @@ def sigmoid_field_2d(XF, YF, ctrl_inlet, ctrl_outlet, val_uniform,
                   1.0 - float(y_trans_out) + dout, 1.0 - float(y_trans_out) + 2 * dout]
     return _blend_1d(yf, boundaries, layers, width_y)
 
-
 class GeometryLUT:
-    """Retain the original two RGI owners and query shape contract."""
     def __init__(self, length, wall, epsilon, area):
         self.epsilon = RegularGridInterpolator((length, wall), epsilon, method='linear',
                                                 bounds_error=False, fill_value=None)
@@ -60,7 +50,6 @@ class GeometryLUT:
                 self.area(points).reshape(length.shape))
 
     def modes(self):
-        # This is the locked RGI fast-path condition, before buffer conversion.
         return tuple(int(owner.values.ndim == 2 and owner.values.flags.writeable
                          and owner.values.dtype == np.float64 and owner.values.dtype.byteorder == '=')
                      for owner in (self.epsilon, self.area))

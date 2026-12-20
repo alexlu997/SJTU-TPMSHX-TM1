@@ -1,5 +1,3 @@
-"""Engineering metrics recomputed from native evidence, never solver callbacks."""
-
 import numpy as np
 
 from .shared_math import (
@@ -8,18 +6,15 @@ from .shared_math import (
     _enthalpy_balance_2d, _outlet_temperature_2d,
 )
 
-
 def _outward_faces(mass, grid=None):
     _boundary_face_shape(mass, 2, grid)
     fx, fy = (np.asarray(face) for face in mass)
     return (-fx[0], fx[-1], -fy[:, 0], fy[:, -1])
 
-
 def _model_duty(balance, side, grid):
     if not balance[side]['physical_boundary_complete']:
         raise ValueError('unknown inflow prevents a complete heat duty')
     return -sum(float(face.sum()) for face in _outward_faces(balance[side]['h_faces_W_per_m'], grid))
-
 
 def _side_duty(result, side, *, fine=False):
     mode = result.metadata['thermal_mode']
@@ -44,7 +39,6 @@ def _side_duty(result, side, *, fine=False):
     if mode != 'temperature':
         raise NotImplementedError(f'unsupported thermal mode: {mode}')
     return _temperature_duty(result, side, fine=fine)
-
 
 def _temperature_duty(result, side, *, fine=False):
     flux = result.boundary_fluxes
@@ -72,7 +66,6 @@ def _temperature_duty(result, side, *, fine=False):
         outlet_mask=data['outlet_' + side] if fine else pressure['outlet_fraction'],
         eps_side=eps * split, T_in=parameters['T_in' + side])
 
-
 def _richardson_duty(result, side, duty):
     if result.metadata['thermal_mode'] == 'conservative_energy':
         raise NotImplementedError('conservative energy has no Richardson thermal solve')
@@ -82,16 +75,13 @@ def _richardson_duty(result, side, duty):
         raise NotImplementedError('Richardson extrapolation was not accepted')
     return (4. * abs(duty(side, fine=True)) - abs(duty(side))) / 3.
 
-
 def _mass_flow(result, side):
     faces = _outward_faces(result.boundary_fluxes['mass_' + side], result.grid)
     inflow = sum(float(np.maximum(-face, 0.).sum()) for face in faces)
     outflow = sum(float(np.maximum(face, 0.).sum()) for face in faces)
     return inflow, outflow
 
-
 def _port_pressures_2d(result, side):
-    """Use the same physical-face reduction as 3D, with unit depth."""
     from .three_d import _port_pressures
     parameters = result.metadata['parameters']
     direction = parameters['dir_' + side]
@@ -107,7 +97,6 @@ def _port_pressures_2d(result, side):
     return _port_pressures(dict(P=pressure[:, :, None], dx=dx, dy=dy, dz=np.ones(1),
                                inlet_frac=np.asarray(openings['in_geom_frac'])[:, None],
                                outlet_frac=np.asarray(openings['out_geom_frac'])[:, None]))
-
 
 def _evaluate_metric(result, name, *, dimension, duty, mass_flow):
     if result.metadata.get('mode') == 'quick_design':

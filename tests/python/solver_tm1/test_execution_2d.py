@@ -1,4 +1,3 @@
-"""Prepared input consumption is independent from input preparation."""
 from dataclasses import replace
 
 import numpy as np
@@ -11,7 +10,6 @@ from tm1.run_control.cancellation import CancelledError
 from tm1.preprocess.two_d.preparation import prepare_case
 from tm1.solvers.api import run_case
 from tests.python.native.stage_interception import stage_control
-
 
 def test_effective_grid_and_design_are_consumed_without_preparation(monkeypatch):
     from tm1.preprocess.two_d import preparation as preparation

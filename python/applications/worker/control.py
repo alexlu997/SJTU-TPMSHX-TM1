@@ -1,4 +1,3 @@
-"""Own the client channel. Run native queries in arrival order on one thread."""
 from dataclasses import dataclass, field
 import os
 from pathlib import Path
@@ -15,7 +14,6 @@ from tm1.applications.protocol import VERSION
 from tm1.applications.protocol.catalog import Catalog
 from tm1.applications.protocol.envelope import FROM_CHILD, private_notifications, request
 from tm1.applications.protocol.framing import ProtocolError, decode_json, encode, error_reply, read_frames
-
 
 def hello(catalog, args, client, protocols):
     from tm1.cpp_interface import extensions
@@ -34,9 +32,7 @@ def hello(catalog, args, client, protocols):
     return dict(protocol=VERSION, package_version=__version__, operations=catalog.operations,
                 routes=catalog.routes, native_libraries=libraries)
 
-
 def _read(reader, catalog, events):
-    # The reader owns its descriptor. A Windows CRT close waits for a blocked read.
     status, final_frame = 1, None
     try:
         with reader:
@@ -65,7 +61,6 @@ def _read(reader, catalog, events):
     finally:
         events.put(('eof', (status, final_frame)))
 
-
 def _exception_reply(identifier, exc):
     if isinstance(exc, ProtocolError):
         return exc.reply(identifier)
@@ -76,7 +71,6 @@ def _exception_reply(identifier, exc):
     return ProtocolError(-32603, 'internal.error', str(exc), exception=type(exc).__name__,
                          notes=getattr(exc, '__notes__', [])).reply(identifier)
 
-
 def _reply_frame(identifier, message):
     try:
         return encode(message)
@@ -84,8 +78,7 @@ def _reply_frame(identifier, message):
         return encode(ProtocolError(-32603, 'internal.error', str(exc),
                                     exception=type(exc).__name__, notes=[]).reply(identifier))
 
-
-def _queries(catalog, args, records, queries, events):
+def _queries(catalog, args, queries, events):
     from .query import warm_geometry
     while item := queries.get():
         identifier, method, params = item
@@ -93,8 +86,6 @@ def _queries(catalog, args, records, queries, events):
             handler = catalog.handler(method)
             if method == 'protocol.hello':
                 result = handler(catalog, args, **params)
-            elif method.startswith('record.'):
-                result = handler(records, identifier, **params)
             else:
                 result = handler(**params)
             message = dict(jsonrpc='2.0', id=identifier, result=result)
@@ -107,28 +98,14 @@ def _queries(catalog, args, records, queries, events):
             except Exception:
                 traceback.print_exc()
 
-
 def _write(writer, data):
     remaining = memoryview(data)
     while remaining:
         remaining = remaining[writer.write(remaining):]
 
-
 JOB_OBJECT_VARIABLE = 'TM1_JOB_OBJECT'
 
-
 class WindowsJob:
-    """Hold an unnamed Job Object with an inheritable handle. The job survives a worker crash.
-
-    The worker creates the Job Object and gives its handle to the child in JOB_OBJECT_VARIABLE.
-    On Windows the venv python.exe can be a launcher that starts the real interpreter.
-    Only the real interpreter assigns itself to the job as its first step (stdio.join_job_object).
-    Each process that it starts then belongs to the job, without a parent-child assignment race.
-    The Job Object does not set KILL_ON_JOB_CLOSE, and TerminateJobObject runs only while the worker lives.
-    Nothing waits suspended for the worker. The child detects worker loss through EOF on the control pipe.
-    If it has received no child.start command, it exits. A running job pauses, cancels, or finishes as
-    specified in the protocol route table.
-    """
     def __init__(self):
         import ctypes
         from ctypes import wintypes
@@ -144,13 +121,11 @@ class WindowsJob:
             raise ctypes.WinError(ctypes.get_last_error())
 
     def popen_options(self):
-        """Give only this handle, and the standard handles, to the child."""
         os.set_handle_inheritable(self.handle, True)
         return dict(startupinfo=subprocess.STARTUPINFO(lpAttributeList=dict(handle_list=[self.handle])),
                     env=dict(os.environ, **{JOB_OBJECT_VARIABLE: str(self.handle)}))
 
     def clear_inheritable(self):
-        """Stop later child processes from inheriting this Job Object handle."""
         os.set_handle_inheritable(self.handle, False)
 
     def terminate(self, job_id):
@@ -161,7 +136,6 @@ class WindowsJob:
 
     def close(self):
         self.api.CloseHandle(self.handle)
-
 
 @dataclass
 class Child:
@@ -174,11 +148,6 @@ class Child:
     lock: Lock = field(default_factory=Lock)
 
     def arrive(self, incoming, item):
-        """Queue a child.ready or exit notice. Record the queue arrival time of the first one.
-
-        Service.tick reads this time under the same lock. Thus a notice that its deadline check does not see
-        arrives in the queue after the deadline.
-        """
         with self.lock:
             if self.arrival is None:
                 self.arrival = monotonic()
@@ -196,7 +165,6 @@ class Child:
         except OSError:
             self.close_input()
 
-
 def _read_child(job_id, child, catalog, incoming):
     try:
         for method, params in private_notifications(child.process.stdout, FROM_CHILD, catalog):
@@ -210,19 +178,11 @@ def _read_child(job_id, child, catalog, incoming):
     finally:
         incoming.put(('drained', (job_id,)))
 
-
 def _wait_child(job_id, child, incoming):
-    """Report the exit of the child process, also while a descendant keeps its pipe open.
-
-    On Windows the venv launcher leaves an inheritable copy of the pipe in the real interpreter, and loky
-    processes inherit it. The pipe then has no EOF until the worker stops the rest of the child's group.
-    """
     code = child.process.wait()
     child.arrive(incoming, ('exited', (job_id, code)))
 
-
 class Service:
-    """Own all child commands, lifecycle writes and client frames."""
     def __init__(self, args, catalog, incoming, writer):
         from tm1.run_control.module_ports import RunControl, resolve_control
         from .job_store import JobStore
@@ -302,8 +262,6 @@ class Service:
         elif job.revoked or job.state in TERMINAL:
             return
         elif method == 'child.ready':
-            # Start only a child whose private input is open. The worker close, an observed exit, a pipe error
-            # and a failed control write each close it, and a closed input can receive no child.start.
             if job.state != 'submitted' or child.process.stdin.closed:
                 child.close_input()
                 return
@@ -316,14 +274,8 @@ class Service:
                 child.close_input()
                 return
             self.notify(job.event(params['type'], params['data']))
-        # child.terminal is a notice. Only an observed exit commits the outcome.
 
     def child_exited(self, job_id, code):
-        """Stop the rest of the child's group, so each copy of its pipe closes, then wait for the last frames.
-
-        A revoked start has its terminal state already. Its exit is confirmed now (section 3.3), so a restart
-        while the pipe is still read keeps the confirmation.
-        """
         from .job_store import publish
         child = self.children[job_id]
         child.exit_code = code
@@ -349,7 +301,6 @@ class Service:
             self.child_exit(job_id)
 
     def child_exit(self, job_id):
-        """Commit the terminal state after the exit and after each frame of the pipe."""
         child = self.children.pop(job_id)
         if child.group:
             child.group.close()
@@ -359,7 +310,6 @@ class Service:
         now = monotonic()
         for job_id, child in self.children.items():
             with child.lock:
-                # A child.ready or an exit that arrived in the queue before the deadline decides the start.
                 if (child.deadline is None or now < child.deadline
                         or child.arrival is not None and child.arrival < child.deadline):
                     continue
@@ -389,13 +339,10 @@ class Service:
             self.children[job_id].send('child.' + action, {})
         return job.snapshot()
 
-
 def check_worker_args(route, args):
-    """Reject the CLI-only output form: a worker job of quick_design.search writes in a new output_dir."""
     if route == 'quick_design.search' and 'output_dir' not in args:
         raise ProtocolError(-32602, 'protocol.invalid_arguments', 'A worker job needs a new output_dir',
                             path='params.args.output_dir')
-
 
 def submit(service, route, idempotency_key, cpu_limit, args=None, args_file=None):
     if route not in service.catalog.routes:
@@ -419,24 +366,18 @@ def submit(service, route, idempotency_key, cpu_limit, args=None, args_file=None
         service.spawn(job)
     return job.snapshot()
 
-
 def pause(service, job_id):
     return service.action(job_id, 'pause')
-
 
 def cancel(service, job_id):
     return service.action(job_id, 'cancel')
 
-
 def serve(reader, writer, args):
-    from .record_scope import RecordScope
-
     catalog = Catalog()
-    records = RecordScope(args.example_records, catalog)
     events, queries = Queue(), Queue()
     service = Service(args, catalog, events, writer)
     Thread(target=_read, args=(reader, catalog, events), name='client-reader', daemon=True).start()
-    Thread(target=_queries, args=(catalog, args, records, queries, events), name='query', daemon=True).start()
+    Thread(target=_queries, args=(catalog, args, queries, events), name='query', daemon=True).start()
     try:
         while not service.closing or service.children or service.store.recovering:
             service.tick()
@@ -446,7 +387,6 @@ def serve(reader, writer, args):
                 kind, value = events.get(timeout=0.1 if service.children or service.store.recovering else None)
             except Empty:
                 continue
-            # The previous check can come before the deadline, and the notice at or after it (section 3.3).
             service.tick()
             if kind == 'eof':
                 service.final_status, frame = value

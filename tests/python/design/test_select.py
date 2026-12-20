@@ -3,7 +3,6 @@ from tm1.applications.design import select, sizing
 from tm1.run_control.module_ports import RunControl
 import pytest
 
-
 def test_enumerate_returns_pareto_and_best(monkeypatch):
     candidates = {
         6.: sizing.Design(True, l=6., V=.002),
@@ -15,13 +14,11 @@ def test_enumerate_returns_pareto_and_best(monkeypatch):
     assert designs == list(candidates.values()) and best is candidates[7.]
     assert 'min-V' in select.pareto_tags(designs)[id(best)]
 
-
 @pytest.mark.parametrize('n_jobs', [1, 2])
 def test_failed_selection_preserves_completed_candidates(monkeypatch, tmp_path, n_jobs):
     failure = ValueError('candidate failed')
 
     def candidate(cases, topo, l, t, *args, **kwargs):
-        # The two pool processes share the budget of 3 threads: 3 // 2 each.
         assert kwargs['control'].cpu_threads == (3 if n_jobs == 1 else 1)
         (tmp_path / str(l)).write_text('started')
         if l == 6:
@@ -42,7 +39,6 @@ def test_failed_selection_preserves_completed_candidates(monkeypatch, tmp_path, 
     else:
         assert caught.value.__cause__ is not None  # Original loky remote traceback.
 
-
 def test_selection_completed_buffer_belongs_to_one_run(monkeypatch):
     design = sizing.Design(True, topo='Diamond', l=5., t=.4, V=.01)
     monkeypatch.setattr(select, 'size_fixed_cell', lambda *a, **kw: design)
@@ -54,10 +50,8 @@ def test_selection_completed_buffer_belongs_to_one_run(monkeypatch):
         enumerate_select([], nodes=nodes, completed=completed)
     assert completed == [design]  # A rejected reuse must not clear old results.
 
-
 @pytest.mark.parametrize('jobs,cpu_threads', [(None, None), (1, None), (1, 4), (8, 2), (-2, None)])
 def test_pool_width_and_threads_stay_within_the_cpu_budget(monkeypatch, jobs, cpu_threads):
-    """W = min(R, B, candidates) processes with the budget B // W each; jobs=1 is serial with B."""
     import os
     import joblib
 
@@ -95,7 +89,6 @@ def test_pool_width_and_threads_stay_within_the_cpu_budget(monkeypatch, jobs, cp
     assert widths == ([] if width == 1 else [width])
     assert set(seen) == {budget if width == 1 else budget // width}
     assert width * seen[0] <= budget
-
 
 def test_empty_candidate_list_gives_no_rows_and_no_pool(monkeypatch):
     import joblib

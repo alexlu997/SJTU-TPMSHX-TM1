@@ -1,11 +1,8 @@
-"""Read native fields at a complete saved-stage boundary for preparation checks."""
 from tm1.solvers import full_2d, full_3d
 from tm1.run_control.module_ports import RunControl
 from tm1.run_control.module_ports import resolve_control
 
-
 def native_prepared_state(case, *, phase=None):
-    """Return the native snapshot at the first ``phase`` boundary of ``case``."""
     dimension = case.grid['dimension']
     stage = full_2d if dimension == 2 else full_3d
     control = resolve_control(RunControl())

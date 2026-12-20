@@ -10,7 +10,6 @@ def _spec(path):
     ws.append([1,"air",688.23,1088.7,0.2855,"water",320.0,200.0,0.5,30.0,0.075,0.05])
     wb.save(path)
 
-
 @pytest.mark.parametrize('alias', [False, True])
 def test_output_cannot_replace_input_workbook(tmp_path, monkeypatch, capsys, alias):
     from tm1.applications.cli import design as cli
@@ -48,7 +47,6 @@ def test_no_feasible_summary_preserves_actual_failure_reasons(monkeypatch, capsy
     assert 'not-converged@final (2)' in message
     assert 'Q<target@final (1)' in message
     assert '450mm' not in message
-
 
 @pytest.mark.parametrize('stage', ['enumeration', 'refinement', 'first_candidate'])
 def test_cli_failure_keeps_completed_report_and_original_error(monkeypatch, tmp_path, stage):
@@ -89,7 +87,6 @@ def test_cli_failure_keeps_completed_report_and_original_error(monkeypatch, tmp_
     assert rows[1][rows[0].index('标记')].startswith('已完成候选内')
     workbook.close()
 
-
 def test_partial_report_error_does_not_hide_computation_error(monkeypatch, tmp_path, capsys):
     from tm1.applications.design import select, sizing, report
     failure = ValueError('original computation failure')
@@ -108,7 +105,6 @@ def test_partial_report_error_does_not_hide_computation_error(monkeypatch, tmp_p
              '--out', str(tmp_path / 'partial.xlsx')])
     assert caught.value is failure
     assert 'output unavailable' in capsys.readouterr().err
-
 
 @pytest.mark.parametrize('mode', ['fixed', 'auto', 'refine'])
 @pytest.mark.parametrize('explicit_backend', [False, True])

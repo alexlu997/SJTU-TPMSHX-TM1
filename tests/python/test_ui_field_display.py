@@ -1,4 +1,3 @@
-"""Keep field controls readable and preserve display-only range changes."""
 import os
 from types import SimpleNamespace
 
@@ -12,7 +11,6 @@ from tm1.applications.gui.ui.plot_2d_results import ensure_result_plot, redraw_r
 from tm1.applications.gui.ui.theme import resolve_cmap, set_cmap
 from tm1.applications.gui.ui.vis3d_constants import field_color_limits, field_tick_format
 
-
 def test_thread_editor_has_room_for_automatic_and_explicit_values(win):
     win.combo_dim.setCurrentIndex(1)
     win._select_param_page(2)
@@ -25,7 +23,6 @@ def test_thread_editor_has_room_for_automatic_and_explicit_values(win):
         assert editor.width() >= editor.fontMetrics().horizontalAdvance(spin.text()) + 4
         assert spin.text() == ('自动' if value == 0 else str(value))
         assert win.run_control.cpu_threads == (value or None)
-
 
 def test_preview_drag_starts_in_canvas_margin_and_survives_redraw(win):
     win.combo_dim.setCurrentIndex(1)
@@ -47,7 +44,6 @@ def test_preview_drag_starts_in_canvas_margin_and_survives_redraw(win):
     win.combo_dim.setCurrentIndex(0)
     win._draw_layout()
     assert win.canvas_layout._preview_axes is None
-
 
 @pytest.mark.parametrize('mode', ['2d', '3d'])
 @pytest.mark.parametrize('field', ['vel', 'pres'])
@@ -98,7 +94,6 @@ def test_speed_scales_stay_separate_and_pressure_can_share_across_slices(win, mo
     for key, value in original.items():
         np.testing.assert_array_equal(f[key], value)
 
-
 def test_volume_scale_keeps_weak_fields_visible_and_uses_original_cells():
     from tm1.applications.gui.ui.panel_vis_3d import ThreeDVisPanel
     arrays = {'vmag': np.array([19., 21.]), 'vmag_B': np.array([.1, .3]),
@@ -111,7 +106,6 @@ def test_volume_scale_keeps_weak_fields_visible_and_uses_original_cells():
     assert len({fmt % v for v in np.linspace(*limits['P_B_kPa'], 5)}) == 5
     assert field_color_limits([np.zeros(3)])[0][1] > 0
 
-
 def test_volume_speed_scales_stay_separate_when_ranges_overlap():
     from tm1.applications.gui.ui.panel_vis_3d import ThreeDVisPanel
     arrays = {'vmag': np.array([19., 21.]), 'vmag_B': np.array([18., 22.])}
@@ -120,7 +114,6 @@ def test_volume_speed_scales_stay_separate_when_ranges_overlap():
     )
     assert limits == {'vmag': (19., 21.), 'vmag_B': (18., 22.)}
     assert all(resolve_cmap(key) == 'viridis' for key in arrays)
-
 
 @pytest.mark.parametrize('group,expected_cmap', [
     (('Ta', 'Tb', 'Ts'), 'coolwarm'),
@@ -140,13 +133,11 @@ def test_volume_scale_honors_explicit_shared_scale_toggles(group, expected_cmap,
         assert limits[key] == (expected_shared if shared else (100., 102.))
     assert all(resolve_cmap(key) == expected_cmap for key in group)
 
-
 @pytest.mark.parametrize('mode', ['2d', '3d'])
 @pytest.mark.parametrize('field,value,spec_key,unit', [
     ('temp', 300., 'Ta', 'K'),
     ('vel', 1., 'vmag_A', 'K'),
     ('pres', 100000., 'P_fA', 'K'),
-    # A strictly uniform float64 field in degrees Celsius must stay inside its color limits.
     ('temp', 300.155, 'Ta', 'C'),
 ])
 def test_nearly_uniform_fields_still_render(win, mode, field, value, spec_key, unit):
@@ -172,7 +163,6 @@ def test_nearly_uniform_fields_still_render(win, mode, field, value, spec_key, u
     assert np.all(np.diff(contour.levels) > 0)
     assert contour.get_clim()[1] > contour.get_clim()[0]
     assert any(len(path.vertices) for path in contour.get_paths())
-
 
 @pytest.mark.parametrize('mode', ['2d', '3d'])
 @pytest.mark.parametrize('unit', ['K', 'C'])
@@ -203,7 +193,6 @@ def test_shared_temperature_levels_and_ticks_stay_fixed_across_phases_and_slices
                 source = source[:, :, index]
             np.testing.assert_array_equal(win.canvas_temp._hover_data['fields'][0], source - offset)
 
-
 def test_2d_speed_uses_original_components_even_with_historical_display_copies(win):
     result = _result('2d')
     for key in ('ucA', 'vcA', 'ucB', 'vcB'):
@@ -216,7 +205,6 @@ def test_2d_speed_uses_original_components_even_with_historical_display_copies(w
     assert win.canvas_vel._hover_data['names'] == ['|u_A|']
     assert win.canvas_vel.axes[0][0].collections[0].get_clim() == field_color_limits([expected])[0]
     assert win.canvas_vel.axes[0][0].collections[0].get_cmap().name == 'viridis'
-
 
 @pytest.mark.parametrize('mode', ['2d', '3d'])
 def test_runtime_colormap_override_updates_selected_quantity_only(win, mode):
@@ -238,14 +226,12 @@ def test_runtime_colormap_override_updates_selected_quantity_only(win, mode):
     finally:
         set_cmap('temperature', None)
 
-
 @pytest.mark.parametrize('passed,reason', [(None, '物理台账未核实'), (False, '物理台账未通过')])
 def test_physical_claim_reason_uses_recorded_gate(passed, reason):
     from tm1.applications.gui.ui.fmt import claim_reasons
 
     claims = {'design': {'reasons': ['physical'], 'gates': {'physical': passed}}, 'ranges': []}
     assert claim_reasons(claims) == [reason]
-
 
 def test_qualification_reason_preserves_rejection_and_distinguishes_nu_inputs(win):
     from tm1.applications.gui.ui.fmt import claim_reasons

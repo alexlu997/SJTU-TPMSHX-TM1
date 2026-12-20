@@ -1,4 +1,3 @@
-"""Compact, expandable view of the existing compute callbacks."""
 from __future__ import annotations
 
 from PySide6.QtCore import QSize, Qt, Signal
@@ -11,7 +10,6 @@ from .fmt import duration
 from .icons import icon
 from .responsive import ResponsiveRow
 from .theme import RADIUS_CARD, get_theme
-
 
 class RunStatusCard(QFrame):
     cancel_requested = Signal()
@@ -83,14 +81,10 @@ class RunStatusCard(QFrame):
         self.set_theme()
 
     def _set_expanded(self, expanded):
-        reveal_details = expanded and self.details.isHidden() and self.isVisible()
         self.details.setVisible(expanded)
         self.toggle.setIcon(icon('chevron-up' if expanded else 'chevron-down', get_theme()['sub_fg']))
         self.toggle.setAccessibleName("收起计算详情" if expanded else "展开计算详情")
         self.toggle.setToolTip("收起计算详情" if expanded else "展开计算详情")
-        if reveal_details:
-            from .microanim import reveal
-            reveal(self.details)
 
     def set_theme(self, theme=None):
         t = theme or get_theme()

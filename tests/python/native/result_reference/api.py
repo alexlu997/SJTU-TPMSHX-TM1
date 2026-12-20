@@ -1,4 +1,3 @@
-"""Independent policy reference for result stage migration tests."""
 from functools import cache, partial
 from uuid import uuid4
 
@@ -13,9 +12,7 @@ from .applicability import evaluate_applicability  # noqa: F401
 from tests.python.result_balance_reference import evaluate_physical_balance  # noqa: F401
 from .qualification import evaluate_qualification  # noqa: F401
 
-
 def evaluate(result: FieldResult, metric_spec: MetricSpec | None = None) -> PerformanceResult:
-    """Compute core metrics; missing evidence stays explicitly unavailable."""
     dimension = validate_result_declarations(result)
     if dimension not in (2, 3):
         raise ValueError('postprocessing requires physical dimension 2 or 3')
@@ -39,8 +36,6 @@ def evaluate(result: FieldResult, metric_spec: MetricSpec | None = None) -> Perf
     full_compute = mode == 'full'
     duty = mass_flow = None
     if full_compute:
-        # One evaluation owns these lazy reductions. A/B and coarse/fine stay
-        # separate; failed reductions still reach each metric's error handling.
         if dimension == 3:
             from .three_d import thermal_duty, _mass_flow as mass_flow_3d
             duty = cache(partial(thermal_duty, result))

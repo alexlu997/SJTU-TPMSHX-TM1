@@ -1,17 +1,3 @@
-"""Single source of truth for per-fluid transport properties + Nu dispatch.
-
-Adding a fluid starts with a FLUIDS entry and the applicable model tests.
-Consumers retain their packing and laminar-Nu floor policy. C++ owns the
-property, Nu and derived arithmetic. This module selects the per-fluid
-*primitives* (which rho/cp/mu/k/nu function to use), collapsing the scattered
-``if fluid == 'water': ... else: ...`` branches into one place.
-
-Behavior contract (must stay byte-identical to the old inline dispatch):
-  * air.rho == tpms_calc.air_density (P defaults to 101325 like the old lambda)
-  * water.rho ignores P (incompressible), like ``lambda T, P=None: water_density(T)``
-  * air.nu ignores Pr → tpms_calc.nu_from_Re uses its built-in Pr_AIR default
-  * water.nu uses the per-topology nu_water_topo fit (forwards caller Pr)
-"""
 from __future__ import annotations
 
 from dataclasses import dataclass, replace
@@ -26,9 +12,7 @@ from tm1.data_types.numeric_inputs import reject_boolean
 from tm1.run_control.diagnostics import QuickDesignWaterFieldError as QuickDesignWaterFieldError
 from tm1.run_control.diagnostics import WaterStateError, diagnosed
 
-
 def validate_fluid_type(fluid_type: str, side: str) -> None:
-    """Reject fluid names outside the supported air, water, sCO2 and CO2 set."""
     if fluid_type not in ('air', 'water', 'sco2', 'co2'):
         label = {'water': 'Water', 'sco2': 'sCO₂'}.get(fluid_type, fluid_type)
         raise NotImplementedError(
@@ -37,14 +21,7 @@ def validate_fluid_type(fluid_type: str, side: str) -> None:
             f"Supported fluids: air, water, sco2, co2."
         )
 
-
 def check_water_state(fluid, T, P, *, where="water state") -> None:
-    """Check paired actual K/Pa(abs) states, never a temperature-only primitive.
-
-    This is a stable-liquid exclusion check, not a general pressure/accuracy
-    certificate for the T-only correlations. Their empirical warnings remain.
-    Each call owns its HEOS state, including concurrent A/B calls.
-    """
     if fluid.strip().lower() != 'water':
         return
     reject_boolean(T)
@@ -74,9 +51,7 @@ def check_water_state(fluid, T, P, *, where="water state") -> None:
         diagnosed(failure, 'fluid.water_state', **dict(details, causes=(cause.diagnostic,)))
         raise failure from cause
 
-
 def check_finite_temperatures(Ta, Tb, Ts, *, where):
-    """Reject non-finite actual fields; callers retain water-state precedence."""
     for side, field in (('A', Ta), ('B', Tb), ('solid', Ts)):
         if field is None:  # No supplied warm start; the solver initializes it.
             continue
@@ -89,12 +64,10 @@ def check_finite_temperatures(Ta, Tb, Ts, *, where):
                 f'{where}: {side} temperature index={index}, '
                 f'T={values[index]:g} K is non-finite')
 
-
 def _nu_air(tpms_type, Re, eps_f, L_mm, D_h_mm, Pr=None):
     # Air uses nu_from_Re's built-in Pr default (Pr_AIR); any Pr passed in is
     # ignored, matching the air branch in run_calculation{,_3d}.
     return nu_correlations.nu_from_Re(tpms_type, Re, eps_f, L_mm, D_h_mm)
-
 
 def _nu_water(tpms_type, Re, eps_f, L_mm, D_h_mm, Pr):
     # Direct per-topology water Nu fit (nu_correlations.WATER_NU_COEFFS;
@@ -102,7 +75,6 @@ def _nu_water(tpms_type, Re, eps_f, L_mm, D_h_mm, Pr):
     # kept for the FluidModel.nu signature contract.
     del eps_f, L_mm, D_h_mm
     return nu_correlations.nu_water_topo(tpms_type, Re, Pr)
-
 
 def _nu_sco2(tpms_type, Re, eps_f, L_mm, D_h_mm, Pr, *, settings=None):
     # Default: smooth-wall CFD fit. Explicit experimental settings select the
@@ -113,39 +85,28 @@ def _nu_sco2(tpms_type, Re, eps_f, L_mm, D_h_mm, Pr, *, settings=None):
             tpms_type, Re, Pr, L_mm, D_h_mm, settings=settings)
     return nu_correlations.nu_sco2_topo(tpms_type, Re, Pr, L_mm, D_h_mm)
 
-
 def _require_sco2_pressure(pressure):
     if pressure is None:
         raise ValueError(
             "sCO2 properties require pressure P [Pa]; caller passed P=None. "
             "Fix the call site to forward the inlet/local pressure.")
 
-
 def _sco2_prop(key):
-    """Adapt the native sCO2 query and require absolute pressure.
-
-    Scalar calls use the existing cache. Field calls broadcast T and P.
-    The native backend reads inlet or local pressure from those inputs.
-    """
     def _wrapped(T, P=None):
         _require_sco2_pressure(P)
         return sco2_props.sco2_prop(key, T, P)
     return _wrapped
 
-
 def _nu_co2(tpms_type, Re, eps_f, L_mm, D_h_mm, Pr):
     return co2_correlations.nusselt(tpms_type, Re, Pr, L_mm, D_h_mm)
 
-
 @dataclass
 class Props:
-    """Fluid properties for a single operating state."""
     rho: float
     mu: float
     k: float
     cp: float
     Pr: float
-
 
 @dataclass(frozen=True)
 class FluidModel:
@@ -169,7 +130,6 @@ class FluidModel:
     # temperature/cp or integrated model-enthalpy formulation.
     enthalpy: Callable | None = None
     nu_floor_multiplier: float = 1.
-
 
 FLUIDS = {
     'co2': FluidModel(
@@ -216,9 +176,7 @@ FLUIDS = {
     ),
 }
 
-
 def get(fluid: str, *, sco2_nu=None) -> FluidModel:
-    """Return the model for 'air', 'water', 'sco2' or 'co2', case-insensitive."""
     try:
         model = FLUIDS[fluid.strip().lower()]
     except (KeyError, AttributeError):
@@ -230,8 +188,5 @@ def get(fluid: str, *, sco2_nu=None) -> FluidModel:
             return replace(model, nu=partial(_nu_sco2, settings=sco2_nu))
     return model
 
-
 def flow_model(fluid: str) -> str:
-    """SIMPLE-solver fluid_type string for ``fluid``:
-    'ideal_gas' (compressible) or 'incompressible'."""
     return 'ideal_gas' if get(fluid).compressible else 'incompressible'

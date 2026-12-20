@@ -1,4 +1,3 @@
-"""Signed physical evidence stays distinct from acceptance and display fields."""
 from dataclasses import replace
 import json
 import subprocess
@@ -12,9 +11,7 @@ from tm1.data_types.portable_data import mutable_data
 from tm1.file_io.result_io import save_result
 from tm1.postprocess.api import evaluate_physical_balance
 
-
 FACES = ('x-', 'x+', 'y-', 'y+', 'z-', 'z+')
-
 
 def sample_result(dimension):
     shape = (2,) * dimension
@@ -48,7 +45,6 @@ def sample_result(dimension):
         run_status=dict(execution='completed', converged=False, outer_index=7),
         metadata=dict(dimension=dimension, quantity_basis='per_unit_depth' if dimension == 2 else 'total'))
 
-
 @pytest.mark.parametrize('dimension', [2, 3])
 def test_signed_balances_do_not_cancel_cell_residuals(dimension):
     result = sample_result(dimension)
@@ -71,7 +67,6 @@ def test_signed_balances_do_not_cancel_cell_residuals(dimension):
                       fields=dict(Ta_display=np.full((2,) * dimension, -1e99)))
     assert evaluate_physical_balance(altered) == summary
 
-
 @pytest.mark.parametrize('dimension', [2, 3])
 def test_new_process_reads_balances_without_solver_or_eos(tmp_path, dimension):
     result = sample_result(dimension)
@@ -88,7 +83,6 @@ for prefix in ('tm1.solvers', 'tm1.preprocess', 'numba', 'CoolProp', 'PySide6'):
     assert child.returncode == 0, child.stderr
     assert json.loads(child.stdout) == evaluate_physical_balance(result)
 
-
 def test_missing_or_incomplete_boundary_evidence_is_not_zero():
     result = sample_result(2)
     summary = evaluate_physical_balance(replace(result, boundary_fluxes={}))
@@ -100,7 +94,6 @@ def test_missing_or_incomplete_boundary_evidence_is_not_zero():
     assert summary['energy']['physical_boundary_complete'] is False
     flux['energy']['physical_boundary_complete'] = None
     assert evaluate_physical_balance(replace(result, boundary_fluxes=flux))['energy']['physical_boundary_complete'] is None
-
 
 @pytest.mark.parametrize('damage, message', [
     ('dimension', 'units or dimension'), ('units', 'units or dimension'),
@@ -120,7 +113,6 @@ def test_reject_contradictory_physical_evidence(damage, message):
     else: ledger['solved']['B'] = False
     with pytest.raises(ValueError, match=message):
         evaluate_physical_balance(replace(result, boundary_fluxes=flux))
-
 
 def test_prescribed_reservoir_is_separate_from_a_solved_b_equation():
     result = sample_result(3)

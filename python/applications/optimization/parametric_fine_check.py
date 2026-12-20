@@ -1,4 +1,3 @@
-"""Fine-grid verification, formal-first recommendation, and atomic publication for parametric_v1."""
 from __future__ import annotations
 
 from collections.abc import Mapping, Sequence
@@ -91,9 +90,6 @@ DEFAULT_POOL_MAX_GLOBAL = 16384
 FINE_CHECK_FORMAT = 'parametric_fine_check_v1'
 DEFERRAL_FORMAT = 'parametric_fine_check_deferral_v1'
 FINE_CHECK_WATER_SUBCOOLING_TIER_K = 15.0
-# The water property range ends at 363.15 K in model_parameters_v1.json.
-# That limit lies about 9.0 K below T_sat (~372.15 K) at the F-2 local pressure (~97.8 kPa, not 1 atm).
-# Setting a 6.0 K floor (357.15 K) matches the 15.0 K subcooling tier there until a fine check measures the actual shift.
 FINE_CHECK_WATER_PROP_BIAS_FLOOR_K = 6.0
 DEFAULT_K_FINE = 3
 DEFAULT_MAX_EXTRA_AFTER_FLIPS = 2
@@ -127,9 +123,7 @@ _NON_FATAL_PHYSICAL_EXCEPTION_NAMES = frozenset({
     'StateError',
 })
 
-
 def _reason_exception_is_fatal(reason: Any) -> bool:
-    """Return True unless a recorded condition reason names a known non-fatal physical exception."""
     if not isinstance(reason, str) or ':' not in reason:
         return True
     exc_name = reason.split(':', 1)[0].strip()
@@ -137,18 +131,14 @@ def _reason_exception_is_fatal(reason: Any) -> bool:
         return True
     return exc_name not in _NON_FATAL_PHYSICAL_EXCEPTION_NAMES
 
-
 def _is_fatal_batch_condition_row(cond_row: Mapping[str, Any]) -> bool:
-    """Return True if a failed condition row represents a fatal I/O, pool, stage, or unknown error."""
     if cond_row.get('status') != 'failed':
         return False
     if cond_row.get('stage') not in _NON_FATAL_PHYSICAL_STAGES:
         return True
     return _reason_exception_is_fatal(cond_row.get('reason'))
 
-
 def _batch_has_fatal_failure(batch: Mapping[str, Any]) -> bool:
-    """Return True if any failed condition or top-level batch exit indicates a fatal non-physical error."""
     if any(
         isinstance(row, Mapping) and _is_fatal_batch_condition_row(row)
         for row in batch.get('conditions', ())
@@ -159,14 +149,12 @@ def _batch_has_fatal_failure(batch: Mapping[str, Any]) -> bool:
             return True
     return False
 
-
 def _outside_saved_search(search_directory: Path, output_dir: str | Path, message: str) -> Path:
     destination = Path(output_dir).resolve()
     if any(parent.exists() and parent.samefile(search_directory)
            for parent in (destination, *destination.parents)):
         raise ValueError(message)
     return destination
-
 
 def _saved_conditions(frozen: Mapping[str, Any]) -> list[ConditionInput]:
     return [
@@ -179,7 +167,6 @@ def _saved_conditions(frozen: Mapping[str, Any]) -> list[ConditionInput]:
         for row in frozen['conditions']
     ]
 
-
 def _extract_space_kwargs(frozen: Mapping[str, Any]) -> dict[str, Any]:
     sp = frozen['parametric_space']
     return {
@@ -191,9 +178,7 @@ def _extract_space_kwargs(frozen: Mapping[str, Any]) -> dict[str, Any]:
         'min_port_width_m': float(sp.get('min_port_width_m', DEFAULT_MIN_PORT_WIDTH_M)),
     }
 
-
 def _validate_saved_parametric_policy(data: Mapping[str, Any], label: str) -> None:
-    """Reject any JSON or resume tampering with parametric low-Re, high-Re, or locked failure-policy switches."""
     if data.get('format') != PARAMETRIC_OPTIMIZATION_FORMAT:
         raise ValueError(f'{label}: expected format {PARAMETRIC_OPTIMIZATION_FORMAT!r}')
     if data.get('allow_nu_re_extrapolation', False) is not False:
@@ -294,7 +279,6 @@ _ALLOWED_FINE_CHECK_CONFIG_KEYS = frozenset({
     'fine_dp_metric_tol',
 })
 
-# Verified PR 527 fixed-port D+YZ coarse-to-fine grid pairings.
 _VERIFIED_FIXED_PORT_FINE_GRIDS: dict[
     tuple[tuple[int, int, int], tuple[int, ...]],
     tuple[tuple[int, int, int], tuple[int, ...]],
@@ -303,23 +287,17 @@ _VERIFIED_FIXED_PORT_FINE_GRIDS: dict[
     ((48, 22, 10), (2, 11, 22, 11, 2)): ((96, 40, 18), (4, 22, 44, 22, 4)),
 }
 
-
 class FineCheckEvidenceError(ValueError):
-    """Raised when fine-grid evidence is missing, corrupt, or tampered."""
 
     status = 'fine_missing_or_corrupt'
 
-
 class StaleRecommendationError(RuntimeError):
-    """Raised when a late fine-check result cannot overwrite a newer recommendation."""
-
+    pass
 
 class FineCheckBudgetConflictError(ValueError):
-    """Raised when a requested automatic fine-check budget shrinks below already recorded checks."""
-
+    pass
 
 def default_fine_check_config(*, enabled: bool = True) -> dict[str, Any]:
-    """Return the S2-2 option A default fine-check configuration."""
     if type(enabled) is not bool:
         raise ValueError('enabled must be a boolean')
     return {
@@ -332,7 +310,6 @@ def default_fine_check_config(*, enabled: bool = True) -> dict[str, Any]:
         'fine_metric_tol': FINE_METRIC_TOL,
         'fine_dp_metric_tol': FINE_DP_METRIC_TOL,
     }
-
 
 def _validate_int_tuple(raw: Any, length: int, name: str, *, minimum: int) -> tuple[int, ...] | None:
     if raw is None:
@@ -347,9 +324,7 @@ def _validate_int_tuple(raw: Any, length: int, name: str, *, minimum: int) -> tu
         vals.append(item)
     return tuple(vals)
 
-
 def normalize_fine_check_config(raw: Mapping[str, Any] | None) -> dict[str, Any] | None:
-    """Validate and normalize a parametric fine-check configuration mapping."""
     if raw is None:
         return None
     if not isinstance(raw, Mapping):
@@ -406,9 +381,7 @@ def normalize_fine_check_config(raw: Mapping[str, Any] | None) -> dict[str, Any]
         'fine_dp_metric_tol': dp_tol,
     }
 
-
 def _scale_fixed_port_segments(coarse_segs: tuple[int, ...], fine_nx: int) -> tuple[int, ...]:
-    """Scale five fixed-port x segments strictly to sum to fine_nx."""
     coarse_nx = sum(coarse_segs)
     if fine_nx <= coarse_nx:
         raise ValueError(f'fine Nx ({fine_nx}) must exceed coarse Nx ({coarse_nx})')
@@ -433,14 +406,12 @@ def _scale_fixed_port_segments(coarse_segs: tuple[int, ...], fine_nx: int) -> tu
     validate_fixed_port_grid(scaled, nx=fine_nx, is_3d=True, port_wall_refine=False)
     return scaled
 
-
 def resolve_parametric_fine_grid(
     space: ParametricSpace,
     *,
     fine_grid: Sequence[int] | None = None,
     fine_fixed_port_x_cells: Sequence[int] | None = None,
 ) -> tuple[tuple[int, int, int], tuple[int, ...] | None]:
-    """Resolve a strictly refined 3D fine grid that preserves the coarse grid family."""
     c_grid = space.coarse_grid
     c_fixed = space.base_config.flags.fixed_port_x_cells
     explicit_grid = _validate_int_tuple(fine_grid, 3, 'fine_grid', minimum=3)
@@ -500,14 +471,12 @@ def resolve_parametric_fine_grid(
     validate_strict_refinement(c_grid, f_grid)
     return f_grid, None
 
-
 def build_fine_condition_configs(
     space: ParametricSpace,
     x_decision: Sequence[float] | np.ndarray,
     fine_grid: tuple[int, int, int],
     fine_fixed_port_x_cells: tuple[int, ...] | None,
 ) -> list[ConditionInput]:
-    """Build strictly refined 3D condition configs for one parametric design."""
     validate_strict_refinement(space.coarse_grid, fine_grid)
     if fine_fixed_port_x_cells is not None:
         validate_fixed_port_grid(
@@ -525,9 +494,7 @@ def build_fine_condition_configs(
         fine_inputs.append((cid, replace(cfg, solver=solver, flags=flags), mdot_a, mdot_b))
     return fine_inputs
 
-
 def _pareto_mask_max(values: np.ndarray) -> np.ndarray:
-    """Return boolean mask of non-dominated rows under maximization semantics."""
     n = values.shape[0]
     mask = np.all(np.isfinite(values), axis=1)
     for i in range(n):
@@ -540,7 +507,6 @@ def _pareto_mask_max(values: np.ndarray) -> np.ndarray:
                 mask[i] = False
                 break
     return mask
-
 
 def _objective_matrix(rows: Sequence[Mapping[str, Any]], objective_mode: str, *, use_fine: bool) -> np.ndarray:
     n_obj = 2 if objective_mode == 'pareto_q_dp' else 1
@@ -561,11 +527,9 @@ def _objective_matrix(rows: Sequence[Mapping[str, Any]], objective_mode: str, *,
             raise ValueError(f'unsupported objective_mode: {objective_mode!r}')
     return np.asarray(vals, dtype=np.float64)
 
-
 def _tie_key(row: Mapping[str, Any]) -> tuple[float, float, int]:
     obj = row['objectives']
     return (float(obj['core_mass_kg']), float(obj['envelope_volume_m3']), int(row['index']))
-
 
 def select_representative_points(
     history: Sequence[Mapping[str, Any]],
@@ -574,16 +538,6 @@ def select_representative_points(
     objective_mode: str,
     k_target: int = DEFAULT_K_FINE,
 ) -> list[int]:
-    """Select up to k_target deterministic representative points from active_indices.
-
-    Follows Plan section 3.1:
-    - Under pareto_q_dp: compute the coarse non-dominated front on active_indices,
-      deduplicate identical (U, R) pairs with tie-break (core_mass_kg, envelope_volume_m3, index),
-      then select lowest R, highest U, and normalized nearest ideal compromise (handling zero
-      spans cleanly).
-    - Under min_mass / min_volume: rank active_indices by the primary objective with deterministic
-      tie-breaking and select the top non-dominated candidates (up to k_target).
-    """
     if k_target < 1 or not active_indices:
         return []
     by_idx = {int(row['index']): row for row in history if isinstance(row, Mapping) and 'index' in row}
@@ -617,7 +571,6 @@ def select_representative_points(
     if not front_rows:
         return []
 
-    # Deduplicate identical (U, R) tuples with deterministic (m, V, index) tie-breaking.
     dedup_by_ur: dict[tuple[float, float], Mapping[str, Any]] = {}
     for row in front_rows:
         key = (float(row['objectives']['U']), float(row['objectives']['R']))
@@ -634,7 +587,6 @@ def select_representative_points(
     selected: list[Mapping[str, Any]] = []
     remaining = list(dedup)
 
-    # 1. Lowest pressure drop ratio R.
     lowest_r = min(
         remaining,
         key=lambda r: (float(r['objectives']['R']), -float(r['objectives']['U']), *_tie_key(r)),
@@ -644,7 +596,6 @@ def select_representative_points(
     if len(selected) >= k_target or not remaining:
         return [int(r['index']) for r in selected]
 
-    # 2. Highest heat objective U.
     highest_u = min(
         remaining,
         key=lambda r: (-float(r['objectives']['U']), float(r['objectives']['R']), *_tie_key(r)),
@@ -654,7 +605,6 @@ def select_representative_points(
     if len(selected) >= k_target or not remaining:
         return [int(r['index']) for r in selected]
 
-    # 3. Normalized nearest ideal compromise point (handling zero spans cleanly).
     u_vals = [float(r['objectives']['U']) for r in dedup]
     r_vals = [float(r['objectives']['R']) for r in dedup]
     u_min, u_max = min(u_vals), max(u_vals)
@@ -679,7 +629,6 @@ def select_representative_points(
     selected.append(knee)
     remaining.remove(knee)
 
-    # For k_target > 3, greedily maximize minimum normalized distance to selected representatives.
     while len(selected) < k_target and remaining:
         sel_coords = [norm_coords(s) for s in selected]
 
@@ -694,12 +643,10 @@ def select_representative_points(
 
     return [int(r['index']) for r in selected]
 
-
 def _space_with_rounded_ports(
     space: ParametricSpace,
     rounding: Mapping[str, Any] | None,
 ) -> ParametricSpace:
-    """Return a ParametricSpace whose port_template matches the rounded design geometry."""
     if not isinstance(rounding, Mapping):
         return space
     tpl = rounding.get('rounded_port_template')
@@ -710,17 +657,10 @@ def _space_with_rounded_ports(
         return space
     return replace(space, port_template=normalized)
 
-
 def round_parametric_design(
     space: ParametricSpace,
     x_decision: Sequence[float] | np.ndarray,
 ) -> dict[str, Any]:
-    """Round one continuous BO design to manufacturable steps inside the study box.
-
-    Delegates pure geometry rounding to ``parametric_rounding.round_parametric_geometry_details``
-    and evaluates raw analytic feasibility on the rounded design via
-    ``rounded_space._check_raw_analytic_feasibility(rounded_x)``.
-    """
     geom = round_parametric_geometry_details(space, x_decision)
     if not geom['ok']:
         return {
@@ -790,7 +730,6 @@ def round_parametric_design(
         'analytic_reasons': list(analytic['reasons']),
     }
 
-
 def _recompute_condition_eligibility(
     cond_row: Mapping[str, Any],
     label: str,
@@ -798,12 +737,6 @@ def _recompute_condition_eligibility(
     policy: Mapping[str, Any],
     cfg_snap: Mapping[str, Any] | None = None,
 ) -> dict[str, Any]:
-    """Recompute condition eligibility strictly from raw postprocess evidence under the study policy.
-
-    Completed rows and qualification-only failures require complete qualification, claims, and
-    acceptance mappings. Pre-qualification physical failures without complete postprocess evidence
-    are classified as strictly rejected without trusting any cached eligibility flags.
-    """
     low_re_cap = float(policy['max_low_re_heat_share'])
     allow_low_re_margin = bool(policy['allow_low_re_corners'])
     status = str(cond_row.get('status', ''))
@@ -838,8 +771,6 @@ def _recompute_condition_eligibility(
             )
 
     if has_full_evidence:
-        # Reuse the reopen claim_fields checks so missing or invalid qualification/acceptance fields
-        # are rejected before publish, audit, or export rather than failing only at read_record.
         try:
             claim_fields('bo_condition', qualification, study_acceptance=acceptance)
         except (TypeError, ValueError) as exc:
@@ -929,8 +860,6 @@ def _recompute_condition_eligibility(
                     f'{label}: acceptance.strict_passed=True contradicts applicability or optimization qualification'
                 )
 
-        # Validate per-range claims consistency against original Nu Re windows and allowed bounds.
-        # Normal rejected outside_limit rows legitimately record extrapolated=False when no study exception applies.
         re_bounds_by_fluid = _inlet_re_bounds_by_fluid()
 
         def _nu_re_orig_bounds(source_val: Any) -> tuple[float, float] | None:
@@ -1014,8 +943,6 @@ def _recompute_condition_eligibility(
                             f'{label}: claims.ranges Nu Re observed_min ({omin}) is below original lower bound ({orig_lo}) '
                             f'with status="within_original"'
                         )
-            # Match producer hard-bound and 1-ULP margin band semantics in python/physical_models/range_policy.py:29-37,
-            # native/postprocess/result_checks.cpp:54-60, and native/solver/stage_records.hpp:105.
             is_hard_bounds = isinstance(src, (list, tuple)) and bool(src) and str(src[0]) == 'geometry'
             if is_hard_bounds and rng.get('status') == 'within_margin':
                 raise FineCheckEvidenceError(
@@ -1068,7 +995,6 @@ def _recompute_condition_eligibility(
             max_low_re_heat_share_cap=low_re_cap,
             allow_low_re_within_margin=allow_low_re_margin,
         )
-        # Reject any conflict between raw acceptance/claims/qualification/policy and recomputed eligibility.
         low_re_acc = acceptance.get('low_re_corners')
         has_positive_low_re = False
         lr_shares = recomputed.get('low_re_heat_share')
@@ -1144,7 +1070,6 @@ def _recompute_condition_eligibility(
             oc_min, oc_max = float(cmin[0]), float(cmax[0])
             if oc_min > oc_max:
                 raise FineCheckEvidenceError(f'{label}: {src_label} {chk_key!r} minimum ({oc_min}) > maximum ({oc_max})')
-            # Only low-end Re exceedance is allowed under low_re_corners; high-Re inside or outside margin is forbidden.
             if not (0.0 <= oc_min < b_lo and oc_max <= b_hi):
                 raise FineCheckEvidenceError(
                     f'{label}: {src_label} {chk_key!r} observed Re [{oc_min}, {oc_max}] is not pure low-Re '
@@ -1300,8 +1225,6 @@ def _recompute_condition_eligibility(
                     if not isinstance(side_info, Mapping) or side_info.get('re_max') is None:
                         continue
                     rmax = side_info['re_max']
-                    # Bind original upper-bound enforcement to sides that actually hold an admitted low-Re check.
-                    # An unadmitted opposite side may legally record within_margin high-Re (rejected by verification_policy).
                     if side in admitted_low_re_sides:
                         side_fluid = side_info.get('fluid') or params_meta.get('fluid_type_' + side)
                         if side_fluid in re_bounds_by_fluid and float(rmax) > re_bounds_by_fluid[str(side_fluid)][1]:
@@ -1324,7 +1247,6 @@ def _recompute_condition_eligibility(
                                 f'{label}: acceptance.low_re_corners.sides[{side!r}].re_max ({rmax}) exceeds Nu allowed_max ({amax})'
                             )
 
-        # Bidirectional linkage between acceptance.extrapolation_checks and admitted exceptions (low_re_corners / df_speed).
         if acceptance.get('passed') is True and not bool(policy.get('allow_nu_re_extrapolation', False)):
             if low_re_admitted and acceptance.get('nu_re_extrapolated') is not True:
                 raise FineCheckEvidenceError(
@@ -1411,7 +1333,6 @@ def _recompute_condition_eligibility(
                     f'disagree with df_speed_admission.admitted_checks {sorted(df_admitted_by_key.keys())!r}'
                 )
 
-        # Policy vs admitted exceptions and forbidden Nu high-Re extrapolation.
         if has_nu_high_re_claim and (
             recomputed.get('formal_eligible')
             or (not bool(policy.get('allow_nu_re_extrapolation', False)) and recomputed.get('exploration_eligible'))
@@ -1498,8 +1419,6 @@ def _recompute_condition_eligibility(
         return recomputed
 
     if status == 'failed':
-        # Reuse the reopen claim_fields check on failed rows too; genuine physical failures with
-        # qualification=None and acceptance=None pass without demanding postprocess evidence.
         if qualification is not None and (not isinstance(qualification, Mapping) or not qualification):
             raise FineCheckEvidenceError(f'{label}: failed condition qualification must be None or a non-empty mapping')
         if acceptance is not None and (not isinstance(acceptance, Mapping) or not acceptance):
@@ -1538,7 +1457,6 @@ def _recompute_condition_eligibility(
 
     raise FineCheckEvidenceError(f'{label}: missing condition eligibility evidence')
 
-
 def verify_saved_condition_case(
     case_path: Path,
     expected_cfg: ComputeConfig,
@@ -1548,12 +1466,6 @@ def verify_saved_condition_case(
     *,
     label: str,
 ) -> tuple[Any, dict[str, Any]]:
-    """Load and verify a saved CaseData against expected config, boundaries, and both side mass flows.
-
-    Mirrors the saved-condition check in multi_condition._check_saved_condition (lines 747-767)
-    for publish, reopen, export, and load_design: exact config/boundary comparison and
-    rtol=1e-12, atol=0 physical mass-flow recomputation from prepared inlet capacity.
-    """
     try:
         manifest = _read_case_manifest(case_path)
     except Exception as exc:
@@ -1621,7 +1533,6 @@ def verify_saved_condition_case(
         )
     return case, resolved
 
-
 def _read_condition_grid_from_batch(
     batch_dir: Path,
     cond_row: Mapping[str, Any],
@@ -1630,7 +1541,6 @@ def _read_condition_grid_from_batch(
     *,
     expected_cond_input: ConditionInput | None = None,
 ) -> tuple[dict[str, int], tuple[int, ...] | None, dict[str, Any], Any]:
-    """Read and cross-check real saved CaseData (config, grid, boundaries, mass flows) and input files."""
     cid = str(cond_row['condition_id'])
     if cid not in batch_inputs_by_cid:
         raise FineCheckEvidenceError(f'{label}: missing condition {cid!r} in batch-input.json')
@@ -1676,7 +1586,6 @@ def _read_condition_grid_from_batch(
             return grid_in, fixed_in, resolved_cfg, case
     return grid_in, fixed_in, saved_in_cfg, None
 
-
 def _extract_metrics_and_specs(
     batch_dir: Path,
     cond_row: Mapping[str, Any],
@@ -1686,7 +1595,6 @@ def _extract_metrics_and_specs(
     saved_case: Any = None,
     expected_grid_dict: Mapping[str, int] | None = None,
 ) -> tuple[dict[str, float], dict[str, tuple[str, str]], Any]:
-    """Load saved PerformanceResult and verify result header, grid, identity, run status, metric specs, and conservation."""
     metrics_rel = cond_row.get('metrics_file')
     if not isinstance(metrics_rel, str) or not metrics_rel:
         raise FineCheckEvidenceError(f'{label}: missing metrics_file path')
@@ -1883,18 +1791,14 @@ def _extract_metrics_and_specs(
                         )
     return metrics_map, specs_map, perf
 
-
 def _compute_condition_margin(cond_check: Mapping[str, Any]) -> float:
-    """Return signed feasibility margin (>= 0 feasible, < 0 infeasible) matching verification_policy."""
     max_res = float(cond_check['max_residual'])
     margin = (-max_res) + 0.0
     if not bool(cond_check['positive_cold_heat']):
         margin = min(margin, -1.0)
     return float(margin)
 
-
 def _condition_failed_only_qualification(cond_row: Mapping[str, Any]) -> bool:
-    """Return True if a failed condition solved physically cleanly and failed only qualification admission."""
     if cond_row.get('status') != 'failed':
         return False
     kind = str(cond_row.get('failure_kind', 'other'))
@@ -1913,7 +1817,6 @@ def _condition_failed_only_qualification(cond_row: Mapping[str, Any]) -> bool:
         return False
     return kind == 'applicability'
 
-
 def _load_batch_evidence(
     batch_dir: Path,
     requirements: Mapping[str, Any],
@@ -1927,7 +1830,6 @@ def _load_batch_evidence(
     require_completed_batch: bool = False,
     water_margin_mode: str = 'require',
 ) -> dict[str, Any]:
-    """Load, verify, and summarize one coarse or fine condition batch for BO comparison."""
     if water_margin_mode not in ('require', 'forbid'):
         raise ValueError(f'unsupported water_margin_mode {water_margin_mode!r}')
     batch_path = batch_dir / 'batch.json'
@@ -1946,7 +1848,6 @@ def _load_batch_evidence(
     if batch_doc.get('format') != 'condition_batch_v1' or batch_doc.get('backend') != 'cpp':
         raise FineCheckEvidenceError(f'{label}: unsupported batch format or backend')
 
-    # Enforce saved parametric research policy (PR 4b3 cap in [0, 1], no high-Re extrapolation).
     if batch_doc.get('allow_nu_re_extrapolation', False) is not False:
         raise FineCheckEvidenceError(f'{label}: allow_nu_re_extrapolation is forbidden')
     for bool_key in ('allow_low_re_corners', 'allow_df_speed_admission', 'allow_calibration_transfer'):
@@ -1963,7 +1864,6 @@ def _load_batch_evidence(
             )
         batch_share = float(raw_share)
     else:
-        # research_admission.low_re_corner_settings omits both keys only for (False, 0.05).
         if (
             'allow_low_re_corners' in batch_doc
             or bool(expected_policy['allow_low_re_corners']) is not False
@@ -2126,8 +2026,6 @@ def _load_batch_evidence(
                     'eligibility': elig,
                     'drag_sources': elig.get('drag_sources') or c_row.get('drag_sources') or {},
                 }
-                # Load and verify diagnostic metrics when the converged solver declares metrics_file;
-                # never swallow corrupt or tampered metrics.json on qualification-failed rows.
                 metrics_rel = c_row.get('metrics_file')
                 if isinstance(metrics_rel, str) and metrics_rel:
                     d_metrics, d_specs, _ = _extract_metrics_and_specs(
@@ -2229,9 +2127,7 @@ def _load_batch_evidence(
         'water_subcooling_margin': water_margins_by_cid,
     }
 
-
 def _study_water_pairs(space: ParametricSpace) -> list[tuple[str, str]]:
-    """Return ordered list of (condition_id, side) pairs using water."""
     pairs: list[tuple[str, str]] = []
     for cid, cfg, _, _ in space.conditions:
         if cfg.fluid_A.type == 'water':
@@ -2240,11 +2136,8 @@ def _study_water_pairs(space: ParametricSpace) -> list[tuple[str, str]]:
             pairs.append((str(cid), 'B'))
     return pairs
 
-
 def _validate_water_margin_side_entry(entry: Any, label: str) -> None:
-    """Validate one per-side water subcooling entry via the shared multi_condition helper."""
     validate_water_margin_side_entry(entry, label)
-
 
 def _extract_water_margins_from_batch_doc(
     batch_doc: Mapping[str, Any],
@@ -2254,7 +2147,6 @@ def _extract_water_margins_from_batch_doc(
     require_present: bool = False,
     forbid_present: bool = False,
 ) -> dict[str, dict[str, dict[str, Any] | None]]:
-    """Extract and validate per-condition per-side water subcooling margin entries from a saved batch.json."""
     if require_present and forbid_present:
         raise ValueError('cannot both require and forbid water_subcooling_margin')
     cond_list = batch_doc.get('conditions')
@@ -2294,7 +2186,6 @@ def _extract_water_margins_from_batch_doc(
         out[cid_s] = side_map
     return out
 
-
 def _annotate_water_margin_stage(
     margins: Mapping[str, Any] | None,
     stage: str,
@@ -2316,13 +2207,11 @@ def _annotate_water_margin_stage(
                 out[str(cid)][side] = None
     return out
 
-
 def _water_stage_values(
     margins: Mapping[str, Any] | None,
     water_pairs: Sequence[tuple[str, str]],
     field: str,
 ) -> list[float] | None:
-    """Return finite float values for ``field`` across all water (condition, side) pairs, or None."""
     if not water_pairs or not isinstance(margins, Mapping):
         return None
     vals: list[float] = []
@@ -2337,11 +2226,8 @@ def _water_stage_values(
         vals.append(float(val))
     return vals or None
 
-
 def _water_prop_upper_K() -> float:
-    """Return the original upper water temperature bound (K) from model_parameters_v1.json."""
     return float(load_model_parameters()['water']['temperature_range_K'][1])
-
 
 def _effective_water_tier_thresholds(
     fine_checks: Mapping[str, Any],
@@ -2349,7 +2235,6 @@ def _effective_water_tier_thresholds(
     *,
     source_indices: Sequence[int] | None = None,
 ) -> tuple[float, float, list[int]]:
-    """Compute monotonic coarse-to-fine water tier thresholds from committed fine checks."""
     b_subcool, b_prop = float(FINE_CHECK_WATER_SUBCOOLING_TIER_K), float(FINE_CHECK_WATER_PROP_BIAS_FLOOR_K)
     if not water_pairs:
         return b_subcool, b_prop, []
@@ -2385,7 +2270,6 @@ def _effective_water_tier_thresholds(
             raise FineCheckEvidenceError(f'water bias source fine_checks[{idx}] lacks available paired water margins')
     return b_subcool, b_prop, sorted(set(used_sources))
 
-
 def _water_tier_metrics(
     margins: Mapping[str, Any] | None,
     water_pairs: Sequence[tuple[str, str]],
@@ -2395,7 +2279,6 @@ def _water_tier_metrics(
     prop_upper_K: float,
     enforce_prop_ceiling: bool,
 ) -> tuple[bool, float | None, float | None, float | None]:
-    """Return (is_tier1, worst_predicted_headroom_K, min_subcool_K, max_tmax_K) for one stage."""
     m_vals = _water_stage_values(margins, water_pairs, 'margin_min_lo_K')
     t_vals = _water_stage_values(margins, water_pairs, 'tmax_K')
     m_min = min(m_vals) if m_vals is not None else None
@@ -2409,13 +2292,11 @@ def _water_tier_metrics(
         return (subcool_hr >= 0.0 and prop_hr >= 0.0), min(subcool_hr, prop_hr), m_min, t_max
     return (subcool_hr >= 0.0), subcool_hr, m_min, t_max
 
-
 def _build_water_subcooling_record(
     raw_coarse_ev: Mapping[str, Any],
     rounded_coarse_ev: Mapping[str, Any] | None,
     fine_ev: Mapping[str, Any] | None,
 ) -> dict[str, Any]:
-    """Build complete per-(condition, side, stage) water subcooling evidence."""
     return {
         'raw_coarse': _annotate_water_margin_stage(raw_coarse_ev.get('water_subcooling_margin'), 'raw_coarse'),
         'rounded_coarse': (
@@ -2430,9 +2311,7 @@ def _build_water_subcooling_record(
         ),
     }
 
-
 def _validate_layer1_prescreen_policy(raw: Any, label: str) -> dict[str, Any]:
-    """Validate frozen PR 4d layer1_prescreen_policy metadata."""
     if not isinstance(raw, Mapping):
         raise ValueError(f'{label}: layer1_prescreen_policy must be a mapping')
     expected_keys = {
@@ -2462,13 +2341,11 @@ def _validate_layer1_prescreen_policy(raw: Any, label: str) -> dict[str, Any]:
         raise ValueError(f'{label}: layer1_prescreen_policy.effective_preparation_extrap_allow must be a boolean')
     return dict(raw)
 
-
 def _check_runtime_preparation_extrap_policy(
     frozen: Mapping[str, Any],
     conditions: Sequence[ConditionInput],
     label: str = 'optimization-input.json',
 ) -> None:
-    """Reject runtime drift of effective preparation extrapolation policy against frozen input."""
     l1_pol = _validate_layer1_prescreen_policy(frozen.get('layer1_prescreen_policy'), label)
     frozen_allow = bool(l1_pol['effective_preparation_extrap_allow'])
     actual_allow = any(resolve_preparation_extrap_allow(cfg) for _, cfg, _, _ in conditions)
@@ -2478,7 +2355,6 @@ def _check_runtime_preparation_extrap_policy(
             f'(frozen={frozen_allow}, current={actual_allow}); '
             f'align TPMSHX_ALLOW_EXTRAP with the saved study'
         )
-
 
 def _reconstruct_space_and_policy(
     frozen: Mapping[str, Any],
@@ -2536,18 +2412,14 @@ def _reconstruct_space_and_policy(
     )
     return space, requirements, policy, expected_cids
 
-
 def _summary_tier(summary: Mapping[str, Any]) -> str:
-    """Return 'formal', 'exploration', or 'rejected' for one stage summary."""
     if bool(summary.get('formal_eligible')):
         return 'formal'
     if bool(summary.get('exploration_eligible')):
         return 'exploration'
     return 'rejected'
 
-
 def _extract_low_re_by_condition(policy_rows: Sequence[Mapping[str, Any]] | None) -> dict[str, dict[str, float | None]]:
-    """Extract per-condition per-side low-Re heat shares from verified batch rows."""
     if not policy_rows:
         return {}
     out: dict[str, dict[str, float | None]] = {}
@@ -2561,13 +2433,11 @@ def _extract_low_re_by_condition(policy_rows: Sequence[Mapping[str, Any]] | None
         }
     return out
 
-
 def _build_low_re_record(
     raw_coarse_ev: Mapping[str, Any],
     rounded_coarse_ev: Mapping[str, Any] | None,
     fine_ev: Mapping[str, Any] | None,
 ) -> dict[str, Any]:
-    """Build complete per-side low-Re heat-share evidence for raw coarse, rounded coarse, and fine."""
     empty_max: dict[str, float | None] = {'A': None, 'B': None}
     return {
         'raw_coarse_max': deepcopy(raw_coarse_ev['stage_summary']['low_re_heat_share_max']),
@@ -2594,12 +2464,10 @@ def _build_low_re_record(
         ),
     }
 
-
 def _compute_objective_deltas(
     raw_obj: Mapping[str, Any] | None,
     target_obj: Mapping[str, Any] | None,
 ) -> tuple[float | None, float | None]:
-    """Return (delta_U, delta_R) = target - raw when both objective mappings are available."""
     if not isinstance(raw_obj, Mapping) or not isinstance(target_obj, Mapping):
         return None, None
     raw_u, raw_r = raw_obj.get('U'), raw_obj.get('R')
@@ -2617,12 +2485,10 @@ def _compute_objective_deltas(
         return None, None
     return du, dr
 
-
 def _rounding_coarse_flip_reasons(
     raw_coarse_ev: Mapping[str, Any],
     rounded_coarse_ev: Mapping[str, Any],
 ) -> list[str]:
-    """Detect constraint, eligibility-tier, or drag-basis flips caused by manufacturable rounding on coarse grid."""
     reasons: list[str] = []
     raw_summary = raw_coarse_ev['stage_summary']
     rc_summary = rounded_coarse_ev['stage_summary']
@@ -2641,7 +2507,6 @@ def _rounding_coarse_flip_reasons(
         reasons.append('rounding_drag_basis_mismatch:' + ' | '.join(basis['signatures']))
     return list(dict.fromkeys(reasons))
 
-
 def _evaluate_fine_vs_coarse(
     coarse_ev: Mapping[str, Any],
     fine_ev: Mapping[str, Any],
@@ -2649,7 +2514,6 @@ def _evaluate_fine_vs_coarse(
     fine_metric_tol: float,
     fine_dp_metric_tol: float = FINE_DP_METRIC_TOL,
 ) -> dict[str, Any]:
-    """Compare verified coarse and fine evidence under BO mode and classify the single-point status."""
     tol = validate_fine_metric_tol(fine_metric_tol)
     dp_tol = validate_fine_dp_metric_tol(fine_dp_metric_tol)
     coarse_rows = coarse_ev['policy_rows']
@@ -2665,7 +2529,6 @@ def _evaluate_fine_vs_coarse(
         fine_metric_tol=tol, fine_dp_metric_tol=dp_tol, mode='bo', id_key='condition_id',
     )
 
-    # Verify study-wide per-side drag basis consistency across coarse and fine rows.
     basis = check_study_drag_basis_consistency([*coarse_rows, *fine_rows])
     if not basis['consistent']:
         flip_reasons.append('drag_basis_mismatch_coarse_vs_fine:' + ' | '.join(basis['signatures']))
@@ -2717,17 +2580,13 @@ def _evaluate_fine_vs_coarse(
         'qualification_flips': fine_ev['qualification_flips'],
     }
 
-
 def _sha256_bytes(data: bytes) -> str:
     return hashlib.sha256(data).hexdigest()
-
 
 def _sha256_file(path: Path) -> str:
     return _sha256_bytes(path.read_bytes())
 
-
 def _study_coarse_fingerprint(input_path: Path, record: Mapping[str, Any]) -> str:
-    """Compute a tamper-detection digest over immutable inputs and coarse history."""
     coarse_rows = []
     for row in record.get('history') or ():
         if not isinstance(row, Mapping):
@@ -2758,17 +2617,11 @@ def _study_coarse_fingerprint(input_path: Path, record: Mapping[str, Any]) -> st
     ).encode('utf-8')
     return _sha256_bytes(payload)
 
-
 def compute_parametric_recommendations(
     record: Mapping[str, Any],
     *,
     fine_check_enabled: bool | None = None,
 ) -> dict[str, Any]:
-    """Compute formal-first recommendations, three-state coverage, and all four index sets.
-
-    Never mixes formal (F) and exploration (E) pools in dominance or recommendation selection.
-    Implements Plan section 3.1 (Astra B1 + M1) exactly.
-    """
     history = record.get('history') or ()
     objective_mode = str(record.get('objective_mode', 'pareto_q_dp'))
     fine_checks_raw = record.get('fine_checks')
@@ -2785,7 +2638,6 @@ def compute_parametric_recommendations(
         row for row in history if isinstance(row, Mapping) and row.get('status') == 'completed'
     ]
 
-    # Build coarse pools F and E strictly separately.
     formal_pool: list[Mapping[str, Any]] = []
     expl_pool: list[Mapping[str, Any]] = []
     feasible_rows: list[Mapping[str, Any]] = []
@@ -2801,7 +2653,6 @@ def compute_parametric_recommendations(
         elif is_expl:
             expl_pool.append(row)
 
-    # Coarse fronts.
     def _coarse_front(rows: Sequence[Mapping[str, Any]]) -> list[int]:
         if not rows:
             return []
@@ -2813,7 +2664,6 @@ def compute_parametric_recommendations(
     formal_coarse_pareto_indices = _coarse_front(formal_pool)
     exploration_coarse_pareto_indices = _coarse_front(expl_pool)
 
-    # Determine authoritative per-point verification status from fine_checks (cross-checked with history).
     point_status: dict[int, str] = {}
     counts_by_status = {st: 0 for st in POINT_VERIFICATION_STATUSES}
     any_checked = False
@@ -2840,7 +2690,6 @@ def compute_parametric_recommendations(
             point_status[idx] = 'pending_fine_check'
         counts_by_status[point_status[idx]] += 1
 
-    # Partition F and E by verified status, enforcing strict B2/C1 safety invariants.
     f_passed_rows: list[dict[str, Any]] = []
     f_pending_indices: list[int] = []
     e_passed_rows: list[dict[str, Any]] = []
@@ -2907,11 +2756,9 @@ def compute_parametric_recommendations(
     formal_verified_pareto_indices = _fine_front(f_passed_rows)
     exploration_verified_pareto_indices = _fine_front(e_passed_rows)
 
-    # Active priority pool: F whenever F has any passed or pending point; else E.
     formal_is_priority = bool(f_passed_rows or f_pending_indices)
     priority_has_pending = bool(f_pending_indices) if formal_is_priority else bool(e_pending_indices)
 
-    # Three strictly mutually exclusive coverage states (Plan Rev 2.1 M1).
     if not any_checked:
         verification_coverage = 'none'
     elif priority_has_pending:
@@ -2919,18 +2766,15 @@ def compute_parametric_recommendations(
     else:
         verification_coverage = 'complete'
 
-    # Formal-first recommendation track and verified/recommended index sets (Plan section 3.1).
     if f_passed_rows:
         recommendation_track = 'formal'
         verified_pareto_indices = list(formal_verified_pareto_indices)
         recommended_indices = list(formal_verified_pareto_indices)
     elif f_pending_indices:
-        # Formal candidates still pending: strictly forbid issuing exploration recommendation.
         recommendation_track = 'pending_fine_check' if (not fine_check_enabled and not any_checked) else 'not_final_checked'
         verified_pareto_indices = []
         recommended_indices = []
     elif e_passed_rows:
-        # F is empty or completely checked with 0 passing; E has >= 1 verified passing design.
         recommendation_track = 'exploration'
         verified_pareto_indices = list(exploration_verified_pareto_indices)
         recommended_indices = list(exploration_verified_pareto_indices)
@@ -2992,13 +2836,11 @@ def compute_parametric_recommendations(
         'point_statuses': point_status,
     }
 
-
 def expected_study_recommendation_summary(
     record: Mapping[str, Any],
     *,
     fine_check_config: Mapping[str, Any] | None = None,
 ) -> dict[str, Any]:
-    """Return the canonical recommendation summary shared by publish, resume, audit, load, and export."""
     fc_cfg = fine_check_config if fine_check_config is not None else record.get('fine_check_config')
     enabled = (
         bool(fc_cfg['enabled'])
@@ -3024,15 +2866,10 @@ def expected_study_recommendation_summary(
         summary['recommended_indices'] = []
     return summary
 
-
 def _auto_budget_state(
     record: Mapping[str, Any],
     cfg: Mapping[str, Any] | None,
 ) -> tuple[int, int, int, int]:
-    """Return (auto_attempted, auto_flips, allowed_total, max_checks) across the entire study.
-
-    Each automatic deferral consumes one automatic attempt and adds zero flips and zero extra budget.
-    """
     fine_checks = record.get('fine_checks')
     fc_map: Mapping[str, Any] = fine_checks if isinstance(fine_checks, Mapping) else {}
     deferrals = record.get('auto_fine_check_deferrals')
@@ -3056,14 +2893,12 @@ def _auto_budget_state(
     allowed_total = min(k_fine + min(auto_flips, max_extra), max_checks)
     return auto_attempted, auto_flips, allowed_total, max_checks
 
-
 def apply_parametric_recommendations(
     record: dict[str, Any],
     *,
     fine_check_enabled: bool | None = None,
     fine_check_config: Mapping[str, Any] | None = None,
 ) -> dict[str, Any]:
-    """Update record in place with recomputed coverage, track, four index sets, and row statuses."""
     if fine_check_enabled is not None and fine_check_config is None:
         base_cfg = record.get('fine_check_config')
         if isinstance(base_cfg, Mapping):
@@ -3110,9 +2945,7 @@ def apply_parametric_recommendations(
     record.update(summary)
     return summary
 
-
 def _exact_values_equal(a: Any, b: Any) -> bool:
-    """Compare nested JSON-like ranking values with strict types and exact float equality."""
     if type(a) is bool or type(b) is bool:
         return type(a) is type(b) and a == b
     if isinstance(a, (int, float)) and isinstance(b, (int, float)):
@@ -3130,9 +2963,7 @@ def _exact_values_equal(a: Any, b: Any) -> bool:
         return all(_exact_values_equal(x, y) for x, y in zip(a, b))
     return a == b
 
-
 def _values_close(a: Any, b: Any, *, rel_tol: float = 1e-12, abs_tol: float = 1e-15) -> bool:
-    """Compare nested JSON-like values with exact structural checks and tight float tolerance."""
     if type(a) is bool or type(b) is bool:
         return type(a) is type(b) and a == b
     if isinstance(a, (int, float)) and isinstance(b, (int, float)):
@@ -3149,7 +2980,6 @@ def _values_close(a: Any, b: Any, *, rel_tol: float = 1e-12, abs_tol: float = 1e
             return False
         return all(_values_close(x, y, rel_tol=rel_tol, abs_tol=abs_tol) for x, y in zip(a, b))
     return a == b
-
 
 _FINE_CHECK_ENTRY_MIRROR_KEYS = (
     'design_index',
@@ -3196,9 +3026,7 @@ _DEFERRAL_ENTRY_MIRROR_KEYS = (
     'coarse_summary',
 )
 
-
 def _check_frozen_matches_record(frozen: Mapping[str, Any], record: Mapping[str, Any]) -> None:
-    """Verify immutable study inputs in optimization-input.json match optimization.json."""
     _validate_saved_parametric_policy(record, 'optimization.json')
     for key in (
         'format',
@@ -3243,9 +3071,7 @@ def _check_frozen_matches_record(frozen: Mapping[str, Any], record: Mapping[str,
         if not _values_close(rec_conds, frz_conds):
             raise FineCheckEvidenceError('optimization.json.conditions disagrees with frozen optimization-input.json')
 
-
 def _summarize_drag_sources_from_policy_rows(policy_rows: Sequence[Mapping[str, Any]]) -> dict[str, Any]:
-    """Aggregate per-side drag sources across condition rows matching parametric_optimizer."""
     summary: dict[str, Any] = {}
     for side in ('A', 'B'):
         entries: list[dict[str, Any]] = []
@@ -3267,12 +3093,10 @@ def _summarize_drag_sources_from_policy_rows(policy_rows: Sequence[Mapping[str, 
         summary[side] = merged
     return summary
 
-
 def _consecutive_failure_streak(
     history: Sequence[Mapping[str, Any]],
     max_consecutive_failures: int = DEFAULT_CONSECUTIVE_FAILURE_STOP,
 ) -> tuple[int, int | None]:
-    """Return trailing failure streak and first design index reaching max_consecutive_failures."""
     streak = 0
     first_k_stop_idx: int | None = None
     for idx, row in enumerate(history):
@@ -3284,13 +3108,11 @@ def _consecutive_failure_streak(
             streak = 0
     return streak, first_k_stop_idx
 
-
 def _bo_has_two_distinct_usable_initial_designs(
     history: Sequence[Mapping[str, Any]],
     n_init: int,
     space_dim: int,
 ) -> bool:
-    """Return True iff the initial prefix has at least two distinct completed designs."""
     initial_rows = [
         row for row in history[:n_init]
         if isinstance(row, Mapping) and row.get('status') == 'completed' and 'x_decision' in row
@@ -3299,7 +3121,6 @@ def _bo_has_two_distinct_usable_initial_designs(
         return False
     x_init = np.asarray([row['x_decision'] for row in initial_rows], dtype=np.float64).reshape(-1, space_dim)
     return int(np.unique(x_init, axis=0).shape[0]) >= 2
-
 
 def validate_exhaustion_preconditions(
     record: Mapping[str, Any],
@@ -3312,7 +3133,6 @@ def validate_exhaustion_preconditions(
     max_consecutive_failures: int,
     space_dim: int,
 ) -> list[str]:
-    """Validate that a candidate_pool_exhausted study was eligible to enter that proposal."""
     errors: list[str] = []
     history = record.get('history')
     if not isinstance(history, list):
@@ -3343,9 +3163,7 @@ def validate_exhaustion_preconditions(
             )
     return errors
 
-
 def _validate_stage_rejection_counts(raw: Any, label: str) -> dict[str, int]:
-    """Validate a 5-stage Layer 1 rejection_counts mapping of non-negative integers."""
     if not isinstance(raw, Mapping):
         raise ValueError(f'{label}: rejection_counts must be a mapping')
     expected_keys = set(PRESCREEN_REJECTION_STAGES)
@@ -3359,7 +3177,6 @@ def _validate_stage_rejection_counts(raw: Any, label: str) -> dict[str, int]:
         out[stage] = val
     return out
 
-
 def validate_analytic_prescreen_record(
     record: Mapping[str, Any],
     *,
@@ -3372,7 +3189,6 @@ def validate_analytic_prescreen_record(
     history: Sequence[Mapping[str, Any]] | None = None,
     n_init: int | None = None,
 ) -> list[str]:
-    """Validate analytic_prescreen schema, stage counts, round sums, and exhaustion preconditions."""
     errors: list[str] = []
     ps = record.get('analytic_prescreen')
     is_exhausted = stop_reason == 'candidate_pool_exhausted'
@@ -3755,7 +3571,6 @@ def validate_analytic_prescreen_record(
             )
     return errors
 
-
 def _verify_proposal_sequence_and_counts(
     frozen: Mapping[str, Any],
     record: Mapping[str, Any],
@@ -3764,7 +3579,6 @@ def _verify_proposal_sequence_and_counts(
     allow_incomplete_study: bool,
     allow_pre_4d_archive: bool = False,
 ) -> list[str]:
-    """Bind history rows to initial_designs, proposals, directories, counts, and legal early stop."""
     errors: list[str] = []
     history = record.get('history')
     if not isinstance(history, list):
@@ -3963,7 +3777,6 @@ def _verify_proposal_sequence_and_counts(
 
     return errors
 
-
 def _audit_single_fine_check_dir(
     *,
     root: Path,
@@ -3979,7 +3792,6 @@ def _audit_single_fine_check_dir(
     raw_coarse_ev: Mapping[str, Any],
     allow_pre_4d_archive: bool = False,
 ) -> None:
-    """Recompute and verify all fields of one fine_check.json against its on-disk coarse/fine batches."""
     if not isinstance(fc_doc, Mapping) or fc_doc.get('format') != FINE_CHECK_FORMAT:
         raise FineCheckEvidenceError(f'design {idx}: unsupported fine_check.json format')
     if fc_doc.get('design_index') != idx:
@@ -4221,15 +4033,12 @@ def _audit_single_fine_check_dir(
                 f'design {idx}: fine_check.json rounding.{dkey} disagrees with recomputed objectives'
             )
 
-
 def _enforce_water_prop_ceiling(frozen: Mapping[str, Any] | None, space: ParametricSpace) -> bool:
-    """Return True when water property within_margin (>363.15 K) is rejected under strict extrap policy."""
     if isinstance(frozen, Mapping):
         l1 = frozen.get('layer1_prescreen_policy')
         if isinstance(l1, Mapping) and isinstance(l1.get('effective_preparation_extrap_allow'), bool):
             return not l1['effective_preparation_extrap_allow']
     return not resolve_preparation_extrap_allow(space.base_config)
-
 
 def _audit_single_deferral_dir(
     *,
@@ -4248,7 +4057,6 @@ def _audit_single_deferral_dir(
     enforce_prop_ceiling: bool | None = None,
     deferral_revision: int | None = None,
 ) -> None:
-    """Recompute and verify all fields of one deferral.json against its on-disk rounded-coarse batch."""
     if not isinstance(def_doc, Mapping) or def_doc.get('format') != DEFERRAL_FORMAT:
         raise FineCheckEvidenceError(f'design {idx}: unsupported deferral.json format')
     if def_doc.get('design_index') != idx:
@@ -4363,7 +4171,6 @@ def _audit_single_deferral_dir(
     if _rounding_coarse_flip_reasons(raw_coarse_ev, rounded_coarse_ev):
         raise FineCheckEvidenceError(f'design {idx}: deferral must not hide rounded-coarse flip')
 
-    # Recompute water subcooling margins from saved results.h5 whenever present on disk.
     for c_row in (rounded_coarse_ev['batch_doc'].get('conditions') or ()):
         if not isinstance(c_row, Mapping):
             continue
@@ -4430,7 +4237,6 @@ def _audit_single_deferral_dir(
         if saved_rounding.get(dkey) is not None:
             raise FineCheckEvidenceError(f'design {idx}: deferral must not carry rounding.{dkey}')
 
-
 def _audit_failed_batch_conditions(
     batch_dir: Path,
     b_doc: Mapping[str, Any],
@@ -4445,7 +4251,6 @@ def _audit_failed_batch_conditions(
     label: str,
     check_files: bool = True,
 ) -> None:
-    """Audit terminal condition rows of a failed or incomplete batch for claim_fields and eligibility integrity."""
     cond_rows = b_doc.get('conditions')
     if not isinstance(cond_rows, list):
         raise FineCheckEvidenceError(f'{label}: batch.json missing conditions list')
@@ -4519,7 +4324,6 @@ def _audit_failed_batch_conditions(
                 elif metrics_rel is not None and metrics_rel != '':
                     raise FineCheckEvidenceError(f'{c_label}: invalid metrics_file value {metrics_rel!r}')
 
-
 def _verify_coarse_history_rows(
     root: Path,
     record: Mapping[str, Any],
@@ -4531,7 +4335,6 @@ def _verify_coarse_history_rows(
     allow_incomplete_study: bool,
     allow_pre_4d_archive: bool = False,
 ) -> tuple[dict[int, dict[str, Any]], list[str]]:
-    """Audit every coarse history row on disk so unchecked formal candidates cannot be hidden or tampered."""
     history = record.get('history')
     if not isinstance(history, list):
         return {}, ['optimization.json history must be a list']
@@ -4769,7 +4572,6 @@ def _verify_coarse_history_rows(
 
     return coarse_ev_by_idx, errors
 
-
 def audit_fine_check_evidence(
     study_dir: str | Path,
     record: Mapping[str, Any],
@@ -4779,11 +4581,6 @@ def audit_fine_check_evidence(
     allow_incomplete_study: bool = False,
     allow_pre_4d_archive: bool = False,
 ) -> dict[str, Any]:
-    """Verify frozen inputs, every coarse history row, every fine check, deferrals, and top-level summaries on disk.
-
-    Never skips auditing when ``fine_checks`` is empty. Raises FineCheckEvidenceError when
-    strict=True and any evidence is missing, corrupt, or tampered.
-    """
     root = Path(study_dir).resolve()
     errors: list[str] = []
     checked: list[int] = []
@@ -4950,7 +4747,6 @@ def audit_fine_check_evidence(
                 raw_coarse_ev=coarse_ev_by_idx[idx],
                 allow_pre_4d_archive=allow_pre_4d_archive,
             )
-            # Bind optimization.json fine_checks[idx] strictly (exact match) to audited fine_check.json.
             for mkey in _FINE_CHECK_ENTRY_MIRROR_KEYS:
                 if entry.get(mkey) != fc_doc.get(mkey):
                     raise FineCheckEvidenceError(
@@ -4970,7 +4766,6 @@ def audit_fine_check_evidence(
                     raise FineCheckEvidenceError(
                         f'design {idx}: optimization.json fine_checks.water_subcooling_margin disagrees with audited fine_check.json'
                     )
-            # Bind history[idx] mirror fields strictly (exact match) to audited fine_check.json.
             if row.get('point_verification_status') != fc_doc['point_verification_status']:
                 raise FineCheckEvidenceError(
                     f'design {idx}: history.point_verification_status disagrees with audited fine_check.json'
@@ -5014,7 +4809,6 @@ def audit_fine_check_evidence(
         except Exception as exc:
             errors.append(str(exc))
 
-    # Audit every automatic water-subcooling deferral record on disk.
     for key, entry in deferrals.items():
         if not isinstance(key, str) or not key.isdigit():
             errors.append(f'invalid auto_fine_check_deferrals key: {key!r}')
@@ -5103,7 +4897,6 @@ def audit_fine_check_evidence(
         except Exception as exc:
             errors.append(str(exc))
 
-    # Reject any unchecked history row claiming fine-check status or fine-check fields.
     for idx, row in by_idx.items():
         if row.get('status') != 'completed' or str(idx) in fine_checks:
             continue
@@ -5114,7 +4907,6 @@ def audit_fine_check_evidence(
             if row.get(stray_key) is not None:
                 errors.append(f'design {idx}: unchecked history row carries unexpected {stray_key}')
 
-    # Validate unique continuous revision sequence across fine_checks and auto_fine_check_deferrals (1..N).
     n_events = len(fine_checks) + len(deferrals)
     if 'recommendation_revision' in record or n_events > 0:
         rec_rev = record.get('recommendation_revision')
@@ -5140,7 +4932,6 @@ def audit_fine_check_evidence(
                 f'published_revision values {sorted(pub_revs)!r} must form a unique continuous sequence 1..{n_events}'
             )
 
-    # Validate study-wide automatic fine-check budget, normalized config, and tolerance consistency.
     fc_cfg_saved = record.get('fine_check_config')
     frozen_fc_raw = frozen.get('fine_check')
     if allow_pre_4d_archive and any(isinstance(c, Mapping) and 'fine_dp_metric_tol' in c for c in (fc_cfg_saved, frozen_fc_raw)):
@@ -5178,7 +4969,6 @@ def audit_fine_check_evidence(
             f'(allowed={allowed_total}, cap={MAX_AUTO_FINE_CHECKS})'
         )
 
-    # Validate top-level recommendation summary fields directly from audited per-point evidence.
     rec_summary: dict[str, Any] | None = None
     if not errors:
         try:
@@ -5263,10 +5053,8 @@ def audit_fine_check_evidence(
         'recommendation_summary': rec_summary,
     }
 
-
 @contextmanager
 def _acquire_study_lock(study_dir: Path, *, timeout_s: float = 15.0):
-    """Acquire an exclusive lock on study_dir/.tm1-study.lock with bounded retry."""
     lock_path = study_dir / '.tm1-study.lock'
     deadline = monotonic() + timeout_s
     while True:
@@ -5279,13 +5067,7 @@ def _acquire_study_lock(study_dir: Path, *, timeout_s: float = 15.0):
                 raise
             sleep(0.05)
 
-
 def _snapshot_study_readonly_to_staging(source_dir: Path, destination_dir: Path) -> tuple[Path, Path]:
-    """Copy a saved study read-only into a sibling staging dir without writing to source_dir.
-
-    Verifies that optimization-input.json and optimization.json bytes do not change across the
-    copy so the staged snapshot is consistent, and never creates destination_dir until publish.
-    """
     src = source_dir.resolve(strict=True)
     dst = _outside_saved_search(src, destination_dir, 'the fine-check output directory must be outside the source study')
     if dst.exists():
@@ -5320,9 +5102,7 @@ def _snapshot_study_readonly_to_staging(source_dir: Path, destination_dir: Path)
         shutil.rmtree(stage_dir, ignore_errors=True)
         raise
 
-
 def _publish_staged_study_dir(stage_dir: Path, target_dir: Path, control: RunControl) -> None:
-    """Atomically publish a staged output_dir study after a final cancellation check."""
     control.check_cancelled()
     lock_file = stage_dir / '.tm1-study.lock'
     if lock_file.exists():
@@ -5334,11 +5114,9 @@ def _publish_staged_study_dir(stage_dir: Path, target_dir: Path, control: RunCon
         raise FileExistsError(f'The fine-check output directory exists: {target_dir}')
     os.replace(stage_dir, target_dir)
 
-
 def _check_pause(pause_check, study_dir: Path) -> None:
     if pause_check is not None and pause_check():
         raise PausedRun(study_dir / 'optimization.json')
-
 
 def _run_single_point_solve(
     *,
@@ -5365,10 +5143,6 @@ def _run_single_point_solve(
     water_bias_source_indices: Sequence[int] = (),
     enforce_water_prop_ceiling: bool | None = None,
 ) -> tuple[Path, dict[str, Any], str, bool]:
-    """Run one single-point fine check with manufacturable rounding in an isolated staging directory.
-
-    Returns ``(staging_dir, record_dict, record_sha256, is_deferred)``.
-    """
     control.check_cancelled()
     _check_pause(pause_check, study_dir)
     coarse_dir = study_dir / row['directory']
@@ -5576,7 +5350,6 @@ def _run_single_point_solve(
             record_sha = _sha256_file(record_path)
             return staging_dir, fc_record, record_sha, False
 
-        # Priority (c): clean rounded_coarse on a Tier-1 water candidate that drops below active Tier-1 bounds.
         if allow_water_subcooling_deferral and water_pairs:
             enforce_prop = (not resolve_preparation_extrap_allow(space.base_config)
                             if enforce_water_prop_ceiling is None else bool(enforce_water_prop_ceiling))
@@ -5750,7 +5523,6 @@ def _run_single_point_solve(
         shutil.rmtree(staging_dir, ignore_errors=True)
         raise
 
-
 def _check_study_tolerance_consistency(
     record: Mapping[str, Any],
     frozen: Mapping[str, Any],
@@ -5758,7 +5530,6 @@ def _check_study_tolerance_consistency(
     req_tol: float,
     req_dp_tol: float,
 ) -> None:
-    """Reject a fine-check request whose tolerances differ from the study's stored config or committed checks."""
     raw_stored = record.get('fine_check_config')
     if raw_stored is None:
         raw_stored = frozen.get('fine_check')
@@ -5783,7 +5554,6 @@ def _check_study_tolerance_consistency(
                 f'differs; a new study is needed for a different tolerance'
             )
 
-
 def _commit_staged_fine_check(
     study_dir: Path,
     design_index: int,
@@ -5799,7 +5569,6 @@ def _commit_staged_fine_check(
     time_to_first_verified_s: float | None = None,
     auto_fine_check_elapsed_s: float | None = None,
 ) -> dict[str, Any]:
-    """Commit one staged fine-check result under exclusive lock with full disk re-verification."""
     input_path = study_dir / 'optimization-input.json'
     report_path = study_dir / 'optimization.json'
     final_rel = Path(str(fc_record['directory']))
@@ -5823,14 +5592,12 @@ def _commit_staged_fine_check(
                     f'fine checks require a completed parametric study, got status={latest_record.get("status")!r}'
                 )
 
-            # Reject any concurrent tamper of frozen inputs or coarse history.
             current_fp = _study_coarse_fingerprint(input_path, latest_record)
             if current_fp != base_fingerprint:
                 raise FineCheckEvidenceError(
                     'concurrent tamper detected in optimization-input.json or coarse history before fine-check commit'
                 )
 
-            # Audit all coarse rows and existing committed fine checks before publishing.
             audit_fine_check_evidence(study_dir, latest_record, frozen=frozen, strict=True)
 
             current_rev = int(latest_record.get('recommendation_revision', 0))
@@ -5854,7 +5621,6 @@ def _commit_staged_fine_check(
                 req_tol=float(fc_record['fine_metric_tol']),
                 req_dp_tol=float(fc_record['fine_dp_metric_tol']),
             )
-            # Enforce study-wide automatic budget and on-disk config consistency under lock before publishing.
             if fc_record.get('trigger') == 'automatic':
                 on_disk_cfg_raw = latest_record.get('fine_check_config')
                 on_disk_cfg = normalize_fine_check_config(on_disk_cfg_raw) if on_disk_cfg_raw is not None else None
@@ -5874,7 +5640,6 @@ def _commit_staged_fine_check(
                         f'({auto_attempted}/{allowed_total}, cap={MAX_AUTO_FINE_CHECKS})'
                     )
 
-            # Re-verify staged evidence from disk against frozen inputs and coarse batch before publish.
             space, requirements, policy, expected_cids = _reconstruct_space_and_policy(
                 frozen, check_runtime_extrap_drift=True,
             )
@@ -5909,7 +5674,6 @@ def _commit_staged_fine_check(
                 raw_coarse_ev=raw_coarse_ev,
             )
 
-            # Final cancellation/pause check inside the exclusive lock immediately before atomic commit.
             control.check_cancelled()
             _check_pause(pause_check, study_dir)
 
@@ -5956,8 +5720,6 @@ def _commit_staged_fine_check(
             apply_parametric_recommendations(latest_record)
             payload_text = json.dumps(latest_record, ensure_ascii=False, allow_nan=False, indent=2) + '\n'
 
-            # Move unique-named staging directory into place, then atomically replace optimization.json.
-            # If writing optimization.json fails, remove the newly moved directory so retry is clean.
             os.replace(staging_dir, final_dir)
             try:
                 write_text(report_path, payload_text)
@@ -5969,7 +5731,6 @@ def _commit_staged_fine_check(
         if staging_dir.exists():
             shutil.rmtree(staging_dir, ignore_errors=True)
 
-
 def _select_next_auto_candidate(
     rec: Mapping[str, Any],
     space: ParametricSpace,
@@ -5979,7 +5740,6 @@ def _select_next_auto_candidate(
     verified_water_margins: Mapping[int, Mapping[str, Any] | None] | None = None,
     enforce_water_prop_ceiling: bool | None = None,
 ) -> tuple[int | None, bool]:
-    """Select the next automatic fine-check design index and report whether another Tier-1 candidate remains."""
     history = rec.get('history') or ()
     fine_checks = rec.get('fine_checks') or {}
     deferrals = rec.get('auto_fine_check_deferrals') or {}
@@ -6100,10 +5860,6 @@ def _select_next_auto_candidate(
             return None, False
 
         if tier2_unchecked:
-            # Group all non-deferred Tier-2 front members (retaining already-passed Tier-2 points)
-            # by priority: worst predicted headroom descending first, missing water data strictly last.
-            # Within the highest-priority group with unchecked members, rank representatives with
-            # actual remaining K_target = k_fine - higher_passed so PR 4c representative order holds on ties.
             groups: dict[tuple[int, float], list[int]] = {}
             for idx in sorted(tier2_passed | set(tier2_unchecked)):
                 hr = raw_headroom_by_idx[idx]
@@ -6125,9 +5881,6 @@ def _select_next_auto_candidate(
                 for idx in reps:
                     if str(idx) not in fine_checks and idx not in deferred_set:
                         return idx, False
-                # No new representative remains in this priority group (e.g., an unchecked point shares
-                # the same deduplicated (U, R) with an already-passed member of this group). Subtract
-                # only the actual passed count from this group and continue to lower-priority groups.
                 higher_passed += sum(1 for i in g_members if i in tier2_passed)
                 continue
             return None, False
@@ -6144,7 +5897,6 @@ def _select_next_auto_candidate(
         return _pick_from_pool(e_active, e_passed_set)
     return None, False
 
-
 def _commit_staged_deferral(
     study_dir: Path,
     design_index: int,
@@ -6159,7 +5911,6 @@ def _commit_staged_deferral(
     budget_cfg: Mapping[str, Any] | None = None,
     auto_fine_check_elapsed_s: float | None = None,
 ) -> dict[str, Any]:
-    """Commit one staged automatic water-subcooling deferral under exclusive lock."""
     input_path = study_dir / 'optimization-input.json'
     report_path = study_dir / 'optimization.json'
     final_rel = Path(str(def_record['directory']))
@@ -6325,7 +6076,6 @@ def _commit_staged_deferral(
         if staging_dir.exists():
             shutil.rmtree(staging_dir, ignore_errors=True)
 
-
 def verify_parametric_design(
     study_dir: str | Path,
     design_index: int,
@@ -6340,13 +6090,6 @@ def verify_parametric_design(
     workers: int | None = None,
     on_update=None,
 ) -> dict[str, Any]:
-    """Run an on-demand single-point fine-grid check and publish atomically.
-
-    If ``output_dir`` is given, opens ``study_dir`` strictly read-only, stages a consistent snapshot
-    in a sibling staging directory, and atomically moves it to ``output_dir`` only on final success.
-    Otherwise updates ``study_dir`` in place under an exclusive lock with tamper, cancellation, and
-    late-result revision protection.
-    """
     reject_boolean(design_index)
     if type(design_index) is not int or design_index < 0:
         raise ValueError(f'design_index must be an integer >= 0, got {design_index!r}')
@@ -6359,7 +6102,6 @@ def verify_parametric_design(
     control.check_cancelled()
 
     source_dir = Path(study_dir).resolve(strict=True)
-    # Fail fast before staging, locking, writing, or solving if runtime extrap policy drifted.
     src_input_path = source_dir / 'optimization-input.json'
     if src_input_path.is_file():
         src_frozen = json.loads(src_input_path.read_text(encoding='utf-8'))
@@ -6428,7 +6170,6 @@ def verify_parametric_design(
             shutil.rmtree(stage_dir, ignore_errors=True)
             raise
 
-    # In-place update: read snapshot under brief lock, solve in isolated staging dir, commit under lock.
     with _acquire_study_lock(source_dir):
         input_path = source_dir / 'optimization-input.json'
         report_path = source_dir / 'optimization.json'
@@ -6491,7 +6232,6 @@ def verify_parametric_design(
         control=control,
     )
 
-
 def run_automatic_fine_checks(
     study_dir: str | Path,
     *,
@@ -6504,11 +6244,6 @@ def run_automatic_fine_checks(
     pause_check=None,
     _progress: dict[str, Any] | None = None,
 ) -> dict[str, Any]:
-    """Run formal-first automatic fine checks (study-wide budget <= k_fine + max_extra <= 5).
-
-    If ``output_dir`` is given, opens ``study_dir`` strictly read-only, stages in a sibling
-    directory, and publishes ``output_dir`` atomically only when finished cleanly.
-    """
     cfg = normalize_fine_check_config(fine_check) if fine_check is not None else default_fine_check_config(enabled=True)
     assert cfg is not None
     if expected_revision is not None:
@@ -6519,7 +6254,6 @@ def run_automatic_fine_checks(
 
     source_dir = Path(study_dir).resolve(strict=True)
     _check_pause(pause_check, source_dir)
-    # Fail fast before staging, locking, writing, or solving if runtime extrap policy drifted.
     src_input_path = source_dir / 'optimization-input.json'
     if src_input_path.is_file():
         src_frozen = json.loads(src_input_path.read_text(encoding='utf-8'))
@@ -6534,7 +6268,6 @@ def run_automatic_fine_checks(
         work_dir = source_dir
 
     try:
-        # Validate, check expected_revision and budget compatibility, then persist normalized fine_check_config under lock.
         with _acquire_study_lock(work_dir):
             control.check_cancelled()
             _check_pause(pause_check, work_dir)
@@ -6563,7 +6296,6 @@ def run_automatic_fine_checks(
                 raise StaleRecommendationError(
                     f'expected revision {expected_revision}, but study is already at revision {current_rev}'
                 )
-            # Reject tolerance drift and budget shrinkage below already recorded checks before any write.
             _check_study_tolerance_consistency(
                 latest, frozen, req_tol=float(cfg['fine_metric_tol']), req_dp_tol=float(cfg['fine_dp_metric_tol']),
             )
@@ -6688,7 +6420,6 @@ def run_automatic_fine_checks(
                 _progress['revision'] = int(latest.get('recommendation_revision', 0))
                 _progress['fine_check_config'] = deepcopy(latest.get('fine_check_config'))
 
-        # Record final automatic elapsed time under lock without clobbering any newer concurrent commit.
         with _acquire_study_lock(work_dir):
             control.check_cancelled()
             _check_pause(pause_check, work_dir)

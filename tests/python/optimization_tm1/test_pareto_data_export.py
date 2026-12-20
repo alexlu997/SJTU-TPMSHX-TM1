@@ -1,4 +1,3 @@
-"""Native objective exports preserve plotted values and incomplete-run status."""
 import csv
 from copy import deepcopy
 
@@ -6,7 +5,6 @@ from openpyxl import load_workbook
 import pytest
 
 from tm1.applications.optimization.pareto_io import export_pareto_data
-
 
 @pytest.fixture
 def report():
@@ -19,7 +17,6 @@ def report():
                     dict(index=2, status='completed', directory='design_0002',
                          objectives=dict(pressure_ratio=.7, heat_gain_percent=3.))],
                 pareto_indices=[2])
-
 
 def test_csv_and_workbook_reproduce_plot_and_keep_ids(report, tmp_path):
     before = deepcopy(report)
@@ -47,7 +44,6 @@ def test_csv_and_workbook_reproduce_plot_and_keep_ids(report, tmp_path):
         workbook.close()
     assert report == before
 
-
 @pytest.mark.parametrize('damage', ['nonfinite', 'failed_front', 'empty'])
 def test_invalid_observation_does_not_replace_an_export(report, tmp_path, damage):
     path = tmp_path / 'points.csv'
@@ -61,7 +57,6 @@ def test_invalid_observation_does_not_replace_an_export(report, tmp_path, damage
     with pytest.raises(ValueError):
         export_pareto_data(report, path)
     assert path.read_text() == 'previous export'
-
 
 def test_failed_workbook_write_keeps_existing_file(report, tmp_path, monkeypatch):
     from openpyxl import Workbook

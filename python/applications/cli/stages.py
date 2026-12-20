@@ -1,4 +1,3 @@
-"""Independent prepare/solve/postprocess file stages and their composition."""
 import argparse
 from contextlib import contextmanager, ExitStack
 from pathlib import Path
@@ -9,7 +8,6 @@ from tm1.file_io.output_lock import check_saved_run, OutputDirectoryBusy, SavedR
 from tm1.run_control.cancellation import CancelledError
 from tm1.run_control.paused_run import PausedRun
 from tm1.applications.cli.cli_options import add_run_control_arguments, run_control_from_args
-
 
 def _check_input_outputs(parser, args):
     inputs, outputs = [args.input], [args.output]
@@ -33,7 +31,6 @@ def _check_input_outputs(parser, args):
     except SavedRunDirectory as error:
         parser.error(str(error))
 
-
 @contextmanager
 def _pause_on_interrupt():
     pause = threading.Event()
@@ -47,7 +44,6 @@ def _pause_on_interrupt():
         yield pause.is_set
     finally:
         signal.signal(signal.SIGINT, previous)
-
 
 def _run(args, control, parser):
     from tm1.applications.protocol.catalog import Catalog
@@ -80,7 +76,6 @@ def _run(args, control, parser):
         summary = outcome['summary']
         print('design = ' + summary['design'])
         return 0 if summary['converged'] and not summary['missing_metrics'] else 2
-
 
 def main(argv=None):
     parser = argparse.ArgumentParser(prog='main.py')

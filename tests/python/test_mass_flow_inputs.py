@@ -1,4 +1,3 @@
-"""Authoritative inlet flow survives geometry edits, files and GUI handoff."""
 from dataclasses import asdict, replace
 
 import pytest
@@ -11,13 +10,11 @@ from tm1.preprocess.api import (
 from tm1.preprocess.inlet_flow import total_inlet_mass_capacity
 from tests.python.gui_io_support import win as win
 
-
 def _config():
     return ComputeConfig(geometry=GeometryConfig(Lz_m=.042),
         solver=SolverConfig(Nx=6, Ny=5, Nz=3),
         fluid_A=FluidConfig(type='air', u_mps=8., T_in_K=400., P_in_Pa=130000.),
         fluid_B=FluidConfig(type='water', u_mps=.05, T_in_K=300., P_in_Pa=150000.))
-
 
 def test_saturated_co2_inlet_capacity_preserves_cause_in_both_dimensions():
     cfg = _config()
@@ -28,7 +25,6 @@ def test_saturated_co2_inlet_capacity_preserves_cause_in_both_dimensions():
         cause = caught.value.__cause__
         assert type(cause) is ValueError
         assert str(cause) == 'No outputs were able to be calculated'
-
 
 @pytest.mark.parametrize('side', ['A', 'B'])
 def test_mixed_flow_input_resolves_before_speed_validation_and_replays(tmp_path, side):
@@ -60,7 +56,6 @@ def test_mixed_flow_input_resolves_before_speed_validation_and_replays(tmp_path,
         assert loaded.parameters['inlet_inputs'][side]['mass_flow_kg_s'] == target
     assert asdict(cfg) == original
 
-
 @pytest.mark.parametrize('bad', [0., -1., float('nan'), float('inf'), True, '0.01'])
 def test_bad_target_rejected_before_geometry_preparation(monkeypatch, bad):
     from tm1.preprocess.three_d import preparation
@@ -69,7 +64,6 @@ def test_bad_target_rejected_before_geometry_preparation(monkeypatch, bad):
     cfg.fluid_A = replace(cfg.fluid_A, mass_flow_kg_s=bad)
     with pytest.raises(ValueError, match='mass_flow_kg_s'):
         prepare_case(cfg, case_id='invalid')
-
 
 def test_resolved_speed_still_enforces_experimental_calibration(tmp_path):
     from tm1.file_io.config_io import load_config
@@ -85,7 +79,6 @@ def test_resolved_speed_still_enforces_experimental_calibration(tmp_path):
     with pytest.raises(ValueError, match='calibration'):
         prepare_case(loaded, case_id='outside-calibration')
 
-
 def test_explicit_batch_flow_overrides_stored_input_without_mutating_it():
     cfg = _config()
     cfg.fluid_A = replace(cfg.fluid_A, mass_flow_kg_s=.02)
@@ -96,7 +89,6 @@ def test_explicit_batch_flow_overrides_stored_input_without_mutating_it():
         fluid = case.config_snapshot['fluid_' + side]
         assert fluid['mass_flow_kg_s'] is None
         assert fluid['u_mps'] * total_inlet_mass_capacity(case.design_fields, case.parameters, case.grid, side) == pytest.approx(target, rel=1e-14)
-
 
 @pytest.fixture
 def mass_window(win):
@@ -110,7 +102,6 @@ def mass_window(win):
     for side in 'AB':
         getattr(win, 'combo_inlet_mode' + side).setCurrentIndex(0)
     return win
-
 
 def test_gui_mass_mode_autofill_save_and_single_condition_keep_target(mass_window, monkeypatch):
     from PySide6.QtWidgets import QMessageBox
@@ -153,7 +144,6 @@ def test_gui_mass_mode_autofill_save_and_single_condition_keep_target(mass_windo
     window.combo_dim.setCurrentIndex(0)
     assert config_from_window(window, strict=True).fluid_A.mass_flow_kg_s is None
     assert not window.le_uA.isReadOnly()
-
 
 def test_imported_optimization_flows_override_window_mass_input(mass_window):
     from tm1.applications.optimization.optimization_job import condition_inputs

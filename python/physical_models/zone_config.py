@@ -1,28 +1,3 @@
-"""
-zone_config.py — Zone-based domain partitioning for SJTU-TPMSHX
-
-Discrete zones belong to the full Compute path: preparation consumes a
-ZoneInputConfig from the GUI or saved configuration. The optimizer uses
-models.continuous_field.ContinuousFieldConfig for its continuous search space;
-the GUI's single-point zone card does not participate in that search.
-
-Defines discrete zones along the y-axis, each with independent TPMS
-parameters (L, t). Computes per-zone properties and builds per-cell
-arrays for use in solvers.
-
-Usage:
-    zc = ZoneConfig(
-        zones=[
-            Zone('inlet',  0.0, 0.2, L_mm=4, t_mm=0.4),
-            Zone('middle', 0.2, 0.8, L_mm=6, t_mm=0.3),
-            Zone('outlet', 0.8, 1.0, L_mm=4, t_mm=0.4),
-        ],
-        tpms_type='Diamond', k_s=15.0
-    )
-    zc.compute_properties(u_A=5.0, u_B=3.0, T_inA=400, T_inB=300, P_in=101325)
-    arrays = zc.build_structured_arrays(Nx=60, Ny=80, H=0.1)
-"""
-
 import numpy as np
 from tm1.run_control.logutil import format_zone_report as format_zone_report
 from dataclasses import dataclass, field
@@ -35,9 +10,7 @@ from tm1.run_control.logutil import get_logger
 
 _log = get_logger(__name__)
 
-
 def _geometry_fields(zone_id, cells, tpms_type, k_s):
-    """Scatter geometry-only zone values through the existing cell assignment."""
     values = [tpms_calc.geometry(tpms_type, cell, wall, k_s) for cell, wall in cells]
     fields = {
         key: np.asarray([item[prop] for item in values], dtype=np.float64)[zone_id]
@@ -49,10 +22,8 @@ def _geometry_fields(zone_id, cells, tpms_type, k_s):
         fields[key] = np.asarray([pair[index] for pair in cells], dtype=np.float64)[zone_id]
     return {'zone_id': zone_id, **fields}
 
-
 @dataclass
 class Zone:
-    """A single zone with its own TPMS geometry."""
     name: str
     y_frac_start: float      # 0.0 ~ 1.0
     y_frac_end: float
@@ -62,10 +33,8 @@ class Zone:
     props_A: dict = field(default_factory=dict)   # tpms_calc.compute() for fluid A
     props_B: dict = field(default_factory=dict)   # tpms_calc.compute() for fluid B
 
-
 @dataclass
 class ZoneConfig:
-    """Multi-zone domain configuration."""
     zones: List[Zone]
     tpms_type: str
     k_s: float                # solid conductivity [W/(m K)]
@@ -73,7 +42,6 @@ class ZoneConfig:
     # ── Validation ──────────────────────────────────────────────
 
     def validate(self):
-        """Check finite zone bounds cover [0, 1] without gaps or overlaps."""
         if not self.zones:
             raise ValueError("At least one zone is required")
         for zone in self.zones:
@@ -112,7 +80,6 @@ class ZoneConfig:
     def compute_properties(self, u_A: float, u_B: float,
                            T_inA: float, T_inB: float,
                            P_in: float = 101325.0, *, P_inB: float | None = None):
-        """Compute TPMS properties for each zone using tpms_calc.compute()."""
         self.validate()
         P_inB = P_in if P_inB is None else P_inB
         for z in self.zones:
@@ -125,19 +92,6 @@ class ZoneConfig:
 
     def build_structured_arrays(self, Nx: int, Ny: int, H: float,
                                 axis: str = 'y', *, dx_arr=None, dy_arr=None) -> dict:
-        """Build 2D per-cell property arrays for structured rectangular grid.
-
-        Parameters
-        ----------
-        Nx, Ny : grid cells in x and y
-        H      : domain size along partition axis [m]
-        axis   : 'y' or 'x' — which axis zones are defined along
-        dx_arr, dy_arr : actual cell widths [m]; None uses uniform centres.
-
-        Returns
-        -------
-        dict with 2D arrays (Nx, Ny) + 'axis' key.
-        """
         if not self.zones or not self.zones[0].props_A:
             raise RuntimeError("Call compute_properties() before building arrays.")
 
@@ -162,7 +116,6 @@ class ZoneConfig:
 
     def build_structured_geometry(self, Nx: int, Ny: int, H: float,
                                   axis: str = 'y', *, dx_arr=None, dy_arr=None) -> dict:
-        """Sample stripe geometry without evaluating velocity-dependent properties."""
         if axis not in ('x', 'y'):
             raise ValueError(f'Zone axis must be x or y, got {axis!r}')
         self.validate()
@@ -179,22 +132,6 @@ class ZoneConfig:
                           tpms_type, k_s,
                           u_A, u_B, T_inA, T_inB, P_in=101325.0,
                           dx_arr=None, dy_arr=None, *, P_inB=None):
-        """Build per-cell arrays from a list of 2D zone rectangles.
-
-        Parameters
-        ----------
-        Nx, Ny      : grid cells
-        grid_cells  : list of dict, each with keys:
-                      y0, y1 (frac 0~1), x0, x1 (frac 0~1), L (mm), t (mm)
-        tpms_type, k_s, u_A, u_B, T_inA, T_inB, P_in : physics params
-        dx_arr, dy_arr : optional 1D arrays (m) of actual cell widths for
-                         non-uniform grid. Length must equal Nx, Ny respectively.
-                         If None, uniform spacing is assumed.
-
-        Returns
-        -------
-        dict with 2D arrays (Nx, Ny).
-        """
         from . import tpms_calc
 
         # Compute properties for each unique (L, t)
@@ -224,7 +161,6 @@ class ZoneConfig:
     @staticmethod
     def build_grid_geometry(Nx, Ny, grid_cells, tpms_type, k_s,
                             dx_arr=None, dy_arr=None):
-        """Sample rectangle geometry with the normal builder's first-cell fallback."""
         # Collect unique y and x boundaries for visualization
         y_bounds = set()
         x_bounds = set()
@@ -250,13 +186,11 @@ class ZoneConfig:
     @staticmethod
     def single_zone(L_mm: float, t_mm: float,
                     tpms_type: str, k_s: float) -> 'ZoneConfig':
-        """Create a single-zone config covering the entire domain."""
         return ZoneConfig(
             zones=[Zone('uniform', 0.0, 1.0, L_mm, t_mm)],
             tpms_type=tpms_type,
             k_s=k_s,
         )
-
 
 # ===================================================================
 #  Zone statistics and post-processing
@@ -265,21 +199,6 @@ class ZoneConfig:
 def compute_zone_statistics(Ta, Tb, Ts, zone_id, zones,
                             u=None, v=None, P=None,
                             cell_area=None):
-    """Compute per-zone statistics from solution fields.
-
-    Parameters
-    ----------
-    Ta, Tb, Ts : arrays — temperature fields (1D or 2D)
-    zone_id    : array — zone index per cell (same shape as Ta)
-    zones      : list of Zone objects
-    u, v       : velocity arrays (optional)
-    P          : pressure array (optional)
-    cell_area  : array (same shape as Ta) — per-cell area for weighted stats
-
-    Returns
-    -------
-    list of dicts, one per zone.
-    """
     from tm1.cpp_interface import _native_result_balance as native
     Ta_flat = np.ravel(reject_boolean(Ta))
     Tb_flat = np.ravel(reject_boolean(Tb))

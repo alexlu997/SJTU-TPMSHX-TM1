@@ -1,4 +1,3 @@
-"""VTK rectilinear cell fields with physical axes and embedded metadata."""
 import io
 import json
 from pathlib import Path
@@ -9,7 +8,6 @@ import numpy as np
 from tm1.data_types.persistence_validation import validate_result
 from tm1.data_types.portable_data import mutable_data
 from tm1.file_io.text_file import write_text
-
 
 def export_vtk(result, path):
     validate_result(result)

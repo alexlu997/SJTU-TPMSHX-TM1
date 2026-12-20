@@ -1,5 +1,3 @@
-"""Actual water T/P boundaries; no solver or temporary-sweep acceptance."""
-
 import numpy as np
 import pytest
 import CoolProp.CoolProp as CP
@@ -7,7 +5,6 @@ import CoolProp.CoolProp as CP
 from tm1.physical_models.fluid_props import WaterStateError, check_water_state, get
 from tm1.physical_models import tpms_calc, tpms_props
 from tm1.run_control.run_warnings import warning_scope
-
 
 def test_saturation_bracket_and_pressurized_liquid():
     t = 380.0
@@ -19,18 +16,15 @@ def test_saturation_bracket_and_pressurized_liquid():
         check_water_state('water', t, psat)
     check_water_state('water', [372.0, 374.0, 380.0], 200000.0)
 
-
 @pytest.mark.parametrize('t,p', [(np.nan, 1e5), (300, 0), (300, np.inf),
                                  (700, 3e7), (300, 3e7), (260, 101325)])
 def test_unsupported_or_unconfirmed_state_rejected(t, p):
     with pytest.raises(WaterStateError):
         check_water_state('water', t, p)
 
-
 def test_high_pressure_liquid_is_not_mislabelled_supercritical_water():
     with pytest.raises(WaterStateError, match='high-pressure liquid.*unconfirmed'):
         check_water_state('water', 300, 3e7)
-
 
 @pytest.mark.parametrize('pressure', [101325.0, 200000.0])
 def test_melting_line_bracket(pressure):
@@ -40,7 +34,6 @@ def test_melting_line_bracket(pressure):
     check_water_state('water', tm + .001, pressure)
     with pytest.raises(WaterStateError, match='freezing'):
         check_water_state('water', tm - .001, pressure)
-
 
 def test_paired_arrays_and_model_values_unchanged():
     t = np.array([300.0, 380.0])
@@ -57,7 +50,6 @@ def test_paired_arrays_and_model_values_unchanged():
         check_water_state('water', t, p[::-1])
     with pytest.raises(WaterStateError):
         check_water_state('water', [300, 310], [1e5, 2e5, 3e5])
-
 
 def test_compute_guard_before_cache_and_warning_collection(monkeypatch):
     from tm1.physical_models import fluid_props
@@ -81,13 +73,6 @@ def test_compute_guard_before_cache_and_warning_collection(monkeypatch):
             tpms_calc.compute('Gyroid', 7., .6, .2, 400., 101325., 16., 'water')
     assert not records
 
-
-
-
-
-
-
-
 @pytest.mark.parametrize('bad', [420., np.nan])
 def test_water_error_reports_first_broadcast_cell(bad):
     with pytest.raises(WaterStateError) as error:
@@ -95,9 +80,6 @@ def test_water_error_reports_first_broadcast_cell(bad):
                           where='thermal return B')
     assert str(error.value).startswith(
         f'thermal return B: water index=(0, 1), T={bad:g} K, P_abs=200000 Pa:')
-
-
-
 
 @pytest.mark.parametrize('side', ['A', 'B'])
 @pytest.mark.parametrize('dimension', [2, 3])

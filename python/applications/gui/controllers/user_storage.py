@@ -1,4 +1,3 @@
-"""Desktop user files live outside the read-only application package."""
 from __future__ import annotations
 
 import json
@@ -15,7 +14,6 @@ _CMAP_SETTINGS = tuple(f'cmap_{quantity}' for quantity in COLORMAP_QUANTITIES)
 _APPEARANCE_SETTINGS = ('theme', 'density', 'accent', 'reduced_motion', 'inspector', *_CMAP_SETTINGS)
 _LOG = logging.getLogger(__name__)
 
-
 def _directory(location, *parts: str) -> Path:
     base = QStandardPaths.writableLocation(location)
     if not base:
@@ -25,7 +23,6 @@ def _directory(location, *parts: str) -> Path:
     path.mkdir(parents=True, exist_ok=True)
     return path
 
-
 def _write(path: Path, data: bytes) -> None:
     target = QSaveFile(str(path))
     if not target.open(QIODevice.OpenModeFlag.WriteOnly):
@@ -33,11 +30,8 @@ def _write(path: Path, data: bytes) -> None:
     if target.write(data) != len(data) or not target.commit():
         raise OSError(target.errorString())
 
-
 def user_data_dir() -> Path:
-    """Return the writable user data directory."""
     return _directory(QStandardPaths.StandardLocation.GenericDataLocation)
-
 
 def _valid_appearance(name: str, value: str) -> bool:
     if name == 'theme':
@@ -68,13 +62,10 @@ def _valid_appearance(name: str, value: str) -> bool:
         return value in COLORMAP_CHOICES
     return False
 
-
 def _appearance_dir() -> Path:
     return _directory(QStandardPaths.StandardLocation.GenericConfigLocation)
 
-
 def load_appearance_settings() -> dict[str, str]:
-    """Read the appearance files before widget creation."""
     path = _appearance_dir()
     values = {}
     for name in _APPEARANCE_SETTINGS:
@@ -86,7 +77,6 @@ def load_appearance_settings() -> dict[str, str]:
             values[name] = value
     return values
 
-
 def save_appearance_setting(name: str, value: str) -> bool:
     if not _valid_appearance(name, value):
         raise ValueError(f'Invalid appearance setting: {name}={value!r}')
@@ -97,7 +87,5 @@ def save_appearance_setting(name: str, value: str) -> bool:
         _LOG.warning('Could not save %s preference: %s', name, exc)
         return False
 
-
 def optimization_output_dir() -> Path:
-    """GUI optimization results have a visible, writable Documents location."""
     return _directory(QStandardPaths.StandardLocation.DocumentsLocation, 'opt_runs')

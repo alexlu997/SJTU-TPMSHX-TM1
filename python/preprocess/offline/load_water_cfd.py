@@ -1,38 +1,3 @@
-"""load_water_cfd.py — water-side unit-cell CFD loader for Nu / DF refits.
-
-Mirrors ``load_sco2_cfd`` conventions so water and sCO2 correlations are fit
-in ONE Dh basis (the solver's ``tpms_calc`` Dh), which is what makes them
-interchangeable in the homogenised solver.
-
-Source: ``data/raw_data/Water-CFD/水数值模拟数据.xlsx`` (2026-07-23 upload;
-single sheet, 40 geometries D+G, L∈[4,8]×t∈[0.3,0.6] mm, ~46 Re each,
-Re 93–50000). One row per case; the three streamwise cells are reported as
-``Core1_Nu`` / ``Core2_Nu`` / ``Core3_Nu`` plus the core aggregate
-``Nu_core`` / ``Darcy_f_core``. This describes the 2026-07-23 source record;
-that revised workbook is currently missing. The older water-cfd-raw source is
-retained as ``cfd/water/water_DG_cfd_results_legacy.xlsx`` for its separate
-validation route, never as an automatic substitute. See docs/data-catalog.md.
-
-Conventions (repo, NOT the sheet's own) — identical to load_sco2_cfd:
-    t_mm       real wall thickness; auto-detected (t-code 3..6 ÷10 vs real
-               0.3..0.6 as-is), decided per row by whether the value exceeds 1.
-    Dh_m       from ``tpms_calc.geometry``; the sheet's mesh Dh kept as
-               ``Dh_cfd_m``. Every solver / correlation consumer uses the
-               tpms_calc value, so the fit must share it.
-    Re / Nu / f  recomputed from raw (Um, h, dp) with the repo Dh; the
-               sheet's own Re kept as ``Re_nominal`` (case-matrix label).
-    Nu_dev     ENTRANCE-DROPPED Nu = mean(Core2, Core3) rescaled to repo Dh
-               (Nu ∝ Dh at fixed h, k). Core1 is entrance-affected (~10% low,
-               same as sCO2 period-1); Nu_dev is the developed value and the
-               recommended fit target. Nu (full-core, repo Dh) also provided.
-
-⚠ FLOW-DATA CAVEAT — Diamond D_7_3 / D_7_4 / D_7_5 carry the SAME mdot/Um
-mass-balance inconsistency as the sCO2 export (mdot/(ρ·Um·L²) exceeds the true
-geometry porosity by +3.9/+5.4/+7.3%; geometry itself is correct — verified by
-the wetted-area A_0 check). The Nu ordinate has no direct velocity term, but
-Nu(Re) inherits the uncertain Re-position. Re and f may be off by ~5%/~10%. They are
-flagged via the ``flow_suspect`` column. See load_sco2_cfd module doc.
-"""
 from __future__ import annotations
 
 from pathlib import Path
@@ -50,23 +15,9 @@ WATER_XLSX = (SOURCE_ROOT / "data" / "raw_data" / "Water-CFD"
 LATTICES = ("Diamond", "Gyroid")
 _CODE = {"Diamond": "D", "Gyroid": "G"}
 
-# geometries whose reported Um/mdot don't close continuity with the true
-# geometry (see module doc); velocity-derived quantities suspect there.
 FLOW_SUSPECT = {"D_7_3", "D_7_4", "D_7_5"}
 
-
 def load_water(lattice: str = "Diamond", *, source=None) -> pd.DataFrame:
-    """Per-case water CFD with repo-convention Re / Nu / Nu_dev / f.
-
-    Adds (repo Dh throughout):
-        Re         rho·Um·Dh/mu
-        Pr         mu·cp/k
-        Nu         full-core  h·Dh/k
-        Nu_dev     entrance-dropped mean(Core2,Core3)·(Dh_repo/Dh_cfd)
-        f          Darcy  (dp/L)·Dh/(0.5·rho·Um²)
-        Re_nominal sheet's own Re label
-        flow_suspect  True on FLOW_SUSPECT geometries
-    """
     if lattice not in LATTICES:
         raise ValueError(f"lattice must be one of {LATTICES}, got {lattice!r}")
     source = WATER_XLSX if source is None else Path(source)

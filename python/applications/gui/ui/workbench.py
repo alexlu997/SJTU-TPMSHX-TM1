@@ -1,11 +1,9 @@
-"""Select, prepare and detach workbench views."""
 from __future__ import annotations
 
 from PySide6.QtWidgets import QMessageBox
 
 from tm1.applications.gui.ui.theme import get_theme
 from tm1.applications.gui.ui.ui_constants import TOAST_MS_SHORT
-
 
 class Workbench:
     def __init__(self, window):
@@ -32,7 +30,6 @@ class Workbench:
         return self.import_worker is None and not self.creating_volume
 
     def prepare_3d(self, callback):
-        """Import the 3D module once. Deliver callbacks on the GUI thread."""
         from .background_tasks import ViewImports
         from .compute_resources import refresh_resource_availability
 
@@ -49,7 +46,6 @@ class Workbench:
             self.import_worker.prepared.connect(callback)
 
     def schedule_3d_preinit(self):
-        """Prepare the optional 3D view before its first use."""
         from PySide6.QtCore import QTimer
 
         window = self.window
@@ -68,7 +64,6 @@ class Workbench:
         QTimer.singleShot(500, window, start)
 
     def create_volume_panel(self):
-        """Replace the placeholder with the prepared panel on the GUI thread."""
         from .compute_resources import refresh_resource_availability
 
         window = self.window
@@ -98,7 +93,6 @@ class Workbench:
             refresh_resource_availability(window)
 
     def close_views(self):
-        """Release detached windows and OpenGL panels before the main window closes."""
         for dialog in (self.detached_volume, *self.detached_canvases.values()):
             if dialog is not None:
                 dialog.closeEvent = lambda event: event.accept()
@@ -151,7 +145,6 @@ class Workbench:
             refresh_nav()
 
     def canvas_tab_availability(self):
-        """Return availability from result state, independent of UI widgets."""
         window = self.window
         mode = window.results.summary().get("mode")
         is_3d = (
@@ -173,7 +166,6 @@ class Workbench:
         }
 
     def update_tab_visibility(self):
-        """Enable/disable navigation pages and result controls from available results."""
         window = self.window
         if not hasattr(window, "_canvas_cards"):
             return
@@ -223,7 +215,6 @@ class Workbench:
             window.result_export.refresh_export_button()
 
     def split_with_current(self, tab):
-        """Enter split-view pairing the currently active tab with `tab`."""
         window = self.window
         if window.page_stack.currentWidget() is window.quick_design:
             self.switch_tab(tab)
@@ -258,7 +249,6 @@ class Workbench:
         )
 
     def resolve_2d_view_card(self) -> str:
-        """Return the card for the selected 2D field."""
         window = self.window
         combo = getattr(window, "combo_2d_field", None)
         sel = combo.currentText() if combo is not None else "Temperature"
@@ -269,7 +259,6 @@ class Workbench:
         }.get(sel, "temp")
 
     def toggle_result_view(self):
-        """Open the selected result view or toggle between available 2D and 3D views."""
         window = self.window
         if (
             window.page_stack.currentWidget() is window.quick_design
@@ -284,7 +273,6 @@ class Workbench:
             self.switch_tab("result")
 
     def request_3d_view(self, on_ready=None, *, background=False):
-        """Load the current volume on demand; discard obsolete requests."""
         from time import perf_counter
 
         window = self.window
@@ -476,7 +464,6 @@ class Workbench:
                 viewport.setUpdatesEnabled(updates_enabled)
 
     def on_hover(self, event):
-        """Show data value at mouse position on contour plots."""
         from time import monotonic
 
         window = self.window
@@ -540,7 +527,6 @@ class Workbench:
         )
 
     def on_canvas_click(self, event):
-        """Record a clicked physical coordinate inside the active field data axes."""
         if getattr(event, "button", None) != 1:
             return
         if event.inaxes is None or event.xdata is None or event.ydata is None:
@@ -566,7 +552,6 @@ class Workbench:
         add_sample_point(self.window, x_mm, y_mm)
 
     def detach_3d_window(self):
-        """Reparent canvas_3d into a standalone QDialog and show it."""
         window = self.window
         panel = getattr(window, "canvas_3d", None)
         if panel is None:
@@ -608,7 +593,6 @@ class Workbench:
         window.dialogs.notify("三维视图已分离 — 关闭窗口自动放回。", kind="info", duration_ms=5000)
 
     def reattach_3d_window(self):
-        """Put canvas_3d back into its original card and close the dialog."""
         window = self.window
         dlg = self.detached_volume
         panel = getattr(window, "canvas_3d", None)
@@ -645,7 +629,6 @@ class Workbench:
         tabs.removeTab(index + 1)
 
     def detach_canvas(self, key):
-        """Reparent any 2D matplotlib canvas into a floating QDialog."""
         window = self.window
         if key == "3d":
             self.detach_3d_window()
@@ -672,7 +655,6 @@ class Workbench:
         lay.setContentsMargins(4, 4, 4, 4)
         lay.setSpacing(0)
         if key == "pareto":
-            # Keep the field and volume tabs at their indices while the plot is detached.
             dlg.pareto_placeholder = QWidget()
             self._replace_pareto_tab(canvas, dlg.pareto_placeholder)
         canvas.setParent(None)

@@ -1,11 +1,9 @@
-"""Check the actual 3D panel and unified overlay PNG export in a separate Qt process."""
 from pathlib import Path
 import os
 import subprocess
 import sys
 
 import pytest
-
 
 def _render_panel(destination):
     from unittest.mock import patch
@@ -46,7 +44,6 @@ def _render_panel(destination):
         (output / 'context.json').write_text(json.dumps(context, indent=2) + '\n')
         if (sys.platform == 'darwin' and os.uname().machine == 'arm64'
                 and 'Apple Software Renderer' in context['capabilities']):
-            # PyVistaQt documents corrupt pixels on this virtual renderer.
             print('Unsupported Apple software OpenGL on macOS arm64', flush=True)
             return 77
         loop = QEventLoop()
@@ -83,8 +80,6 @@ def _render_panel(destination):
         assert difference > 100
         report['changed_center_values'] = difference
 
-        # Unified capture composites VTK pixels with StudioColorbarCard and port chips
-        # through the formal ResultExport.export_figure() path.
         from types import SimpleNamespace
         from unittest.mock import Mock
         from tm1.applications.gui.ui import result_export
@@ -116,14 +111,12 @@ def _render_panel(destination):
             np.testing.assert_array_equal(exported_arr, np.asarray(decoded_ref))
         assert exported_arr.shape == changed.shape
         assert int(np.count_nonzero(exported_arr != changed)) > 100
-        # Exported axes triad uses Times New Roman and differs from the on-screen sans-serif triad.
         triad_box = np.s_[int(height * 0.72):, :int(width * 0.16)]
         triad_diff = int(np.count_nonzero(exported_arr[triad_box] != changed[triad_box]))
         assert triad_diff > 20
         report['export_triad_pixel_diff'] = triad_diff
         report['application_export_pixels_match'] = True
 
-        # B01 regression: hidden-panel colormap update must render synchronously before capture.
         panel.hide()
         QTimer.singleShot(50, loop.quit)
         loop.exec()
@@ -152,7 +145,6 @@ def _render_panel(destination):
         app.processEvents()
     report['closed'] = True
     (output / 'report.json').write_text(json.dumps(report, indent=2) + '\n')
-
 
 @pytest.mark.skipif(sys.platform not in ('darwin', 'win32'),
                     reason='Actual native Qt rendering requires a supported desktop platform')

@@ -1,4 +1,3 @@
-"""Keep RGI table ownership and call the native linear LUT evaluator."""
 import sys
 
 import numpy as np
@@ -9,26 +8,20 @@ from ._native_diagnostics import native_error
 from ._native_properties import cache_controls
 from ._native_values import count, geometry_topology
 
-
 _SIZE_T_MAX = sys.maxsize * 2 + 1
-
 
 def selected_image():
     return extensions.load('preparation')
-
 
 def _double_array(value):
     reject_boolean(value)
     return np.require(value, dtype=np.float64, requirements=['C', 'A']).ravel()
 
-
 def _check_status(operation, status, message):
     if status:
         raise native_error('preparation', operation, status, message)
 
-
 class Table:
-    """Pin one immutable value from the preparation extension."""
     def __init__(self, binding, native):
         self.binding = binding
         self._native = native
@@ -62,7 +55,6 @@ class Table:
         return values
 
     def file_arrays(self, descending):
-        """Restore the original order, precision and dtype of each imported grid."""
         shape = self._native.shape
         porosity, area = None, None
         tables = []
@@ -89,7 +81,6 @@ class Table:
         status, message, _ = self._native.sample(x_arr, y_arr, epsilon, area)
         _check_status('tpmshx_preparation_sigmoid_sample_v1', status, message)
         return epsilon, area
-
 
 @cache_controls(4)
 def table_value(topology, resolution, axes, *, find_only=False, tables=None, private=False, image=None):
@@ -126,7 +117,6 @@ def table_value(topology, resolution, axes, *, find_only=False, tables=None, pri
     _check_status('tpmshx_preparation_sigmoid_table_v1', status, message)
     return Table(loaded, native) if native is not None else None
 
-
 def _normalized_axes(points):
     grid, descending = [], []
     for index, values in enumerate(points):
@@ -141,7 +131,6 @@ def _normalized_axes(points):
         grid.append(np.ascontiguousarray(axis))
     return tuple(grid), tuple(descending)
 
-
 def _normalized_values(original, descending):
     reject_boolean(original)
     values = np.asarray(original)
@@ -151,14 +140,11 @@ def _normalized_values(original, descending):
         values = np.flip(original, axis=descending)
     return values
 
-
 def _fast(values):
     return int(values.ndim == 2 and values.flags.writeable
                and values.dtype == np.dtype(np.float64) and values.dtype.byteorder == '=')
 
-
 class LUT:
-    """Retain original normalized array references and the creating extension."""
     def __init__(self, binding, x, y, epsilon, area):
         self.axes, descending = _normalized_axes((x, y))
         self.epsilon = _normalized_values(epsilon, descending)

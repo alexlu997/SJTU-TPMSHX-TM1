@@ -1,4 +1,3 @@
-"""Adapt property data and error policy for the native preparation extension."""
 from collections import namedtuple
 import sys
 import warnings
@@ -10,7 +9,6 @@ from . import extensions
 from ._native_diagnostics import native_error
 from ._native_values import count, geometry_topology, real_scalar
 
-
 _EVENTS = 32
 _SIZE_T_MAX = sys.maxsize * 2 + 1
 GEOMETRY_CACHE, CO2_CACHE, SCO2_CACHE = range(3)
@@ -18,22 +16,17 @@ GEOMETRY_CACHE, CO2_CACHE, SCO2_CACHE = range(3)
 _Failure = namedtuple('_Failure',
                       'reason input index first_t_index first_p_index temperature pressure detail')
 
-
 class StateError(ValueError):
-    """Carry native state diagnostics to the original public error context."""
     def __init__(self, status, text, failure):
         super().__init__(text)
         self.status, self.failure = status, failure
 
-
 def _module():
     return extensions.load('preparation').module
-
 
 def _operation(name):
     version = 2 if name == 'co2_pt' else 1
     return f'tpmshx_preparation_{name}_v{version}'
-
 
 def _call_fn(native_fn, name, *arguments, geometry=None):
     status, text, failure_data, value = native_fn(*arguments)
@@ -54,18 +47,13 @@ def _call_fn(native_fn, name, *arguments, geometry=None):
         raise state
     raise problem
 
-
 def _call(name, *arguments, geometry=None):
     return _call_fn(getattr(_module(), name), name, *arguments, geometry=geometry)
 
-
 def property_backend():
-    """Return the compiled CoolProp (version, gitrevision) from the preparation extension."""
     return tuple(_call('property_backend'))
 
-
 def _operand(value):
-    """Normalize one real property operand; NaN and Inf propagate."""
     if not isinstance(value, np.ndarray):
         reject_boolean(value)
     if np.ndim(value) == 0:
@@ -75,12 +63,10 @@ def _operand(value):
         raise TypeError(f'property operands must contain real numbers, got {array.dtype}')
     return array
 
-
 def _ufunc_shape_error(*shapes):
     text = ' '.join('(' + ','.join(map(str, shape)) + (',' if len(shape) == 1 else '') + ')'
                     for shape in shapes)
     return ValueError(f'operands could not be broadcast together with shapes {text} ')
-
 
 def _inputs(values, *, ufunc_shapes=False):
     arrays = [_operand(value) for value in values]
@@ -93,21 +79,17 @@ def _inputs(values, *, ufunc_shapes=False):
     buffers = [np.ascontiguousarray(value.reshape(-1), dtype=np.float64) for value in broadcast]
     return broadcast[0].shape, buffers
 
-
 def _restore(values, events, shape):
     _floating_events(events)
     result = values.reshape(shape)
     return result if shape else float(result[()])
-
 
 _OPERATIONS = {1: 'add', 2: 'subtract', 3: 'multiply', 4: 'divide',
                5: 'power', 6: 'log', 7: 'exp'}
 _FLAGS = ((2, 'divide', 'divide by zero'), (4, 'over', 'overflow'),
           (8, 'under', 'underflow'), (1, 'invalid', 'invalid value'))
 
-
 def _floating_events(events, *, warn=None):
-    """Replay ordered native FP events with the NumPy 'ignore', 'warn', 'raise' and 'print' modes."""
     policy = np.geterr()
     for encoded in events:
         value = int(encoded)
@@ -129,14 +111,12 @@ def _floating_events(events, *, warn=None):
             else:
                 print('Warning: ' + text, file=sys.stderr)
 
-
 def empirical(getter, temperature, pressure=101325.0):
     values = (temperature, pressure) if getter == 2 else (temperature,)
     shape, buffers = _inputs(values)
     output = np.empty(1 if getter == 7 else buffers[0].size, dtype=np.float64)
     events = _call('empirical', getter, buffers[0], buffers[1] if getter == 2 else None, output)
     return _restore(output, events, () if getter == 7 else shape)
-
 
 def _derived(name, values, out_count):
     shape, buffers = _inputs(values)
@@ -146,13 +126,10 @@ def _derived(name, values, out_count):
         return _restore(outputs[0], events, shape)
     return tuple(_restore(out, ev, shape) for out, ev in zip(outputs, events))
 
-
 def reynolds(rho, speed, diameter_m, mu):
     return _derived('reynolds', (rho, speed, diameter_m, mu), 1)
 
-
 def reynolds_caller():
-    """Verify the preparation extension once and return a bound native reynolds callable for one pool."""
     native_fn = _module().reynolds
 
     def _bound_reynolds(rho, speed, diameter_m, mu):
@@ -163,45 +140,34 @@ def reynolds_caller():
 
     return _bound_reynolds
 
-
 _UNPATCHED_REYNOLDS = reynolds
-
 
 def prandtl(mu, cp, k):
     return _derived('prandtl', (mu, cp, k), 1)
 
-
 def surface_transfer(nu, k, diameter_m):
     return _derived('surface_transfer', (nu, k, diameter_m), 1)
-
 
 def inlet_re_pr(rho, mu, k, cp, speed, diameter_m):
     return _derived('inlet_re_pr', (rho, mu, k, cp, speed, diameter_m), 2)
 
-
 def inlet_transfer(nu, k, diameter_m, area_density, epsilon_side):
     return _derived('inlet_transfer', (nu, k, diameter_m, area_density, epsilon_side), 3)
-
 
 def volumetric_transfer(surface_coefficient, area_density):
     return _derived('volumetric_transfer', (surface_coefficient, area_density), 1)
 
-
 def pore_conductivity(epsilon, k):
     return _derived('pore_conductivity', (epsilon, k), 1)
-
 
 def paired_state(name, temperature, pressure):
     shape, buffers = _inputs((temperature, pressure))
     _call(name, buffers[0], buffers[1])
     return shape, buffers
 
-
 _CacheInfo = namedtuple('CacheInfo', 'hits misses maxsize currsize')
 
-
 def cache_controls(cache_id):
-    """Attach the cache controls of the selected preparation image."""
     def info():
         return _CacheInfo(*_call('read_cache_info', cache_id))
 
@@ -214,7 +180,6 @@ def cache_controls(cache_id):
         function.cache_parameters = lambda: {'maxsize': info().maxsize, 'typed': False}
         return function
     return attach
-
 
 def raise_geometry_error(operation, reason, topology, cell, wall, text):
     evidence = dict(topology=topology, L_cell_mm=float(cell), t_wall_mm=float(wall),
@@ -232,7 +197,6 @@ def raise_geometry_error(operation, reason, topology, cell, wall, text):
         raise native_error('preparation', operation, 1, message, causes=(cause.diagnostic,), **evidence) from cause
     raise native_error('preparation', operation, 1, message, **evidence)
 
-
 def cached_geometry(topology, cell, wall, resolution):
     output = np.empty(5, dtype=np.float64)
     n = count(resolution, name='N')
@@ -242,18 +206,15 @@ def cached_geometry(topology, cell, wall, resolution):
           real_scalar(wall, allow_nonfinite=True), n, output, geometry=(topology, cell, wall))
     return output
 
-
 def cached_co2(temperature, pressure):
     output = np.empty(5, dtype=np.float64)
     _call('cached_co2', real_scalar(temperature, allow_nonfinite=True),
           real_scalar(pressure, allow_nonfinite=True), output)
     return tuple(float(value) for value in output)
 
-
 def cached_sco2(key, temperature, pressure):
     return float(_call('cached_sco2', key, real_scalar(temperature, allow_nonfinite=True),
                        real_scalar(pressure, allow_nonfinite=True)))
-
 
 def _check_buffer_format(view):
     fmt = view.format.lstrip('@=<>!')
@@ -261,7 +222,6 @@ def _check_buffer_format(view):
         raise TypeError('boolean values are not valid numeric inputs')
     if fmt == 'O':
         _reject_key_booleans(np.asarray(view))
-
 
 def _reject_key_booleans(value):
     reject_boolean(value)
@@ -284,7 +244,6 @@ def _reject_key_booleans(value):
         finally:
             view.release()
 
-
 def co2_pt(keys, temperature, pressure):
     _reject_key_booleans(keys)
     shape, buffers = _inputs((temperature, pressure))
@@ -293,7 +252,6 @@ def co2_pt(keys, temperature, pressure):
     _call('co2_pt', buffers[0], buffers[1], indices, output)
     return tuple(output[index] for index in range(len(keys)))
 
-
 def sco2_validate(temperature, pressure):
     reject_boolean(temperature)
     reject_boolean(pressure)
@@ -301,16 +259,13 @@ def sco2_validate(temperature, pressure):
     second = np.ascontiguousarray(np.asarray(pressure, dtype=np.float64).reshape(-1))
     _call('sco2_validate', first, second)
 
-
 def sco2_scalar_pressure(pressure):
-    """Check scalar HP pressure before the original enthalpy conversion."""
     try:
         sco2_validate(np.empty(0, dtype=np.float64), pressure)
     except StateError:
         from tm1.model_configs.model_parameters import load_model_parameters
         lo, hi = load_model_parameters()['sco2']['pressure_range_Pa']
         raise ValueError(f'sCO2 pressure must be within {lo/1e6:g}..{hi/1e6:g} MPa') from None
-
 
 def sco2_pt(key, temperature, pressure):
     keys = (key,) if isinstance(key, str) else tuple(key)
@@ -319,10 +274,8 @@ def sco2_pt(key, temperature, pressure):
     form = 1 if isinstance(key, str) else 2
     _call('sco2_pt', form, keys, buffers[0], buffers[1], output)
     if not keys and not buffers[0].size:
-        # The original empty tuple path fails at this shape operation.
         output.reshape(-1, 0)
     return output[0] if isinstance(key, str) else output
-
 
 def sco2_hp(enthalpy, pressure, *, scalar=False):
     shape, buffers = _inputs((enthalpy, pressure))
@@ -331,7 +284,6 @@ def sco2_hp(enthalpy, pressure, *, scalar=False):
     output = np.empty(shape, dtype=np.float64)
     _call('sco2_hp', buffers[0], buffers[1], output)
     return output
-
 
 def nu_inputs(route, re, *, pr=None, cell=None, diameter=None, re_floor=10.0):
     if route == 4:
@@ -347,7 +299,6 @@ def nu_inputs(route, re, *, pr=None, cell=None, diameter=None, re_floor=10.0):
     extrema = np.empty(4, dtype=np.float64)
     events = _call('nu_inputs', route, *args, output, extrema)
     return _restore(output, events, shape), extrema
-
 
 def nusselt(route, topology, re, pr, cell=None, diameter=None, *, alpha=1.0):
     values = (re, pr) if route == 2 else (re, pr, cell, diameter)

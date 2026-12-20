@@ -1,4 +1,3 @@
-"""Own the common prepare, solve and postprocess sequence."""
 from collections.abc import Callable
 from dataclasses import replace
 from time import perf_counter
@@ -11,18 +10,12 @@ from tm1.run_control.module_ports import RunControl
 from tm1.data_types.performance_result import PerformanceResult
 from tm1.run_control.run_warnings import warning_scope, warning_messages
 
-
 def compute(config: ComputeConfig, *, case_id: str | None = None,
             control: RunControl = RunControl(), progress_cb: Callable[[int], None] | None = None,
             prepare: Callable[..., CaseData] | None = None,
             solve: Callable[[CaseData, RunControl], FieldResult] | None = None,
             evaluate: Callable[[FieldResult], PerformanceResult] | None = None,
             ) -> tuple[CaseData, FieldResult, PerformanceResult]:
-    """Return portable stage results and retain this run's timing and warnings.
-
-    progress_cb receives overall progress. RunControl retains raw solver
-    progress and the host's backend, cancellation and iteration controls.
-    """
     native_preparation = prepare is None and control.cancel_check is None
     if prepare is None:
         from tm1.preprocess.api import prepare_case

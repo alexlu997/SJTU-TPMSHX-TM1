@@ -1,13 +1,13 @@
-"""Function-scoped workbench window and shared recorded-field sample."""
+import os
 import numpy as np
 import pytest
 
 from tm1.data_types.compute_result import ComputeResult
+from tm1.run_control.module_ports import RunControl
 
 pytest.importorskip('PySide6')
 from PySide6.QtCore import QCoreApplication, QEvent  # noqa: E402
 from PySide6.QtWidgets import QApplication  # noqa: E402
-
 
 @pytest.fixture
 def win(tmp_path, monkeypatch):
@@ -22,7 +22,8 @@ def win(tmp_path, monkeypatch):
 
     monkeypatch.setattr(SessionManager, '__init__', local_session)
     monkeypatch.setattr(user_storage, '_appearance_dir', lambda: tmp_path)
-    window = Main_Menu()
+    solver = os.environ.get('TPMSHX_NATIVE_SOLVER_EXTENSION')
+    window = Main_Menu(control=RunControl(native_library=solver) if solver else RunControl())
     window.showNormal()
     window.resize(1300, 760)
     QApplication.processEvents()
@@ -32,7 +33,6 @@ def win(tmp_path, monkeypatch):
     _wait_for(lambda: not window.worker_link.active)
     window.deleteLater()
     QCoreApplication.sendPostedEvents(None, QEvent.Type.DeferredDelete)
-
 
 def _result(mode):
     shape = (4, 3, 3) if mode == '3d' else (4, 3)

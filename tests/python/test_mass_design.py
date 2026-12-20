@@ -1,4 +1,3 @@
-"""Mass integration, per-condition limits, constrained proposals and saved evidence."""
 from dataclasses import replace
 import json
 
@@ -8,14 +7,12 @@ import pytest
 from tm1.data_types.portable_data import mutable_data
 from tm1.applications.optimization import mass_design as mass
 from tm1.applications.optimization import multi_condition_optimizer as search
-from tests.python.test_module_result_mapping import _synthetic_results
+from tests.python.gui_worker_support import _synthetic_results
 from tests.python.optimization_support import _conditions, _fake_batches
-
 
 def requirements(ids=('flow-0', 'flow-1')):
     return dict(solid_density_kg_m3=8000., conditions={name: dict(
         Q_min_W=100., dP_A_max_Pa=10., dP_B_max_Pa=20.) for name in ids})
-
 
 @pytest.mark.parametrize('dimension', [2, 3])
 def test_mass_and_heat_use_physical_depth_and_nonuniform_cells(tmp_path, monkeypatch, dimension):
@@ -43,7 +40,6 @@ def test_mass_and_heat_use_physical_depth_and_nonuniform_cells(tmp_path, monkeyp
     assert checks['one']['feasible']
     assert [values[key] for key in mass.CONSTRAINT_KEYS] == [0., 0., 0.]
 
-
 def test_one_condition_or_side_cannot_hide_behind_an_average(tmp_path, monkeypatch):
     field, performance = _synthetic_results()
     metadata = mutable_data(field.metadata)
@@ -65,7 +61,6 @@ def test_one_condition_or_side_cannot_hide_behind_an_average(tmp_path, monkeypat
     summaries['flow-1']['performance'] = replace(performance, metrics=metrics)
     values, _ = mass.mass_observation(summaries, requirements())
     assert values['heat_shortfall'] == 2.
-
 
 @pytest.mark.parametrize('mutate', [
     lambda r: r.update(solid_density_kg_m3=float('nan')),
@@ -89,7 +84,6 @@ def test_invalid_limits_fail_before_native_evaluation(tmp_path, monkeypatch, mut
         search.run_multi_condition_optimization(_conditions(), output_dir=tmp_path / 'unused',
             method='sobol', n_init=1, n_iter=0, mass_requirements=fixed)
     assert not (tmp_path / 'unused').exists()
-
 
 @pytest.mark.parametrize('dimension', [2, 3])
 def test_optional_outlet_limits_keep_side_units_and_condition_identity(tmp_path, monkeypatch, dimension):
@@ -130,7 +124,6 @@ def test_optional_outlet_limits_keep_side_units_and_condition_identity(tmp_path,
     with pytest.raises(ValueError, match='P_out_A needs a current available native metric'):
         mass.mass_observation(summaries, fixed)
 
-
 def test_outlet_violation_trains_model_but_blocks_selection_and_survives_resume(tmp_path, monkeypatch):
     _fake_mass_batches(monkeypatch)
     monkeypatch.setattr(search, '_bo_versions', lambda: {})
@@ -168,7 +161,6 @@ def test_outlet_violation_trains_model_but_blocks_selection_and_survives_resume(
     with pytest.raises(ValueError, match='every constraint'):
         export_pareto_data(resumed, tmp_path/'invalid.csv')
 
-
 def _fake_mass_batches(monkeypatch):
     calls = _fake_batches(monkeypatch, fail_indices=(2,))
     evaluate = search.evaluate_compact_condition_batch
@@ -186,7 +178,6 @@ def _fake_mass_batches(monkeypatch):
     monkeypatch.setattr(search, 'evaluate_compact_condition_batch', batch)
     monkeypatch.setattr(search, 'mass_observation', observation)
     return calls
-
 
 def test_infeasible_designs_train_model_but_cannot_be_selected_and_resume(tmp_path, monkeypatch):
     calls = _fake_mass_batches(monkeypatch)
@@ -217,7 +208,6 @@ def test_infeasible_designs_train_model_but_cannot_be_selected_and_resume(tmp_pa
     with pytest.raises(ValueError, match='mass_requirements'):
         search.resume_multi_condition_optimization(saved, output_dir=tmp_path / 'changed', workers=1)
 
-
 def test_no_feasible_result_is_explicit(tmp_path, monkeypatch):
     _fake_mass_batches(monkeypatch)
     observe = search.mass_observation
@@ -230,7 +220,6 @@ def test_no_feasible_result_is_explicit(tmp_path, monkeypatch):
         method='sobol', n_init=2, n_iter=0, workers=1, mass_requirements=requirements())
     assert result['status'] == 'completed' and result['n_usable'] == 2
     assert result['n_feasible'] == 0 and result['pareto_indices'] == []
-
 
 @pytest.mark.parametrize('fixed_cell', [False, True])
 def test_real_constrained_acquisition_selects_a_complete_design(tmp_path, monkeypatch, fixed_cell):
@@ -250,14 +239,12 @@ def test_real_constrained_acquisition_selects_a_complete_design(tmp_path, monkey
         assert chosen[:len(chosen)//2] == [7.]*(len(chosen)//2)
         assert result['field_spec']['L_bounds'] == [7., 7.]
 
-
 def test_search_rejects_two_fixed_fields_before_evaluation(tmp_path, monkeypatch):
     monkeypatch.setattr(search, 'evaluate_compact_condition_batch', lambda *a, **k: pytest.fail('fixed design ran'))
     with pytest.raises(ValueError, match='at least one variable field'):
         search.run_multi_condition_optimization(_conditions(), output_dir=tmp_path / 'fixed',
             method='sobol', field_spec={'L_bounds': [7., 7.], 't_bounds': [.6, .6]})
     assert not (tmp_path / 'fixed').exists()
-
 
 def test_mass_search_carries_nu_re_policy_through_batches_and_recovery(tmp_path, monkeypatch):
     _fake_mass_batches(monkeypatch)
@@ -276,7 +263,6 @@ def test_mass_search_carries_nu_re_policy_through_batches_and_recovery(tmp_path,
     assert resumed['mass_requirements'] == result['mass_requirements'] == fixed
     assert policies == [True] * 6
 
-
 @pytest.mark.parametrize('topology', ['Gyroid', 'Diamond'])
 @pytest.mark.parametrize('model_name', ['tpms_geometry', 'co2_correlations'])
 def test_geometry_bound_covers_clipped_interior_and_edge_points(topology, model_name):
@@ -290,7 +276,6 @@ def test_geometry_bound_covers_clipped_interior_and_edge_points(topology, model_
             assert geometry(topology, length, wall)['epsilon'] <= bound['epsilon'] + 1e-14
     assert lengths[0] <= bound['L_mm'] <= lengths[1]
     assert walls[0] <= bound['t_mm'] <= walls[1]
-
 
 @pytest.mark.parametrize('fluid,model_name', [('air','tpms_geometry'),
     ('sco2','tpms_geometry'), ('co2','co2_correlations')])
@@ -309,7 +294,6 @@ def test_mass_bound_uses_the_fluid_geometry_model(monkeypatch, fluid, model_name
     assert bound['x_decision'] == [7.1]*9+[.58]*9
     assert bound['mass_kg'] == pytest.approx(
         8000.*config.geometry.L_dom_m*config.geometry.H_dom_m*config.geometry.Lz_m*.2)
-
 
 @pytest.mark.parametrize('dimension', [2, 3])
 @pytest.mark.parametrize('method', ['qlognei', 'sobol'])
@@ -349,7 +333,6 @@ def test_mass_bound_stop_requires_every_hard_limit_and_survives_resume(
     if attained:
         _assert_export_counts(resumed, tmp_path/'exports', budget=4, evaluated=2, usable=2)
 
-
 def _assert_export_counts(report, output, *, budget, evaluated, usable):
     import csv
     from openpyxl import load_workbook
@@ -372,7 +355,6 @@ def _assert_export_counts(report, output, *, budget, evaluated, usable):
     source = json.loads((output/'geometry/provenance.json').read_text())['source']
     assert source['design_budget'] == budget and source['n_evaluated'] == evaluated
 
-
 def test_minimum_mass_uniform_seed_needs_no_duplicate_candidate(tmp_path, monkeypatch):
     calls = _fake_mass_batches(monkeypatch)
     conditions = [(name, replace(cfg, geometry=replace(cfg.geometry, t_wall_mm=.3)), a, b)
@@ -388,7 +370,6 @@ def test_minimum_mass_uniform_seed_needs_no_duplicate_candidate(tmp_path, monkey
     assert result['n_evaluated'] == 1 and len(calls) == 2
     assert result['stop_reason'] == 'mass_lower_bound'
 
-
 def test_old_mass_checkpoint_keeps_its_frozen_sobol_sequence(tmp_path, monkeypatch):
     from scipy.stats import qmc
     calls = _fake_mass_batches(monkeypatch)
@@ -399,7 +380,6 @@ def test_old_mass_checkpoint_keeps_its_frozen_sobol_sequence(tmp_path, monkeypat
     for record in (result, frozen):
         record.pop('initial_design_policy')
         record.pop('mass_lower_bound')
-    # This independent original sequence represents a pre-change saved search.
     lower = np.asarray([4.]*9+[.3]*9)
     upper = np.asarray([8.]*9+[.6]*9)
     old = (lower + qmc.Sobol(d=18, scramble=True, seed=19).random_base2(0)[0]*(upper-lower)).tolist()

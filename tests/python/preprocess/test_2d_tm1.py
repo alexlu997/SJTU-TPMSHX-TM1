@@ -1,7 +1,5 @@
-"""True preparation uses no active numerical backend or runtime object."""
 import subprocess
 import sys
-
 
 def test_prepare_refined_and_partial_cases_in_clean_process():
     code = '''
@@ -38,7 +36,6 @@ for prefix in ("tm1.solvers", "tm1.pipelines", "numba", "PySide6"):
                             text=True, timeout=120)
     assert result.returncode == 0, result.stdout + result.stderr
 
-
 def test_zoned_preparation_keeps_si_design_and_detaches_input():
     from dataclasses import asdict
     import numpy as np
@@ -56,7 +53,6 @@ def test_zoned_preparation_keeps_si_design_and_detaches_input():
     config.zones.config['zones'][0]['L_mm'] = 7.0
     assert case.parameters['zone_config']['zones'][0]['L_m'] == 0.006
     assert np.all(case.design_fields['zone_id'] == 0)
-
 
 def test_prepared_inlet_warning_keeps_side_and_stage():
     from tm1.data_types.compute_config import ComputeConfig, FluidConfig

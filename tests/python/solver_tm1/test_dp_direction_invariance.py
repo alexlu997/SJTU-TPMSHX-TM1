@@ -1,20 +1,3 @@
-"""Robustness: the 2nd-order face-extracted Δp must be the SAME for any
-streamwise flow direction (±x / ±y / ±z), since the UI lets users pick custom
-geometry + inlet/outlet directions.
-
-`SIMPLESolver3D.extract_dP_face_extrap` (like `extract_dP_weighted`) reads the
-solver's axis 1. The pipeline's `_resolve_axis_map` permutes EVERY physical
-direction so streamwise lands on solver axis 1 (inlet at index 0). So on a
-rotation-symmetric problem (cube domain, uniform geometry, cube grid) the
-extracted Δp_A must be identical whether the flow runs along x, y or z.
-
-We rotate the whole two-stream frame cyclically x→y→z:
-  (dir_A, dir_B) = (+x, −y) → (+y, −z) → (+z, −x)
-and assert dP_A agrees. A failure would mean the dP fix (or the axis map) is
-direction-dependent — exactly the regression this guards.
-"""
-
-
 from tm1.data_types.compute_config import (
     ComputeConfig, FluidConfig, GeometryConfig, SolverConfig,
     PartialBCConfig, ExtrapPolicy,
@@ -22,11 +5,8 @@ from tm1.data_types.compute_config import (
 from tm1.preprocess.api import prepare_case
 from tm1.solvers.api import run_case
 
-# cube domain + cube grid + uniform geometry → x/y/z streams are the same
-# physical problem in a rotated frame.
 _S = 0.042   # cube side (m)
 _N = 6       # cube grid
-
 
 def _cfg(dir_A, dir_B):
     return ComputeConfig(
@@ -42,14 +22,11 @@ def _cfg(dir_A, dir_B):
         extrap=ExtrapPolicy(allow=True),
     )
 
-
 def _dP_A(dir_A, dir_B):
     raw = run_case(prepare_case(_cfg(dir_A, dir_B), case_id='direction')).metadata['diagnostics']
     return float(raw.get('dP_A', raw.get('dP')))
 
-
 def test_face_extrap_dp_is_direction_invariant():
-    # cyclic rotation x→y→z of the whole frame
     dP_x = _dP_A(0, 3)   # A +x, B -y
     dP_y = _dP_A(2, 5)   # A +y, B -z
     dP_z = _dP_A(4, 1)   # A +z, B -x
@@ -57,8 +34,6 @@ def test_face_extrap_dp_is_direction_invariant():
     assert all(v > 0 for v in vals.values()), f"non-positive dP: {vals}"
     mean = (dP_x + dP_y + dP_z) / 3.0
     spread = max(abs(v - mean) for v in vals.values()) / mean
-    # rotation-symmetric problem → identical dP up to staggered-grid / iteration
-    # asymmetry; the fix would silently mis-apply on a non-x axis if this drifts.
     assert spread < 0.05, (
         f"face-extrap dP_A is direction-dependent: x={dP_x:.2f} y={dP_y:.2f} "
         f"z={dP_z:.2f} Pa, spread={spread:.3%}")

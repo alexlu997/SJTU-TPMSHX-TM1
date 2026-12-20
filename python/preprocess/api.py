@@ -1,4 +1,3 @@
-"""Public physical preparation entries and portable CaseData assembly."""
 from dataclasses import replace
 from copy import deepcopy
 from math import isfinite
@@ -7,7 +6,6 @@ from tm1.data_types.case_data import CaseData
 from tm1.data_types.compute_config import ComputeConfig, validate_air_inlet_pressure
 from tm1.data_types.numeric_inputs import reject_boolean
 from . import _metadata
-
 
 def prepare_case(config: ComputeConfig, *, case_id: str) -> CaseData:
     targets = {side: getattr(config, 'fluid_' + side).mass_flow_kg_s for side in 'AB'
@@ -25,13 +23,7 @@ def prepare_case(config: ComputeConfig, *, case_id: str) -> CaseData:
             config.validate()
         raise
 
-
 def prepare_inlet_mass_capacities(config: ComputeConfig) -> dict[str, float]:
-    """Resolve mass per inlet speed without evaluating an obsolete velocity.
-
-    Geometry, ports and static inputs are validated before constructing fields.
-    The caller must still prepare the final case after prescribing its speeds.
-    """
     config = deepcopy(config).validate_static_inputs()
     if not config.is_3d:
         from .two_d import preparation
@@ -39,31 +31,12 @@ def prepare_inlet_mass_capacities(config: ComputeConfig) -> dict[str, float]:
     from .three_d.preparation import capacities
     return capacities(config)
 
-
 def prepare_fixed_mass_flow_case(
     config: ComputeConfig, *, mass_flow_A_kg_s: float,
     mass_flow_B_kg_s: float, case_id: str,
 ) -> CaseData:
-    """Prepare a 2D or 3D candidate at prescribed total inlet mass flows.
-
-    Integrate the actual inlet profile and pore fraction on the physical
-    inlet slice, including reverse directions. The 2D tapered profile is
-    normalized to the geometric open area by SIMPLE; its capacity includes
-    that normalization, with the spatial pore fraction inside the integral.
-    Prepared ``eps_A/B`` already represent each fluid's pore fraction in 3D.
-    A 2D case requires an explicit physical depth ``geometry.Lz_m`` to convert
-    total flow to the solver's per-unit-depth flow; its symmetric channel
-    porosity is half the prepared total porosity.
-
-    Resolve geometry and inlet density before checking inlet velocities, so
-    the immutable snapshot and all speed-dependent preparation use the targets.
-    The caller's configuration, geometry, inlet temperature/pressure and model
-    choices stay intact.
-    No numerical solve is performed.
-    """
     config, targets = _fixed_mass_flow_inputs(config, mass_flow_A_kg_s, mass_flow_B_kg_s)
     return _prepare_mass_flow_case(config, targets, case_id=case_id)
-
 
 def _prepare_mass_flow_case(config, targets, *, case_id):
     if config.is_3d:
@@ -72,11 +45,9 @@ def _prepare_mass_flow_case(config, targets, *, case_id):
     from .two_d.preparation import prepare_mass_flow_case as prepare
     return prepare(config, targets, case_id=case_id)
 
-
 def resolve_fixed_mass_flow_config(
     config: ComputeConfig, *, mass_flow_A_kg_s: float, mass_flow_B_kg_s: float,
 ) -> ComputeConfig:
-    """Resolve inlet velocities from the actual geometry, then validate them."""
     config, targets = _fixed_mass_flow_inputs(config, mass_flow_A_kg_s, mass_flow_B_kg_s)
     if not config.is_3d:
         from .two_d import preparation
@@ -84,9 +55,7 @@ def resolve_fixed_mass_flow_config(
     from .three_d.preparation import resolve
     return resolve(config, targets=tuple(targets[side] for side in 'AB'))
 
-
 def resolve_inlet_flow_config(config: ComputeConfig) -> ComputeConfig:
-    """Resolve only sides with a configured total-flow target; keep velocity sides."""
     for side in ('A', 'B'):
         fluid = getattr(config, 'fluid_' + side)
         if fluid.type == 'air':
@@ -100,7 +69,6 @@ def resolve_inlet_flow_config(config: ComputeConfig) -> ComputeConfig:
         return preparation.resolve(config)
     from .three_d.preparation import resolve
     return resolve(config)
-
 
 def _fixed_mass_flow_inputs(config, flow_a, flow_b):
     config = deepcopy(config)
@@ -116,13 +84,10 @@ def _fixed_mass_flow_inputs(config, flow_a, flow_b):
         reject_boolean(target)
         if not isfinite(target) or target <= 0:
             raise ValueError(f'mass_flow_{side}_kg_s must be finite and positive')
-    # The batch's explicit flow arguments own its input, including GUI mass-mode drafts.
     config = replace(config, **{'fluid_' + side: replace(getattr(config, 'fluid_' + side),
                        mass_flow_kg_s=None) for side in 'AB'})
     return config, targets
 
-
 def prepare_quick_design(*args, **kwargs) -> CaseData:
-    """Explicit prescribed-velocity design mode; no SIMPLE substitution."""
     from .quick_design import prepare_quick_design as prepare
     return _metadata.prepare_quick_with_metadata(prepare, *args, **kwargs)

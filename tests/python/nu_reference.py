@@ -1,10 +1,4 @@
-"""Independent Nu expressions frozen at fad54db1.
-
-Fixed data and numerical expressions do not import production model owners.
-Range-record policy has separate regression coverage.
-"""
 import numpy as np
-
 
 Pr_AIR = 0.72
 NU_ROUGHNESS_FACTOR = 1.28
@@ -28,28 +22,23 @@ CO2_THETA = {
                0.070960180613071, 0.038179175396474085),
 }
 
-
 def _smooth_nu(tpms_type, Re, L_mm, D_h_mm, *, Pr=Pr_AIR):
     c = NU_COEFFS[tpms_type]
     return c['c'] * Pr ** (1/3) * Re ** c['a'] * (D_h_mm / L_mm) ** c['d']
-
 
 def nu_from_Re(tpms_type, Re, eps_f, L_mm, D_h_mm, *, Pr=Pr_AIR):
     del eps_f
     Re_arr = np.asarray(Re, dtype=np.float64)
     return NU_ROUGHNESS_FACTOR * _smooth_nu(tpms_type, Re_arr, L_mm, D_h_mm, Pr=Pr)
 
-
 def nu_vec(tpms_type, Re, L_mm, D_h_mm, *, Re_floor=10.0, Pr=Pr_AIR):
     Re_arr = np.maximum(np.asarray(Re, dtype=np.float64), Re_floor)
     return NU_ROUGHNESS_FACTOR * _smooth_nu(tpms_type, Re_arr, L_mm, D_h_mm, Pr=Pr)
-
 
 def nu_water_topo(tpms_type, Re, Pr_water):
     Re_safe = np.maximum(Re, 1.0)
     co = WATER_NU_COEFFS[tpms_type]
     return co['c'] * Re_safe ** co['a'] * Pr_water ** (1 / 3)
-
 
 def nu_sco2_topo(tpms_type, Re, Pr_sco2, L_mm, D_h_mm):
     if tpms_type not in SCO2_NU_COEFFS:
@@ -61,7 +50,6 @@ def nu_sco2_topo(tpms_type, Re, Pr_sco2, L_mm, D_h_mm):
     return (co['c'] * Re_safe ** co['a'] * Pr_sco2 ** (1 / 3)
             * (D_h_mm / L_mm) ** co['d'])
 
-
 def nu_sco2_selected(tpms_type, Re, Pr, L_mm, D_h_mm, *, settings):
     settings.validate()
     base = nu_sco2_topo(tpms_type, Re, Pr, L_mm, D_h_mm)
@@ -69,7 +57,6 @@ def nu_sco2_selected(tpms_type, Re, Pr, L_mm, D_h_mm, *, settings):
         return base
     alpha = settings.alpha_D if tpms_type == 'Diamond' else settings.alpha_G
     return alpha * base
-
 
 def co2_nusselt(tpms, Re, Pr, L_mm, Dh_mm):
     re, pr, cell, dh = np.broadcast_arrays(

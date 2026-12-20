@@ -1,7 +1,5 @@
-"""Existing sCO2 log-space calibration; no production coefficient mutation."""
 import numpy as np
 import pandas as pd
-
 
 def _design_matrix(d: pd.DataFrame, terms: list[str]) -> np.ndarray:
     cols = {
@@ -14,10 +12,8 @@ def _design_matrix(d: pd.DataFrame, terms: list[str]) -> np.ndarray:
     }
     return np.column_stack([np.ones(len(d))] + [cols[t] for t in terms])
 
-
 def fit_nu_sco2(d: pd.DataFrame, terms: list[str],
          fixed: dict[str, float] | None = None) -> dict[str, float]:
-    """OLS in log space; ``fixed`` pins exponents (moved to the LHS)."""
     fixed = fixed or {}
     free = [t for t in terms if t not in fixed]
     y = np.log(d["Nu_b"].values)
@@ -34,5 +30,3 @@ def fit_nu_sco2(d: pd.DataFrame, terms: list[str],
         out[names[t]] = float(fixed[t]) if t in fixed \
             else float(beta[1 + free.index(t)])
     return out
-
-

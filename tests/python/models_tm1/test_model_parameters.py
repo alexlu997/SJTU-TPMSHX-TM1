@@ -1,4 +1,3 @@
-"""Model data must load without a numerical runtime or shared mutable state."""
 import json
 from pathlib import Path
 import subprocess
@@ -7,7 +6,6 @@ import sys
 import pytest
 
 from tm1.model_configs import model_parameters as resources
-
 
 def test_model_parameters_have_independent_ownership():
     first = resources.load_model_parameters()
@@ -19,7 +17,6 @@ def test_model_parameters_have_independent_ownership():
         4.804355187041238, -2.0288570445530025]
     assert second['envelope']['r_air_default'] == 287.05
     assert second['constants']['gas_constant'] / second['constants']['air_molar_mass'] != 287.05
-
 
 def test_default_loaders_share_one_read_and_explicit_co2_calls_read_again():
     subprocess.run([sys.executable, '-S', '-c', '''
@@ -59,7 +56,6 @@ for count, path in enumerate((packaged, packaged, packaged.relative_to(Path.cwd(
         raise SystemExit(f'Explicit CO2 file reads: {reads}')
 '''], cwd=Path(__file__).resolve().parents[3], check=True, timeout=30)
 
-
 @pytest.mark.parametrize('section,key,value', [
     (None, 'schema_version', 'unknown'),
     (None, 'geometry', None),
@@ -82,7 +78,6 @@ def test_model_resource_rejects_invalid_data(tmp_path, monkeypatch, section, key
     with pytest.raises(ValueError):
         resources.load_model_parameters()
 
-
 def test_quick_design_defaults_keep_values_types_and_independent_ownership():
     data = resources.load_quick_design_parameters()
     assert data == {
@@ -98,7 +93,6 @@ def test_quick_design_defaults_keep_values_types_and_independent_ownership():
         assert all(type(row[key]) is int for key in ('dirB', 'ny', 'nz', 'maxit'))
     data['arrangements']['counter']['chunk'] = 250
     assert resources.load_quick_design_parameters()['arrangements']['counter']['chunk'] is None
-
 
 @pytest.mark.parametrize('path,value', [
     (('nx',), True), (('geometry_resolution',), 128.0),
@@ -120,7 +114,6 @@ def test_quick_design_resource_rejects_invalid_defaults(tmp_path, monkeypatch, p
     with pytest.raises(ValueError, match='quick_design'):
         resources.load_quick_design_parameters()
 
-
 def test_quick_design_catalog_checks_versions_and_returns_owned_defaults():
     from tm1.data_types.model_refs import ModelRef
     from tm1.physical_models.catalog import resolve_model
@@ -135,7 +128,6 @@ def test_quick_design_catalog_checks_versions_and_returns_owned_defaults():
         resolve_model(ModelRef('quick_design', 'unknown', {}))
     with pytest.raises(ValueError, match='takes no fixed parameters'):
         resolve_model(ModelRef('quick_design', version, {'nx': 1}))
-
 
 def test_native_coefficient_generation_needs_only_standard_library():
     root = Path(__file__).resolve().parents[3]
@@ -176,7 +168,6 @@ assert not any(name.startswith(('numpy', 'scipy', 'CoolProp', 'tm1.physical_mode
 '''], cwd=root, capture_output=True, text=True, timeout=60)
     assert probe.returncode == 0, probe.stdout + probe.stderr
 
-
 def test_co2_resource_preserves_values_and_selected_path(tmp_path):
     data = resources.load_co2_coefficients()
     assert data['bounds']['Re'] == [3000., 60000.]
@@ -191,7 +182,6 @@ def test_co2_resource_preserves_values_and_selected_path(tmp_path):
     with pytest.raises(ValueError, match='resource/version mismatch'):
         resources.load_co2_coefficients(selected)
     assert resources.load_co2_coefficients()['segment'] == 2
-
 
 @pytest.mark.parametrize('component', ['absent-directory', 'co2_segment2_v1.json'])
 def test_explicit_co2_path_preserves_parent_traversal_errors(tmp_path, monkeypatch, component):
@@ -208,7 +198,6 @@ def test_explicit_co2_path_preserves_parent_traversal_errors(tmp_path, monkeypat
     else:
         assert resources.load_co2_coefficients(selected) == json.loads(text)
 
-
 @pytest.mark.parametrize('bounds', [[3000.], [60000., 3000.], [0., 60000.],
                                    [3000., float('nan')], [3000., float('inf')]])
 def test_co2_resource_checks_authoritative_re_bounds(tmp_path, bounds):
@@ -218,7 +207,6 @@ def test_co2_resource_checks_authoritative_re_bounds(tmp_path, bounds):
     selected.write_text(json.dumps(data), encoding='utf-8')
     with pytest.raises(ValueError, match='CO2 bounds.Re'):
         resources.load_co2_coefficients(selected)
-
 
 @pytest.mark.parametrize('theta', [[None, 0., 0., 0., 0.], [[0.]] * 5,
                                   [float('nan'), 0., 0., 0., 0.]])

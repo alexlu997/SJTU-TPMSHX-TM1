@@ -1,16 +1,9 @@
-"""Resolve recorded model versions in the process that evaluates them."""
 from tm1.data_types.compute_config import Sco2NuConfig
 from tm1.data_types.model_refs import ModelRef
 
 from tm1.model_configs.model_parameters import MODEL_VERSIONS
 
-
-
 def resolve_model(ref: ModelRef):
-    """Return the provider for a recorded model name and version.
-
-    Each registered spelling of CO2 requires the co2_fluid resource.
-    """
     if not isinstance(ref, ModelRef):
         raise TypeError('model resource must be a ModelRef')
     if ref.name not in MODEL_VERSIONS or ref.version != MODEL_VERSIONS[ref.name]:

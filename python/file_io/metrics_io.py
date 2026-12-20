@@ -1,4 +1,3 @@
-"""Strict JSON metrics with explicit unavailable values and definitions."""
 from dataclasses import asdict
 import json
 from pathlib import Path
@@ -9,14 +8,12 @@ from tm1.data_types.portable_data import mutable_data
 from tm1.data_types.metric_spec import MetricSpec
 from tm1.data_types.performance_result import MetricValue, PerformanceResult
 
-
 def save_metrics(result, path):
     payload = dict(schema_version=SCHEMA_VERSION, record_kind='PerformanceResult',
                    result_id=result.result_id, source_result_id=result.source_result_id,
                    qualification=mutable_data(result.qualification),
                    metrics={key: asdict(value) for key, value in result.metrics.items()})
     return write_text(path, json.dumps(payload, ensure_ascii=False, allow_nan=False, indent=2) + '\n')
-
 
 def load_metrics(path):
     payload = json.loads(Path(path).read_text(encoding='utf-8'))

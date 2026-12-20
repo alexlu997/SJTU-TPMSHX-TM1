@@ -1,68 +1,3 @@
-"""Qt-free production configuration and physical input validation.
-
-The GUI converts widget values once through ``ui.window_config``.
-Preprocessing consumes these dataclasses, while execution consumes prepared
-CaseData. Shared physical checks are imported at their validation call sites.
-
-- ``FluidConfig``     — per-side fluid (type + u + T_in + P_in)
-- ``GeometryConfig``  — domain + TPMS unit-cell + solid k_s
-- ``SolverConfig``    — grid + LTNE outer + SIMPLE inner convergence
-- ``PartialBCConfig`` / ``ZoneInputConfig`` — per-side ports and spatial geometry
-- ``ComputeConfig``   — composite, has the entrypoint adapters
-
-Adapters
-~~~~~~~~
-
-- ``ui.window_config.config_from_window(window)`` — read ``window.le_*`` /
-  ``window.combo_*`` once at the UI boundary; downstream callers no
-  longer touch ``window``.
-- ``ComputeConfig.from_json(path)`` / ``to_json(path)`` — JSON
-  serialisation for production validation scripts and tests.
-
-Port, zone and extrapolation settings are explicit inputs. Runtime callbacks
-and cancellation belong to ``RunControl``; emitted warnings belong to results.
-
-Runtime environment switches
-~~~~~~~~~~~~~~~~~~~~~~~~~~~~
-
-Runtime overrides and diagnostic switches. Production run overrides are
-captured by ``domain.run_environment.capture_environment``; remaining flags
-follow the read timing stated below.
-
-- ``TPMSHX_ALLOW_EXTRAP`` (0) — permits warnings at the point applicability
-  check. In production this allows inlet Nu/Re checks to proceed; it does not
-  relax D-F geometry or fluid-property hard limits. Read by
-  ``development/validation/surrogate_domain.py`` and continuous-field preparation.
-- ``TPMSHX_CHI_S`` (unset) — constant χ_s research override.
-  When unset, χ_s comes from the unit-cell homogenization fit
-  ``chi_s_eff(type, ε)``;
-  ``models/tpms_props.py`` (``chi_s_eff`` reads the override on each call).
-- ``TPMSHX_DISABLE_3D_PANEL`` (0) — skip PyVista panel;
-  ``ui/builders_canvas.py``.
-- ``TPMSHX_PARALLEL_THRESHOLD`` (200000) — native parallel-sweep cell gate;
-  ``cpp_interface/full_3d_stage.py`` reads it for each native call.
-- ``TPMSHX_PHASE_A/C`` (1/0) — adaptive AMG / coarse bootstrap.
-  Captured by ``preprocess/three_d/preparation.py`` (cfg keys win).
-- ``TPMSHX_PREINIT_3D`` (0) — prewarm 3D panel at startup; ``applications/gui/ui/main_window.py``.
-- ``TPMSHX_VAR_RHOCP`` (unset) — overrides the 3D local-density thermal
-  transport setting; defaults ON. The desktop fixes its config ON, while
-  an explicit captured environment override still takes precedence.
-
-- ``TPMSHX_ASYM_KAPPA`` (0) — research-only asym per-side κ correction
-  after ``ingest_cfd_kappa``; production 2D/3D compute paths do not apply it.
-  Read in ``development/runs/cfd_asym/kappa_asym.py``.
-- ``TPMSHX_SCO2_COMPRESSIBLE`` (0, experimental) — A-side sCO2 local-pressure
-  density/viscosity update and pressure-seed envelope check in native 3D
-  execution. B is unchanged; this is not full compressible continuity. Its
-  pressure anchor differs from true-h and is not covered by the ideal-gas
-  inlet-pressure correction; an ON/OFF change is not accuracy evidence.
-- ``TPMSHX_MAX_CELLS_3D`` (2000000) — hard 3D cell cap;
-  ``preprocess/three_d/preparation.py``.
-- ``TPMSHX_BUILD_S_MAX`` / ``TPMSHX_BUILD_LX_MAX`` — sizing-tool build
-  envelope caps; ``design/sizing.py``.
-- ``TPMSHX_LOG_LEVEL`` (INFO) / ``TPMSHX_LOG_TS`` (0) — central logging
-  level / timestamp prefix; ``logutil.py``.
-"""
 from __future__ import annotations
 
 from collections.abc import Mapping
@@ -76,7 +11,6 @@ from tm1.model_configs.model_parameters import (
     air_pressure_limit_error, load_model_parameters,
 )
 
-
 FluidType = Literal['air', 'water', 'sco2', 'co2']
 DFMode = Literal['cfd_smooth', 'experimental']
 TPMSType = Literal['Diamond', 'Gyroid']
@@ -88,9 +22,7 @@ SCO2_P_RANGE_PA = tuple(_MODEL['sco2']['pressure_range_Pa'])
 SCO2_T_RANGE_K = tuple(_MODEL['sco2']['temperature_range_K'])
 _GEOMETRY_RESTRICTIONS = _MODEL['geometry_restrictions']
 
-
 def validate_air_inlet_pressure(pressure, *, side=None, field=None, error_text=air_pressure_limit_error):
-    """Reject ideal-gas air inlet pressure at or above the configured limit."""
     if isinstance(pressure, bool):
         return
     try:
@@ -104,9 +36,7 @@ def validate_air_inlet_pressure(pressure, *, side=None, field=None, error_text=a
             field=field, side=side, P_abs_Pa=value, max_Pa=AIR_MAX_P_PA,
         )
 
-
 def validate_enthalpy_algorithm(algorithm, temperature_tolerance):
-    """Validate the persisted conservative energy recipe and its K update gate."""
     if algorithm not in ('legacy_h_fou', 'temperature_fou', 'temperature_sou'):
         raise ValueError(f'unsupported enthalpy_algorithm: {algorithm}')
     if (isinstance(temperature_tolerance, bool)
@@ -114,16 +44,12 @@ def validate_enthalpy_algorithm(algorithm, temperature_tolerance):
             or not isfinite(temperature_tolerance) or temperature_tolerance <= 0.):
         raise ValueError('enthalpy_temperature_tol_K must be finite and positive')
 
-
 def validate_simple_velocity_relaxation(value):
-    """Validate the optional native SIMPLE velocity relaxation."""
     if value is not None and (isinstance(value, bool) or not isinstance(value, (int, float))
                               or not isfinite(value) or not 0. < value <= 1.):
         raise ValueError('simple_velocity_relaxation must be in (0, 1]')
 
-
 def reject_retired_research_options(config):
-    """Reject retired research controls before physical preparation."""
     outer = sorted(key for key in config if key in (
         'outer_anderson', 'outer_anderson_m', 'outer_anderson_trust',
         'outer_anderson_patience'))
@@ -142,36 +68,21 @@ def reject_retired_research_options(config):
         raise ValueError(
             f'Air roughness overrides are retired: {roughness}. Remove these research options.')
 
-
-# ── dataclasses ──────────────────────────────────────────────────────
-
-
 def _quantity(symbol, unit, range_ref='ComputeConfig.validate_static_inputs', *,
               dimensions=(2, 3)):
-    """Describe a stored quantity. A range reference names its validator or model resource."""
     return dict(symbol=symbol, unit=unit, dimensions=dimensions,
                 range_ref=range_ref)
 
-
 @dataclass
 class FluidConfig:
-    """Single-side fluid inlet state."""
     type: FluidType = 'air'
     u_mps: float = field(default=5.0, metadata=_quantity('u', 'm/s', 'ComputeConfig.validate'))
     T_in_K: float = field(default=300.0, metadata=_quantity('T_in', 'K'))
     P_in_Pa: float = field(default=101325.0, metadata=_quantity('P_in', 'Pa'))
-    # None prescribes velocity; otherwise total inlet flow is authoritative.
     mass_flow_kg_s: Optional[float] = field(default=None, metadata=_quantity('ṁ', 'kg/s'))
-
 
 @dataclass
 class GeometryConfig:
-    """TPMS unit cell + macroscopic domain + solid conductivity.
-
-    ``solver.Nz >= 2`` selects 3D and requires an explicit positive ``Lz_m``.
-    ``Nz=1`` selects the 2D XY plane. Total inlet mass flow requires an
-    explicit positive physical depth ``Lz_m``. Integral results keep per-unit-depth units.
-    """
     tpms: TPMSType = 'Gyroid'
     L_cell_mm: float = field(default=7.0, metadata=_quantity('L', 'mm', 'model_configs.df_domain.TRAIN_L'))
     t_wall_mm: float = field(default=0.6, metadata=_quantity('t', 'mm', 'model_configs.df_domain.TRAIN_T'))
@@ -179,46 +90,10 @@ class GeometryConfig:
     L_dom_m: float = field(default=0.182, metadata=_quantity('L_x', 'm'))
     H_dom_m: float = field(default=0.042, metadata=_quantity('H', 'm'))
     Lz_m: Optional[float] = field(default=None, metadata=_quantity('L_z', 'm'))
-    # Asymmetric porosity: offset-isosurface centre δ (φ-units). 0.0 →
-    # symmetric 50/50 (bit-identical). |δ|>0 → ε_A (φ<δ−C) ≠ ε_B (φ>δ+C);
-    # consumed by native 3D geometry preparation. Human targets
-    # (A%/B%) convert to δ in run scripts via runs/diagnostics/asym_target_scan.
     delta_levelset: float = field(default=0.0, metadata=_quantity('δ', '1'))
-
 
 @dataclass
 class SolverConfig:
-    """Grid and solver controls for full compute and multi-condition optimization.
-
-    Use ``None`` to select the native default for these controls.
-
-    - ``max_outer_ltne``: SIMPLE↔LTNE outer iterations.
-      The default is 15 for 2D and 12 for 3D.
-    - ``outer_tol_K`` sets the maximum cell temperature change between outer
-      iterations. The default is 0.01 K for both 2D and 3D.
-    - ``max_iter_simple``: SIMPLE inner iteration cap.
-      Auto = 10000 (2D) / per-stage 600–2000 (3D).
-
-    ``alpha_T`` (numerics-internal relaxation) was removed from the user
-    surface; ``from_dict`` drops it from legacy JSONs with a notice. The
-    retired ``rough_mode`` and ``roughness_resolved`` research overrides are
-    rejected directly.
-
-    ``T_s_init_K=None`` uses the default seed
-    ``0.5 * (T_inA + T_inB)`` in the native full 2D and 3D solvers.
-
-    F2 CONVERGENCE GATES (both dimensions)
-    ------------------------------------------------------------------------
-    - ``convergence_mode``: ``None`` or ``'f2'`` in every compute mode and
-      raw solver. The old mass/velocity exit and ``'legacy'`` selector are
-      retired.
-    - ``mom_tol`` / ``mass_local_tol`` / ``mass_global_tol``: independent
-      momentum / solved-cell continuity / boundary mass gates, confirmed
-      consecutively, with a separate outlet-backflow gate.
-
-    The pressure-subproblem residual history drives adaptive AMG,
-    independently of these exit gates.
-    """
     max_outer_ltne: Optional[int] = None
     outer_tol_K: Optional[float] = field(
         default=_MODEL['native_controls']['outer_tol_K'], metadata=_quantity('ΔT', 'K'))
@@ -233,17 +108,13 @@ class SolverConfig:
     mom_tol: Optional[float] = None
     mass_local_tol: Optional[float] = None
     mass_global_tol: Optional[float] = None
-    # Historical IDs remain readable; the selected native library validates execution.
     enthalpy_algorithm: Literal['legacy_h_fou', 'temperature_fou', 'temperature_sou'] = _MODEL['native_controls']['enthalpy_algorithm']
     enthalpy_temperature_tol_K: float = field(
         default=_MODEL['native_controls']['enthalpy_temperature_tol_K'],
         metadata=_quantity('ΔT', 'K', 'validate_enthalpy_algorithm'))
-    # Optional integral h(T) controls; None keeps the actual route defaults.
     model_h_max_iterations: Optional[int] = None
     model_h_temperature_tol_K: Optional[float] = field(default=None, metadata=_quantity('ΔT', 'K'))
     model_h_q_relative_tol: Optional[float] = None
-    # Optional full EOS thermal controls. None keeps the route's existing
-    # defaults; explicit values survive config -> prepared case -> replay.
     ltne_enthalpy_outer: Optional[int] = None
     ltne_enthalpy_nsweep: Optional[int] = None
     ltne_enthalpy_omega: Optional[float] = None
@@ -252,21 +123,8 @@ class SolverConfig:
     ltne_enthalpy_equation_energy_tol: Optional[float] = None
     require_enthalpy_update_on_temperature: bool = False
 
-
 @dataclass
 class PartialBCConfig:
-    """Per-side partial-pipe inlet/outlet placement (cross-stream).
-
-    ``dir`` encodes ``0=+x``, ``1=-x``, ``2=+y``, ``3=-y``;
-    3D also supports ``4=+z`` and ``5=-z``. ``in_ctr``/``in_w`` and
-    ``out_ctr``/``out_w`` are inlet / outlet centre + width in the
-    first cross-stream coordinate (m). ``in_z_*``/``out_z_*`` describe the
-    second cross-stream coordinate (z for x/y flow, y for z flow);
-    ``None`` means full extent along that coordinate.
-
-    Audit C4 (L-a-2): added so the pipeline does not have to call back
-    into ``window._fluid_config(which)``.
-    """
     dir: int = 0
     in_ctr: float = field(default=0.0, metadata=_quantity('s_1,in', 'm'))
     in_w: float = field(default=0.0, metadata=_quantity('w_1,in', 'm'))
@@ -276,26 +134,10 @@ class PartialBCConfig:
     in_z_w: Optional[float] = field(default=None, metadata=_quantity('w_2,in', 'm', dimensions=(3,)))
     out_z_ctr: Optional[float] = field(default=None, metadata=_quantity('s_2,out', 'm', dimensions=(3,)))
     out_z_w: Optional[float] = field(default=None, metadata=_quantity('w_2,out', 'm', dimensions=(3,)))
-    # 2D only: False preserves the historical four-cell edge profile.
-    # 3D already imposes uniform flow over the geometric opening.
     uniform_inlet_2d: bool = False
-
 
 def bc_to_dict(bc: 'PartialBCConfig', L_dom: float, H_dom: float,
                *, side: str = 'A', with_z: bool = False):
-    """Convert a :class:`PartialBCConfig` into the legacy solver BC dict.
-
-    Offline validation and GUI preflight use this preview. Prepared cases
-    store the ports returned by the native preparation library.
-
-    * ``side='A'`` expands a nonpositive width to a full face.
-      This applies to both active fluids in a typed configuration.
-    * ``side='B'`` preserves the historical single-fluid sentinel. Two
-      nonpositive widths return ``None``. Mixed widths remain available
-      to the GUI for validation.
-    * ``with_z=True`` — append the ``in_z_*``/``out_z_*`` overlay when the cfg
-      captured 3D z-partial fields (``None`` = full face along z).
-    """
     for width in (bc.in_w, bc.out_w):
         try:
             finite = isfinite(width)
@@ -307,8 +149,6 @@ def bc_to_dict(bc: 'PartialBCConfig', L_dom: float, H_dom: float,
     cross_dim = H_dom if is_x_flow else L_dom
     if side == 'B' and bc.in_w <= 0 and bc.out_w <= 0:
         return None
-    # Raw-cfg dicts are heterogeneous by design (int dir, float extents,
-    # Optional z-window) — say so instead of letting mypy infer float-only.
     d: Dict[str, Any]
     if (bc.in_w > 0 and bc.out_w > 0) or side == 'B':
         d = dict(dir=bc.dir, in_ctr=bc.in_ctr, in_w=bc.in_w,
@@ -326,31 +166,8 @@ def bc_to_dict(bc: 'PartialBCConfig', L_dom: float, H_dom: float,
         d['uniform_inlet_2d'] = True
     return d
 
-
 @dataclass
 class ZoneInputConfig:
-    """Zone / continuous-field control state.
-
-    ``config`` is the pre-resolved ``models.zone_config.ZoneConfig``
-    instance (1D zone mode), or its JSON-shaped dictionary for canonical
-    input, restored at the 1D pipeline boundary. It is ``None`` when zones are disabled or
-    running in grid mode (``grid`` carries the cell list instead).
-    The UI adapter snapshots ``config`` via
-    ``ui.zone_table.build_zone_config`` at the boundary so the pipeline
-    layer never has to touch the Qt zone-table widget.
-    Discrete zones vary L/t only. Their optional ``tpms_type`` and ``k_s``
-    copies must agree with the main GeometryConfig; they do not select an
-    independent topology or material.
-
-    For ``axis='continuous'``, ``config`` is a JSON dictionary with
-    ``x_decision`` (L controls then t controls, both in mm), ``n_ctrl_x``,
-    ``n_ctrl_y``, ``symmetric_y``, ``spline_order``, ``L_bounds`` and
-    ``t_bounds``, plus optional ``n_ctrl_z`` for a true XYZ field. Omitting
-    ``n_ctrl_z`` retains the XY layout for older inputs. Topology, conductivity
-    and domain come only from the main GeometryConfig. These are parameter fields, not manufactured
-    TPMS geometry or evidence of gradient-model applicability.
-
-    """
     enabled: bool = False
     axis: ZoneAxis = 'y'
     grid: Optional[Dict[str, Any]] = None  # cells / tpms_type / k_s
@@ -364,7 +181,6 @@ class ZoneInputConfig:
         default=0.2, metadata=_quantity('y_out/H', '1', None, dimensions=(2,)))
 
     def validate(self) -> 'ZoneInputConfig':
-        """Validate active spatial input without altering the supplied design."""
         import math
 
         if not self.enabled:
@@ -428,62 +244,30 @@ class ZoneInputConfig:
                         'finite and satisfy 0 <= start < end <= 1')
         return self
 
-
 @dataclass
 class ExtrapPolicy:
-    """Permit inlet Nu/Re applicability warnings in production preparation.
-
-    ``allow`` is the saved input setting; the point check also accepts the
-    ``TPMSHX_ALLOW_EXTRAP`` environment override. Neither changes D-F geometry
-    or fluid-property hard limits, nor certifies the local field's Nu range.
-    Reasons are recorded separately in run warnings; this dataclass is input only.
-
-    Audit C4 (L-a-2).
-    """
     allow: bool = False
-
 
 @dataclass(slots=True)
 class FeatureFlags:
-    """Solver mesh and transport settings.
-
-    The desktop selects port refinement through its mesh scheme.
-    ``variable_rho_cp`` uses SIMPLE's local density
-    in 3D thermal transport and gates eligible air/water mass-flux transport.
-    It is fixed ON in the desktop and defaults ON for other callers; never
-    default this off. ``temp_unit`` mirrors
-    ``window._temp_unit`` purely for round-tripping; ComputeConfig fields are
-    always Kelvin so the solver itself never needs this flag.
-
-    Audit C4 (L-a-2).
-    """
     port_wall_refine: bool = False  # 2D/3D port-aligned graded grid; Nx/Ny/Nz are totals
     variable_rho_cp: bool = True   # default ON (local-P gas density; 2026-06-09)
     temp_unit: Literal['K', 'C'] = 'K'
-    # Explicit 3D study grid. Counts follow the five segments from x=0.
     fixed_port_x_cells: tuple[int, ...] | None = None
-    # Enable per-cell Rule C inertial scaling for 3D continuous Gyroid air/water cases.
     per_cell_hx_transfer: bool = False
-    # Mark this case as a graded-t study; results remain exploration-only.
     graded_t_study: bool = False
-    # Mark this case as a graded-L study; results remain exploration-only.
     graded_l_study: bool = False
-    # Mark this case as a coupled (L, t) sensitivity study; exploration-only and excluded from optimization.
     graded_lt_sensitivity_study: bool = False
 
-
 def validate_fixed_port_grid(cells, *, nx, is_3d, port_wall_refine):
-    """Check the fixed grid settings before the native port checks."""
     if not is_3d or port_wall_refine:
         raise ValueError('fixed_port_x_cells requires 3D without port_wall_refine')
     if (not isinstance(cells, (list, tuple)) or len(cells) != 5
             or any(type(n) is not int or n < 2 for n in cells) or sum(cells) != nx):
         raise ValueError('fixed_port_x_cells requires five integers >= 2 that sum to Nx')
 
-
 def _is_finite_real(value) -> bool:
     return not isinstance(value, bool) and isinstance(value, (int, float)) and isfinite(float(value))
-
 
 def _extract_continuous_halves(continuous_field):
     if not isinstance(continuous_field, Mapping):
@@ -505,9 +289,7 @@ def _extract_continuous_halves(continuous_field):
         return None
     return [float(v) for v in l_ctrl], [float(v) for v in t_ctrl]
 
-
 def graded_t_mean_wall_mm(continuous_field) -> float | None:
-    """Return the arithmetic mean of continuous t controls in mm, or None if malformed."""
     from math import fsum
 
     halves = _extract_continuous_halves(continuous_field)
@@ -516,9 +298,7 @@ def graded_t_mean_wall_mm(continuous_field) -> float | None:
     _, t_ctrl = halves
     return float(fsum(t_ctrl) / len(t_ctrl))
 
-
 def graded_l_mean_cell_mm(continuous_field) -> float | None:
-    """Return the arithmetic mean of continuous L controls in mm, or None if malformed."""
     from math import fsum
 
     halves = _extract_continuous_halves(continuous_field)
@@ -527,9 +307,7 @@ def graded_l_mean_cell_mm(continuous_field) -> float | None:
     l_ctrl, _ = halves
     return float(fsum(l_ctrl) / len(l_ctrl))
 
-
 def validate_continuous_field_spec(spec, *, is_3d: bool = True) -> str | None:
-    """Validate continuous_field layout, bounds, and every control value against [4, 8] x [0.3, 0.6] mm."""
     from tm1.model_configs.df_domain import TRAIN_L, TRAIN_T
 
     required = {'x_decision', 'n_ctrl_x', 'n_ctrl_y', 'symmetric_y',
@@ -570,9 +348,7 @@ def validate_continuous_field_spec(spec, *, is_3d: bool = True) -> str | None:
         return 'Continuous field t control values must lie within t_bounds'
     return None
 
-
 def validate_uniform_graded_l_mm(continuous_field, l_cell_mm: float, geom_tol_mm: float) -> str | None:
-    """Return an error message if graded-t L bounds or controls depart from uniform l_cell_mm."""
     if not _is_finite_real(l_cell_mm):
         return 'graded_t_study requires finite L_cell_mm'
     halves = _extract_continuous_halves(continuous_field)
@@ -590,9 +366,7 @@ def validate_uniform_graded_l_mm(continuous_field, l_cell_mm: float, geom_tol_mm
         return 'graded_t_study requires uniform L controls matching geometry.L_cell_mm'
     return None
 
-
 def validate_uniform_graded_t_mm(continuous_field, t_wall_mm: float, geom_tol_mm: float) -> str | None:
-    """Return an error message if graded-L t bounds or controls depart from uniform t_wall_mm."""
     if not _is_finite_real(t_wall_mm):
         return 'graded_l_study requires finite t_wall_mm'
     halves = _extract_continuous_halves(continuous_field)
@@ -610,15 +384,8 @@ def validate_uniform_graded_t_mm(continuous_field, t_wall_mm: float, geom_tol_mm
         return 'graded_l_study requires uniform t controls matching geometry.t_wall_mm'
     return None
 
-
 @dataclass(frozen=True)
 class Sco2NuConfig:
-    """Run-owned total C_eff values; smooth CFD remains the default selection.
-
-    ``alpha_D/G`` store the complete amplitude, not an additional multiplier.
-    The current calibration is selected explicitly through the model factory
-    or its packaged parameter file; saved inputs retain their own values.
-    """
     mode: str = 'cfd_smooth'
     alpha_D: float | None = field(default=None, metadata=_quantity('C_eff,D', '1', 'Sco2NuConfig.validate'))
     alpha_G: float | None = field(default=None, metadata=_quantity('C_eff,G', '1', 'Sco2NuConfig.validate'))
@@ -642,66 +409,31 @@ class Sco2NuConfig:
                 raise ValueError(f'sCO2 Nu requires {name}')
         return self
 
-
 @dataclass
 class ComputeConfig:
-    """Input settings for preparation and application adapters.
-
-    Construct at the UI boundary with ``ui.window_config.config_from_window``
-    or from script input with :meth:`from_json`.
-    Preparation creates frozen ``CaseData`` from these inputs.
-    The public solver API consumes that prepared ``CaseData``.
-    """
     fluid_A: FluidConfig = field(default_factory=FluidConfig)
     fluid_B: FluidConfig = field(default_factory=FluidConfig)
     geometry: GeometryConfig = field(default_factory=GeometryConfig)
     solver: SolverConfig = field(default_factory=SolverConfig)
-    # ── audit C4 additions: cover the non-le_* window state that the
-    # ── pipeline needs but C3 deliberately punted on.
     bc_A: PartialBCConfig = field(default_factory=PartialBCConfig)
     bc_B: PartialBCConfig = field(default_factory=PartialBCConfig)
     zones: ZoneInputConfig = field(default_factory=ZoneInputConfig)
     extrap: ExtrapPolicy = field(default_factory=ExtrapPolicy)
     flags: FeatureFlags = field(default_factory=FeatureFlags)
-    # Compressible validity-envelope behaviour (robustness, 2026-06-25):
-    # 'raise' (default) -> ChokedFlowError on a choked/supersonic solve;
-    # 'warn' -> run but flag envelope_valid=False (useful for batch sweeps that
-    # must not abort on one choked operating point); 'off' -> legacy silent.
     envelope_mode: str = 'raise'
-    # Darcy-Forchheimer method exposed to users. The default is the unchanged
-    # V2 water+sCO2 CFD table; experiment mode applies a reviewed effective
-    # correction selected by matching dataset/campaign boundaries.
     df_mode: DFMode = 'cfd_smooth'
     sco2_nu: Sco2NuConfig = field(default_factory=Sco2NuConfig)
 
-    # ── derived ──────────────────────────────────────────────────────
-
     @property
     def is_3d(self) -> bool:
-        """True when the solver should run on the full 3D grid."""
         return int(self.solver.Nz) >= 2
-
-    # ── adapters ─────────────────────────────────────────────────────
-
-
-    # ── JSON ─────────────────────────────────────────────────────────
 
     @classmethod
     def from_json(cls, path: Union[str, Path]) -> 'ComputeConfig':
-        """Load a ComputeConfig from a JSON file.
-
-        Accepts both the canonical schema (mirroring the dataclass
-        tree) and the legacy ``configs/shanghai_baseline.json`` shape
-        (geometry + domain, fluids missing → defaults). The legacy
-        path is the same one that ``configs.load_shanghai_baseline``
-        already consumes, so production validate scripts can switch
-        with a one-line change.
-        """
         from tm1.file_io.text_file import read_json
         return cls.from_dict(read_json(path))
 
     def to_dict(self) -> dict[str, Any]:
-        """Return a detached archive, omitting default-off optional flags."""
         data = asdict(self)
         if self.flags.fixed_port_x_cells is None:
             data['flags'].pop('fixed_port_x_cells')
@@ -718,27 +450,15 @@ class ComputeConfig:
         return data
 
     def to_json(self, path: Union[str, Path]) -> None:
-        """Write the configuration archive as JSON."""
         from tm1.file_io.text_file import write_json
         write_json(path, self.to_dict())
 
     def validate_static_inputs(self, *, _native_preparation: bool = False) -> 'ComputeConfig':
-        """Validate before prescribed mass flow has resolved inlet velocities.
-
-        This preparation stage checks geometry, thermodynamic inputs, ports
-        and numerical settings. It does not qualify an executable case:
-        ``validate()`` must still check the resolved speeds and calibration.
-        """
         _validate_static_settings(vars(self), lambda: self.is_3d,
                                   _native_preparation=_native_preparation)
         return self
 
     def validate(self, *, resolved_inlet_speeds: bool = False, _native_preparation: bool = False) -> 'ComputeConfig':
-        """Reject non-physical inputs at the script and preparation boundary.
-
-        ``from_dict``/``from_json`` call this; direct dataclass construction
-        stays permissive for callers assembling a configuration in stages.
-        """
         try:
             return self._validate_inputs(resolved_inlet_speeds, _native_preparation)
         except (TypeError, ValueError, ArithmeticError):
@@ -783,7 +503,6 @@ class ComputeConfig:
                 ge.tpms, fluids, geometry_mode, ge.L_cell_mm, ge.t_wall_mm,
                 native_domain and ge.delta_levelset == 0., domain if native_domain else ())
             if scope is None:
-                # Without a preparation library, the resource data gives the same scope.
                 hx = load_preparation_df_parameters()['hx']
                 cell, wall = hx['geometry_mm']
                 tolerance = hx['geometry_absolute_tolerance_mm']
@@ -818,7 +537,6 @@ class ComputeConfig:
                 if not selection.scope:
                     continue
                 if hx_domain is None:
-                    # The saved Python value can require conversion at this boundary.
                     if hx is None:
                         hx = load_preparation_df_parameters()['hx']
                     hx_domain = not (ge.delta_levelset != 0.) and all(
@@ -837,32 +555,13 @@ class ComputeConfig:
 
     @classmethod
     def from_dict(cls, data: Dict[str, Any], *, prepared_grid: bool = False, _native_preparation: bool = False) -> 'ComputeConfig':
-        """Build a ComputeConfig from a JSON-shaped dict.
-
-        Supports two layouts:
-
-        1. **Canonical** — keys ``fluid_A``, ``fluid_B``,
-           ``geometry``, ``solver``, each mapping to the corresponding
-           dataclass shape (``asdict`` round-trip).
-        2. **Legacy Shanghai baseline** — ``geometry`` + ``domain``
-           dicts; ``domain.L_dom_m`` / ``H_dom_m`` / ``Lz_m`` fold
-           into :class:`GeometryConfig`. Fluids fall back to defaults
-           because the Shanghai loop overwrites them per case.
-
-        ``prepared_grid`` reads controls for a saved grid or geometry export.
-        Callers must not construct a solver grid from these decoded inputs.
-        """
         if not isinstance(data, dict):
             raise ValueError('ComputeConfig must be a JSON object')
         reject_retired_research_options(data)
-        # The legacy layout is identified by its domain section. Optional
-        # canonical sections must never decide how the remaining fields parse.
         if 'domain' not in data:
             values = _decode_canonical_settings(cls, data, prepared_grid=prepared_grid)
             return cls(**values).validate(_native_preparation=_native_preparation)
 
-        # ── legacy shanghai_baseline.json layout ────────────────
-        # Keys: _meta / geometry / domain / _excluded
         unknown = set(data) - {'_meta', 'geometry', 'domain', '_excluded', 'sco2_nu'}
         if unknown:
             raise ValueError(f'mixed or unknown legacy config fields: {sorted(unknown)}')
@@ -871,8 +570,6 @@ class ComputeConfig:
         unknown = set(geom_raw) - {'tpms', 'L_cell_mm', 't_wall_mm', 'k_s_W_mK'}
         if unknown:
             raise ValueError(f'legacy geometry has canonical or unknown fields: {sorted(unknown)}')
-        # The checked-in Shanghai input also records the experiment's flow
-        # area; its validation harness consumes these two legacy fields.
         unknown = set(domain_raw) - {'L_dom_m', 'H_dom_m', 'Lz_m',
                                      'n_units', 'a_flow_per_unit_m2'}
         if unknown:
@@ -889,7 +586,6 @@ class ComputeConfig:
         )
         return cls(geometry=geom,
                    sco2_nu=Sco2NuConfig(**data.get('sco2_nu', {}))).validate()
-
 
 def _validate_static_settings(values, is_3d, *, _native_preparation=False, port_windows_fit=None):
     import math
@@ -1013,12 +709,6 @@ def _validate_static_settings(values, is_3d, *, _native_preparation=False, port_
             raise ValueError(
                 f"ComputeConfig.{name}={n} — must be >= 1")
 
-    # ── Lz contract (2026-07-12) ─────────────────────────────────────────
-    # This class's own GeometryConfig docstring says the 3D path *requires*
-    # Lz_m, but stages_3d silently substituted 0.042 m (the Shanghai depth)
-    # when it was None — a 3D result computed against a magic constant the
-    # user never chose, with every extensive scalar (Q, mass, dP_B) scaled
-    # by it. Nz >= 2 is exactly `is_3d`, so this is a config error.
     if is_3d() and ge.Lz_m is None:
         raise ValueError(
             f"ComputeConfig.geometry.Lz_m is None but solver.Nz="
@@ -1026,9 +716,6 @@ def _validate_static_settings(values, is_3d, *, _native_preparation=False, port_
             "explicit domain depth (it used to silently fall back to "
             "0.042 m). Set geometry.Lz_m, or set Nz=1 for a 2D run.")
 
-    # ── Numerical solver settings (2026-07-12) ───────────────────────────
-    # Both widths must select the same mode: positive for partial ports,
-    # nonpositive for full faces.
     for side, bc in (('A', bc_a), ('B', bc_b)):
         if not isinstance(bc.uniform_inlet_2d, bool):
             raise ValueError(f'ComputeConfig.bc_{side}.uniform_inlet_2d must be boolean')
@@ -1037,7 +724,6 @@ def _validate_static_settings(values, is_3d, *, _native_preparation=False, port_
                 f"ComputeConfig.bc_{side}.in_w and out_w must both be "
                 "positive, or both be <= 0 for a full-face port")
         if _native_preparation and type(bc.dir) is int and 0 <= bc.dir < (6 if is_3d() else 4):
-            # The native stage validates plain numbers and resolves full faces.
             fields: tuple = (bc.in_ctr, bc.in_w, bc.out_ctr, bc.out_w) if bc.in_w > 0 else (
                 ge.H_dom_m if bc.dir < 2 else ge.L_dom_m,)
             if is_3d():
@@ -1047,7 +733,6 @@ def _validate_static_settings(values, is_3d, *, _native_preparation=False, port_
             if (all(type(v) in (int, float, bool) for v in fields)
                     and isfinite(bc.in_w) and isfinite(bc.out_w)):
                 continue
-        # For preview and other Python validation, bc_to_dict expands full faces.
         pipe = bc_to_dict(bc, ge.L_dom_m, ge.H_dom_m, side='A', with_z=is_3d())
         if port_windows_fit is not None and type(bc.dir) is int and 0 <= bc.dir < 4 and not is_3d():
             cross = ge.H_dom_m if bc.dir < 2 else ge.L_dom_m
@@ -1064,19 +749,11 @@ def _validate_static_settings(values, is_3d, *, _native_preparation=False, port_
             raise ValueError(
                 f"ComputeConfig.bc_{side} is invalid: " + "; ".join(errors))
 
-    # None selects the dimension-specific default; explicit gates must
-    # be finite and positive.
     _gate_checks: Tuple[Tuple[str, Optional[float]], ...] = (
         ('solver.outer_tol_K', solver.outer_tol_K),
-        # F2 gates (ledger C7). Same rule: positive and finite.
-        # A zero or negative gate is strictly unreachable (all
-        # three residuals are >= 0), so the solve could only ever
-        # burn max_iter and report converged=False.
         ('solver.mom_tol', solver.mom_tol),
         ('solver.mass_local_tol', solver.mass_local_tol),
         ('solver.mass_global_tol', solver.mass_global_tol))
-    # Loop names deliberately distinct from the earlier all-float checks
-    # (mypy unifies a reused loop variable's type across the function).
     for _gname, _gval in _gate_checks:
         if _gval is None:
             continue
@@ -1096,7 +773,6 @@ def _validate_static_settings(values, is_3d, *, _native_preparation=False, port_
                 f"ComputeConfig.solver.max_iter_simple={mi} — must be >= 1")
     if solver.max_outer_ltne is not None:
         mo = solver.max_outer_ltne
-        # Outer convergence requires two temperature states.
         if mo < 2:
             raise ValueError(
                 f"ComputeConfig.solver.max_outer_ltne={mo} — must be >= 2. "
@@ -1105,8 +781,6 @@ def _validate_static_settings(values, is_3d, *, _native_preparation=False, port_
                 "against), so the run could only ever report "
                 "converged=False.")
 
-    # V2 production D-F closure is a water+sCO2 CFD table with bilinear
-    # interpolation in geometry only. Extrapolation is not supported.
     from tm1.model_configs.df_domain import CASE_GEOMETRY_LIMITS, TRAIN_L, TRAIN_T
     if not TRAIN_L[0] <= ge.L_cell_mm <= TRAIN_L[1] or not TRAIN_T[0] <= ge.t_wall_mm <= TRAIN_T[1]:
         raise ValueError(f'V2 geometry must lie inside the CFD grid: {CASE_GEOMETRY_LIMITS}')
@@ -1209,7 +883,6 @@ def _validate_static_settings(values, is_3d, *, _native_preparation=False, port_
             message = 'CO2 requires symmetric delta_levelset=0 geometry' if fluid == 'co2' else 'sCO2 V2 requires delta_levelset=0'
             raise ValueError(message)
 
-
 def _validate_inlet_speeds(fluid_a, fluid_b, resolved_inlet_speeds):
     import math
 
@@ -1224,7 +897,6 @@ def _validate_inlet_speeds(fluid_a, fluid_b, resolved_inlet_speeds):
             raise ValueError(
                 f'ComputeConfig.fluid_{side}.u_mps={fluid.u_mps!r} — must be finite and > 0')
 
-
 def _decode_canonical_settings(cls, data, *, prepared_grid):
     unknown = set(data) - set(cls.__dataclass_fields__)
     if unknown:
@@ -1234,12 +906,9 @@ def _decode_canonical_settings(cls, data, *, prepared_grid):
     ge_d = data.get('geometry', {}) or {}
     so_d = dict(data.get('solver', {}) or {})
     if prepared_grid:
-        # Saved grids that predate these fields keep their original recipe.
         so_d.setdefault('enthalpy_algorithm', 'temperature_sou')
         so_d.setdefault('enthalpy_temperature_tol_K', 1e-8)
     reject_retired_research_options(so_d)
-    # Old case files may contain retired controls. Report their
-    # removal once at this import boundary, never in runtime APIs.
     _dropped = [k for k in ('alpha_T', 'tol_simple') if k in so_d]
     for key in _dropped:
         del so_d[key]
@@ -1249,8 +918,6 @@ def _decode_canonical_settings(cls, data, *, prepared_grid):
             "F2 uses mom_tol, mass_local_tol and mass_global_tol. "
             "Full-compute and multi-condition solve budgets use 'solver'.",
             stacklevel=3)
-    # audit C4 additions — all optional, default-constructed
-    # when absent so old JSON files keep round-tripping.
     bcA_d = data.get('bc_A', {}) or {}
     bcB_d = data.get('bc_B', {}) or {}
     zn_d = data.get('zones', {}) or {}
@@ -1281,15 +948,12 @@ def _decode_canonical_settings(cls, data, *, prepared_grid):
         sco2_nu=Sco2NuConfig(**data.get('sco2_nu', {})),
     )
 
-
 def _checked_saved_2d_settings(data, *, port_windows_fit=None):
-    """Validate canonical saved host settings before the native scope check."""
     reject_retired_research_options(data)
     values = _decode_canonical_settings(ComputeConfig, data, prepared_grid=True)
     _validate_static_settings(values, lambda: int(values['solver'].Nz) >= 2, port_windows_fit=port_windows_fit)
     _validate_inlet_speeds(values['fluid_A'], values['fluid_B'], resolved_inlet_speeds=False)
     return values
-
 
 __all__ = [
     'FluidType', 'DFMode', 'TPMSType', 'ZoneAxis',

@@ -1,4 +1,3 @@
-"""Stop test processes at the actual store, pipe and liveness-lock boundaries."""
 from contextlib import contextmanager
 from pathlib import Path
 import os
@@ -7,7 +6,6 @@ from time import monotonic, sleep
 
 from tm1.applications.worker import stdio
 
-
 def wait_file(path, timeout=60):
     deadline = monotonic() + timeout
     while not path.exists():
@@ -15,9 +13,7 @@ def wait_file(path, timeout=60):
             raise TimeoutError(str(path))
         sleep(.01)
 
-
 def stall_candidate(cases, topo, l, t, *args, control, **kwargs):
-    """Mark the process of one Quick Design candidate, then wait for the release file or a cancel."""
     from tm1.applications.design.sizing import Design
     directory = Path(os.environ['TM1_PROBE_JOB'])
     (directory / f'candidate-{os.getpid()}-{l:g}').touch()
@@ -25,7 +21,6 @@ def stall_candidate(cases, topo, l, t, *args, control, **kwargs):
         control.check_cancelled()
         sleep(.02)
     return Design(False, topo=topo, l=l, t=t, reason='probe candidate')
-
 
 def child(mode, directory):
     from tm1.applications.execution import recovery
@@ -35,12 +30,10 @@ def child(mode, directory):
         (directory / 'child-born').touch()
         wait_file(directory / 'spawn-returned')
     if mode == 'qd-pool':
-        # Loky processes inherit this variable and import this module for stall_candidate.
         from tm1.applications.design import select
         from tests.python.worker import job_probe
         os.environ['TM1_PROBE_JOB'] = str(directory)
         select.size_fixed_cell = job_probe.stall_candidate
-        # On Windows the spawned venv launcher can start the real interpreter as a second process.
         (directory / f'interpreter-{os.getpid()}').touch()
         return stdio.main(['--job-child', str(directory)])
     from tm1.applications.worker import job_child
@@ -83,7 +76,6 @@ def child(mode, directory):
                 raise TimeoutError('The requested control did not arrive')
             sleep(.01)
         if mode == 'control':
-            # The last frame before the exit. The worker reader stalls on it (see serve).
             context.emit('warning', dict(code=None, message='probe warning before the exit', details={}))
         return dict(state='cancelled' if control.cancel_check() else 'paused',
                     outputs={}, summary={}, error=None)
@@ -95,7 +87,6 @@ def child(mode, directory):
         return stdio.main(['--job-child', str(directory)])
     finally:
         (directory / 'probe-exit').touch()
-
 
 def serve(mode, store, extra):
     from tm1.applications.worker import control, job_store
@@ -116,7 +107,6 @@ def serve(mode, store, extra):
         child_mode = 'after-lock' if mode.startswith('crash-revoke') else mode
         process = original_spawn([sys.executable, '-m', __spec__.name, 'child', child_mode, str(directory)], **options)
         if mode == 'cut-created':
-            # End the worker before it records the new child.
             (store / 'created-pid').write_text(str(process.pid))
             os._exit(71)
         if mode == 'clear-inheritable-error':
@@ -146,8 +136,6 @@ def serve(mode, store, extra):
                 if item.deadline is not None:
                     item.deadline = 0.
         if mode in ('late-ready', 'late-exit') and not held and service.children:
-            # Hold the main thread until the start notice is in the queue. Then the deadline expires before
-            # the main thread takes the notice.
             wait_file(store / ('ready-queued' if mode == 'late-ready' else 'exit-queued'))
             queued = monotonic()
             while monotonic() == queued:  # On Windows the clock step is approximately 16 ms.
@@ -198,12 +186,10 @@ def serve(mode, store, extra):
             if mode == 'control' and method == 'child.event' and params['type'] == 'warning':
                 sleep(2.8)  # The reader stalls after it checked the frame, while the child exits.
             if mode in ('ready-exit', 'ready-cancel') and method == 'child.ready':
-                # The reader holds child.ready until the worker has handled the exit and a deadline.
                 (store / 'ready-held').touch()
                 wait_file(store / 'release-ready')
             yield method, params
         if mode in ('before-lock', 'after-lock'):
-            # The reader stays before its drained notice until the test releases it.
             wait_file(store / 'release-reader')
         if mode == 'deadline-exit':
             wait_file(store / 'exit-queued')  # The exit is the first item after the last check.
@@ -236,7 +222,6 @@ def serve(mode, store, extra):
     job_store.Job.event = event
     job_store.publish = publish
     return stdio.main(['--job-store', str(store), *extra])
-
 
 if __name__ == '__main__':
     command, mode, path, *extra = sys.argv[1:]

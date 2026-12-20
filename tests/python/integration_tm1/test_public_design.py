@@ -1,4 +1,3 @@
-"""Native Quick Design handoff; C++ references reproduced from v0.1.0."""
 from dataclasses import asdict
 import json
 import os
@@ -22,7 +21,6 @@ EXPECTED = {
     'counter-mean': [412.7343618851766, 359.3660369862176, 82314.04969598474, 82314.38333818095,
         0.03313918988878337, 0.0036560128812301263, 12903.64861676546, 1536.6823361211882],
 }
-
 
 @pytest.mark.slow
 @pytest.mark.parametrize('arrangement,model', [(a, m) for a in ('cross', 'counter') for m in ('const', 'mean')])

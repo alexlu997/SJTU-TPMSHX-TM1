@@ -1,4 +1,3 @@
-"""Evaluate explicit research admission rules on full 3D FieldResult evidence."""
 from __future__ import annotations
 
 from collections.abc import Mapping
@@ -11,12 +10,10 @@ from tm1.model_configs.model_parameters import df_transfer_flag_name
 DEFAULT_MAX_LOW_RE_HEAT_SHARE = 0.05
 NO_MEASURED_SPEED_DATA_NOTE = 'no measured data at this speed'
 
-
 def low_re_corner_settings(
     allow_low_re_corners: bool = False,
     max_low_re_heat_share: float = DEFAULT_MAX_LOW_RE_HEAT_SHARE,
 ) -> dict[str, object]:
-    """Return the optional research policy for a study or verification record."""
     if type(allow_low_re_corners) is not bool:
         raise ValueError('allow_low_re_corners must be a boolean')
     if (type(max_low_re_heat_share) not in (int, float)
@@ -26,7 +23,6 @@ def low_re_corner_settings(
         return {}
     return dict(allow_low_re_corners=allow_low_re_corners, max_low_re_heat_share=max_low_re_heat_share)
 
-
 def research_admission_settings(
     allow_low_re_corners: bool = False,
     max_low_re_heat_share: float = DEFAULT_MAX_LOW_RE_HEAT_SHARE,
@@ -34,7 +30,6 @@ def research_admission_settings(
     allow_df_speed_admission: bool = False,
     allow_calibration_transfer: bool = False,
 ) -> dict[str, object]:
-    """Return non-default research admission flags while keeping strict records untouched."""
     if type(allow_df_speed_admission) is not bool:
         raise ValueError('allow_df_speed_admission must be a boolean')
     if type(allow_calibration_transfer) is not bool:
@@ -45,7 +40,6 @@ def research_admission_settings(
     if allow_calibration_transfer:
         policy['allow_calibration_transfer'] = True
     return policy
-
 
 def _side_df_sources(field, side: str) -> list[Mapping[str, object]]:
     metadata = getattr(field, 'metadata', None)
@@ -66,7 +60,6 @@ def _side_df_sources(field, side: str) -> list[Mapping[str, object]]:
     if isinstance(df_meta, Mapping) and isinstance(df_meta.get(side), Mapping):
         sources.append(df_meta[side])
     return sources
-
 
 def _collect_recorded_c1_flags(field, qualification) -> tuple[list[str], list[str]]:
     transfer_flags: list[str] = []
@@ -137,7 +130,6 @@ def _collect_recorded_c1_flags(field, qualification) -> tuple[list[str], list[st
             _add_transfer(f'df_metadata:transfer_flag={raw_top.strip()}')
     return transfer_flags, speed_flags
 
-
 def _side_fluid_and_topology(field, side: str) -> tuple[str | None, str | None]:
     metadata = getattr(field, 'metadata', None)
     if not isinstance(metadata, Mapping):
@@ -157,7 +149,6 @@ def _side_fluid_and_topology(field, side: str) -> tuple[str | None, str | None]:
     return (str(fluid) if fluid is not None else None,
             str(topology) if topology is not None else None)
 
-
 def _is_df_speed_row(row: Mapping[str, object]) -> bool:
     source = tuple(str(item) for item in (row.get('source') or ()))
     return (row.get('group') == 'inlet'
@@ -165,7 +156,6 @@ def _is_df_speed_row(row: Mapping[str, object]) -> bool:
             and len(source) == 3
             and source[0] == 'df-experimental'
             and row.get('side') in ('A', 'B'))
-
 
 def _speed_within_application_window(fluid: str, topology: str, u_min: float, u_max: float) -> tuple[bool, tuple[float, float] | None]:
     if fluid not in ('air', 'water') or topology not in ('Diamond', 'Gyroid'):
@@ -178,9 +168,7 @@ def _speed_within_application_window(fluid: str, topology: str, u_min: float, u_
         return False, (lo, hi)
     return (lo - tol <= u_min and u_max <= hi + tol), (lo, hi)
 
-
 def _speed_outside_calibration_window(fluid: str, topology: str, u_min: float, u_max: float) -> tuple[bool, tuple[float, float] | None]:
-    """Check whether observed inlet speeds lie outside the measured HX calibration window."""
     if fluid not in ('air', 'water', 'sco2') or topology not in ('Diamond', 'Gyroid'):
         return False, None
     from tm1.model_configs.model_parameters import load_preparation_df_parameters
@@ -195,9 +183,7 @@ def _speed_outside_calibration_window(fluid: str, topology: str, u_min: float, u
     )
     return outside, (lo, hi)
 
-
 def df_speed_admission(field, qualification, application, outside_rows, transfer_flags):
-    """Admit Decision 1c-A speeds inside application_u_mps while preserving strict speed rejects."""
     sides: dict[str, dict[str, object]] = {}
     reasons: list[str] = []
     admitted_checks: list[dict[str, object]] = []
@@ -271,7 +257,6 @@ def df_speed_admission(field, qualification, application, outside_rows, transfer
                 f'({gate_lo:g}, {gate_hi:g}) m/s; {NO_MEASURED_SPEED_DATA_NOTE}'
             )
         else:
-            # status == 'within_margin': inside the admission margin gate, outside measured calibration window.
             if cal_bounds is None:
                 reasons.append(f'{side}: missing measured calibration window bounds for df-experimental admission')
                 return None
@@ -312,8 +297,6 @@ def df_speed_admission(field, qualification, application, outside_rows, transfer
         admitted_checks.append(row)
         sides[side] = entry
 
-    # Also match <side>:df_velocity_extrapolated flags against a real df-experimental inlet u check row
-    # (including within_margin speeds outside runtime_u and inside [0.9*lo, 1.1*hi]). No metadata-only approval.
     inlet_rows = application.get('checks', {}).get('inlet', ())
     for flag in transfer_flags:
         if not flag.endswith(':df_velocity_extrapolated'):
@@ -353,9 +336,7 @@ def df_speed_admission(field, qualification, application, outside_rows, transfer
         design_eligible=qualification['design']['eligible'],
     )
 
-
 def _approved_hx_source(fluid: str | None, topology: str | None, sources: list[Mapping[str, object]]) -> tuple[bool, str]:
-    """Verify that recorded side D-F metadata comes from an approved air/water HX-effective source."""
     if fluid not in ('air', 'water'):
         return False, f'fluid={fluid}'
     if topology not in ('Diamond', 'Gyroid'):
@@ -381,9 +362,7 @@ def _approved_hx_source(fluid: str | None, topology: str | None, sources: list[M
         return False, f'missing approved HX-effective/{expected_campaign} source'
     return True, ''
 
-
 def calibration_transfer_admission(field, qualification, transfer_flags):
-    """Check the size, port and cell geometry transfers for each side."""
     reasons: list[str] = []
     admitted_flags: list[str] = []
     exceptions: list[str] = []
@@ -510,9 +489,7 @@ def calibration_transfer_admission(field, qualification, transfer_flags):
         design_eligible=qualification['design']['eligible'],
     )
 
-
 def corner_heat_share(field, side, checks, volume):
-    """Check the last thermal sample and integrate unsigned heat on one side."""
     from tm1.model_configs.model_parameters import load_model_parameters
     from tm1.physical_models.fluid_props import get
     from tm1.physical_models.tpms_calc import nu_re_window
@@ -641,11 +618,6 @@ def corner_heat_share(field, side, checks, volume):
         k_max = np.maximum(k_lo, k_hi)
         pr_min = np.minimum(pr_lo, pr_hi)
         pr_max = np.maximum(pr_lo, pr_hi)
-        # Sound interval bounds across [tf - dt_bound, tf + dt_bound]: each
-        # empirical property is enclosed on the interval (including any water
-        # density vertex), Nu(Re, Pr) is non-decreasing in Re and Pr across the
-        # laminar-floor kink, and h_v = A_0 * Nu * k / D_h is non-decreasing in
-        # both Nu and k.
         re_min_c = (rho_min * speed * diameter / mu_max) * (1.0 - 1e-12)
         re_max_c = (rho_max * speed * diameter / mu_min) * (1.0 + 1e-12)
         hv_min_c = _eval_nu_hv(re_min_c, k_min, pr_min) * (1.0 - 1e-12)
@@ -674,8 +646,6 @@ def corner_heat_share(field, side, checks, volume):
     raw_low = int(raw['low'])
     ambiguous_count = int(np.count_nonzero(ambiguous))
     if dt_bound > 0.0 and 0 < raw_low - low_min < ambiguous_count:
-        # Disambiguate straddling cells using saved h_v where Re(T) and h_v(T)
-        # are verified strictly monotone (and above the Nu laminar floor).
         idx = np.flatnonzero(ambiguous)
         t_lo_a = np.broadcast_to(t_lo, volume.shape).ravel()[idx]
         t_hi_a = np.broadcast_to(t_hi, volume.shape).ravel()[idx]
@@ -718,7 +688,6 @@ def corner_heat_share(field, side, checks, volume):
         resolved_high = monotone_ok & (re_pt_min * (1.0 - 1e-12) >= lower)
         bracketed = monotone_ok & ~resolved_low & ~resolved_high & ((re_lo_a < lower) != (re_hi_a < lower))
         if np.any(bracketed):
-            # Bisect Re(t_cross) = lower on [t_lo, t_hi]. Air Re decreases with T; water Re increases with T.
             b_idx = np.flatnonzero(bracketed)
             lo_t = t_lo_a[b_idx].copy()
             hi_t = t_hi_a[b_idx].copy()
@@ -752,8 +721,6 @@ def corner_heat_share(field, side, checks, volume):
                     dtype=float,
                 )
             hv_cross = area_a[b_idx] * (np.maximum(nu_c, laminar_floor) * k_c / dh_a[b_idx])
-            # For both air (Re, h_v decreasing in T) and liquid water (Re, h_v increasing in T),
-            # Re(T) < lower iff h_v(T) < h_v(t_cross) when Nu > laminar_floor.
             hv_b = hv_a[b_idx]
             resolved_low[b_idx] = hv_b < hv_cross * (1.0 - 1e-12)
             resolved_high[b_idx] = hv_b > hv_cross * (1.0 + 1e-12)
@@ -775,26 +742,20 @@ def corner_heat_share(field, side, checks, volume):
     elif remaining_low == ambiguous_count:
         low_heat = float(np.sum(heat[definitely_low | ambiguous]))
     else:
-        # Sound upper bound over the remaining unresolved boundary cells.
         extra = float(np.sum(np.sort(heat[ambiguous])[-remaining_low:]))
         low_heat = float(np.sum(heat[definitely_low])) + extra
-    # Clamp pairwise-sum rounding so a non-negative subset share stays in [0, 1].
     share = min(1.0, low_heat / total)
     return dict(fluid=fluid, re_lower=lower, re_min=raw['minimum'][0], re_max=raw['maximum'][0],
                 cells_below=raw['low'], cells=raw['size'], heat_share=share,
                 hv_max_relative_error=float(np.max(np.abs(hv - hv_mid) / hv)))
 
-
 def _finite_real_number(value: object) -> float | None:
-    """Return a finite float for non-boolean numbers, or None otherwise."""
     if isinstance(value, bool) or not isinstance(value, (int, float)):
         return None
     val = float(value)
     return val if isfinite(val) else None
 
-
 def _final_low_re_row_bounds(field, row: Mapping[str, object]) -> tuple[str, float, float, float, float, float | None] | None:
-    """Return (status, lo, hi, rmin, rmax, ab_lo) for a final air/water Nu Re row, or None."""
     if not isinstance(row, Mapping):
         return None
     status = row.get('status')
@@ -841,9 +802,7 @@ def _final_low_re_row_bounds(field, row: Mapping[str, object]) -> tuple[str, flo
             return None
     return str(status), lo, hi, rmin, rmax, ab_lo
 
-
 def _has_final_low_re_margin_row(field, row: Mapping[str, object]) -> bool:
-    """Return True when a final within_margin air/water Nu Re row contains low-Re cells (even if high-Re also occurs)."""
     parsed = _final_low_re_row_bounds(field, row)
     if parsed is None:
         return False
@@ -854,9 +813,7 @@ def _has_final_low_re_margin_row(field, row: Mapping[str, object]) -> bool:
         return False
     return 0.0 <= rmin < lo
 
-
 def _is_final_pure_low_re_row(field, row: Mapping[str, object]) -> bool:
-    """Return True only when a final air/water Nu Re row extrapolates solely below calibrated lower Re (rmax <= hi)."""
     parsed = _final_low_re_row_bounds(field, row)
     if parsed is None:
         return False
@@ -869,11 +826,9 @@ def _is_final_pure_low_re_row(field, row: Mapping[str, object]) -> bool:
         return False
     return 0.0 <= rmin < lo
 
-
 def low_re_corner_admission(
     field, qualification, application, outside, limit, *, ignore_reasons=(), allow_within_margin=False,
 ):
-    """Evaluate 3D low-Re corner admission while retaining strict qualification status."""
     sides = {}
     ignored = {'applicability', *ignore_reasons}
     reasons = list(key for key in qualification['optimization']['reasons'] if key not in ignored)
@@ -913,7 +868,6 @@ def low_re_corner_admission(
     return dict(passed=not reasons, max_heat_share=limit, sides=sides, reasons=list(dict.fromkeys(reasons)),
                 outside_checks=outside, design_eligible=qualification['design']['eligible'])
 
-
 def evaluate_research_acceptance(
     field,
     qualification,
@@ -924,7 +878,6 @@ def evaluate_research_acceptance(
     allow_calibration_transfer=False,
     include_low_re_margin=False,
 ):
-    """Retain the strict verdict when a study permits approved research exceptions."""
     if type(include_low_re_margin) is not bool:
         raise ValueError('include_low_re_margin must be a boolean')
     strict = qualification['optimization']['passed'] is True
@@ -979,7 +932,6 @@ def evaluate_research_acceptance(
         if allow_calibration_transfer and transfer_flags:
             transfer_adm = calibration_transfer_admission(field, qualification, transfer_flags)
 
-        # Evaluate low-Re corners on remaining (non-df-speed) outside rows and, on parametric path, lower-margin rows.
         if corner_limit is not None and application is not None:
             if non_speed_outside or low_re_margin_rows or not (speed_adm and speed_adm['passed']):
                 base_rows = non_speed_outside if (speed_adm and speed_adm['passed']) else all_outside
@@ -996,7 +948,6 @@ def evaluate_research_acceptance(
                         ignore_reasons=ignore, allow_within_margin=include_low_re_margin,
                     )
 
-        # Evaluate expert Nu Re extrapolation (existing BO mass-requirements toggle).
         expert_scope = (
             allow_nu_re_extrapolation
             and set(opt_reasons) <= {'applicability', 'calibration_transfer', 'speed_extrapolation'}
@@ -1016,7 +967,6 @@ def evaluate_research_acceptance(
             ):
                 expert_nu_rows = candidate_rows
 
-        # Verify every optimization rejection reason is covered by an enabled, passed exception.
         uncovered_reasons: list[str] = []
         for reason in opt_reasons:
             if reason == 'applicability':

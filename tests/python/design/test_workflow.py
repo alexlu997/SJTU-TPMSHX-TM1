@@ -1,4 +1,3 @@
-"""Test the shared Quick Design workflow and its candidate-keeping rules."""
 from __future__ import annotations
 
 import pytest
@@ -10,16 +9,12 @@ from tm1.applications.design.workflow import run_design
 from tm1.run_control.cancellation import CancelledError
 from tm1.run_control.module_ports import RunControl
 
-
 def _sample_cases():
     return [DesignCase(1, 'air', 500., 200_000., 0.1, 'water', 300., 200_000., 0.1, 10_000., 0.1, 0.05)]
 
-
 def _sized_with_source(cases, topo, l, t, *args, **kwargs):
-    # Each loky worker imports this module. The patches of the test apply only to the parent process.
     from tm1.run_control.provenance import source_context
     return sizing.Design(True, topo=topo, l=l, t=t, V=l, percase=[source_context()])
-
 
 @pytest.mark.parametrize('n_jobs', [1, 2])
 def test_run_design_keeps_the_source_revision_of_its_entry(monkeypatch, tmp_path, n_jobs):
@@ -37,7 +32,6 @@ def test_run_design_keeps_the_source_revision_of_its_entry(monkeypatch, tmp_path
                             n_jobs=n_jobs, control=RunControl(cancel_check=cancel_check))
     assert [design.percase[0]['data']['declared_revision'] for design in results] == ['A', 'A']
     assert provenance.source_context()['data']['declared_revision'] == 'B'
-
 
 @pytest.mark.parametrize('feasible', [True, False])
 def test_run_design_fixed_forwards_controls_and_skips_refinement(monkeypatch, feasible):
@@ -75,7 +69,6 @@ def test_run_design_fixed_forwards_controls_and_skips_refinement(monkeypatch, fe
         cases=cases, cell=('Diamond', 7., .5), arrangement='counter',
         rho_s=2700., k_s=150., prop_model='mean', height=.75, control=control,
     )
-
 
 @pytest.mark.parametrize('outcome,appended', [
     ('improved', True),
@@ -139,7 +132,6 @@ def test_run_design_auto_and_refinement_acceptance(monkeypatch, outcome, appende
         assert results == expected_base
         assert best is candidates[7.]
 
-
 def test_run_design_skips_refinement_when_no_feasible_candidate(monkeypatch):
     infeasible = sizing.Design(False, topo='Diamond', l=5., t=.4, reason='cooling-unreachable')
     monkeypatch.setattr(select, 'size_fixed_cell', lambda *a, **kw: infeasible)
@@ -153,7 +145,6 @@ def test_run_design_skips_refinement_when_no_feasible_candidate(monkeypatch):
         n_jobs=1,
     )
     assert results == [infeasible] and best is None
-
 
 @pytest.mark.parametrize('stage', ['enumeration', 'refinement'])
 def test_run_design_retains_completed_candidates_on_failure(monkeypatch, stage):
@@ -186,7 +177,6 @@ def test_run_design_retains_completed_candidates_on_failure(monkeypatch, stage):
     assert caught.value is failure
     expected = [designs[5.]] if stage == 'enumeration' else [designs[5.], designs[6.]]
     assert completed == expected
-
 
 @pytest.mark.parametrize('stage', ['enumeration', 'refinement'])
 def test_run_design_retains_completed_candidates_on_cancellation(monkeypatch, stage):
@@ -222,7 +212,6 @@ def test_run_design_retains_completed_candidates_on_cancellation(monkeypatch, st
     assert completed == expected
     assert caught.value.results == expected
 
-
 def test_run_design_validates_mode_cell_completed_height_and_precancel(monkeypatch):
     monkeypatch.setattr(sizing, 'size_fixed_cell',
                         lambda *a, **kw: pytest.fail('sizing reached on invalid input'))
@@ -248,7 +237,6 @@ def test_run_design_validates_mode_cell_completed_height_and_precancel(monkeypat
         run_design(_sample_cases(), mode='auto', control=cancelled)
     assert caught.value.results == []
 
-
 def test_workflow_and_cli_defaults_use_mean_cross_square_and_support_overrides(
         monkeypatch, tmp_path, capsys):
     import openpyxl
@@ -267,13 +255,11 @@ def test_workflow_and_cli_defaults_use_mean_cross_square_and_support_overrides(
     monkeypatch.setattr('tm1.applications.design.cases.load_cases', lambda path: _sample_cases())
     monkeypatch.setattr(sizing, 'size_fixed_cell', fixed)
 
-    # Shared workflow direct defaults.
     run_design(_sample_cases(), mode='fixed', cell=('Diamond', 7., .5))
     assert seen[-1]['arrangement'] == 'cross'
     assert seen[-1]['prop_model'] == 'mean'
     assert seen[-1]['height'] is None
 
-    # CLI defaults: cross, mean, square face, sizing.RHO_S, sizing.K_STEEL.
     out_default = tmp_path / 'default.xlsx'
     assert cli.main(['--xlsx', str(tmp_path / 'in.xlsx'), '--mode', 'fixed',
                     '--cell', 'Diamond,7,0.5', '--out', str(out_default)]) == 0
@@ -284,7 +270,6 @@ def test_workflow_and_cli_defaults_use_mean_cross_square_and_support_overrides(
     assert seen[-1]['height'] is None
     assert '120.0×120.0×80.0mm' in capsys.readouterr().out
 
-    # CLI overrides restore earlier const/counter behavior and set rectangular height in mm.
     out_override = tmp_path / 'override.xlsx'
     assert cli.main(['--xlsx', str(tmp_path / 'in.xlsx'), '--mode', 'fixed',
                     '--cell', 'Diamond,7,0.5', '--prop-model', 'const',
@@ -301,7 +286,6 @@ def test_workflow_and_cli_defaults_use_mean_cross_square_and_support_overrides(
     finally:
         wb.close()
 
-
 @pytest.mark.parametrize('bad_height', ['0', '-10', 'nan', 'inf', '-inf', 'abc', '1e-322'])
 def test_cli_rejects_invalid_height_before_loading_or_writing(
         monkeypatch, tmp_path, capsys, bad_height):
@@ -317,7 +301,6 @@ def test_cli_rejects_invalid_height_before_loading_or_writing(
     assert '--height' in capsys.readouterr().err
     assert output.read_bytes() == b'previous report'
 
-
 def test_cli_fixed_without_cell_raises_value_error(monkeypatch, tmp_path):
     output = tmp_path / 'out.xlsx'
     output.write_bytes(b'previous report')
@@ -326,7 +309,6 @@ def test_cli_fixed_without_cell_raises_value_error(monkeypatch, tmp_path):
         cli.main(['--xlsx', str(tmp_path / 'in.xlsx'), '--mode', 'fixed',
                  '--out', str(output)])
     assert output.read_bytes() == b'previous report'
-
 
 def test_cli_help_documents_unified_defaults_and_height(capsys):
     with pytest.raises(SystemExit) as caught:
@@ -337,9 +319,7 @@ def test_cli_help_documents_unified_defaults_and_height(capsys):
     assert 'cross=交叉流(默认)' in help_text
     assert 'mean=再按入口/出口均温更新物性求解一次(默认)' in help_text
 
-
 def _route(tmp_path, **values):
-    """Return worker-form quick_design.search arguments with a real one-case input file."""
     source = tmp_path / 'cases.csv'
     source.write_text(
         'case,hot_fluid,T_in_h_K,P_in_h_kPa,mdot_h,cold_fluid,T_in_c_K,P_in_c_kPa,mdot_c,Q_kW,dPlim_h,dPlim_c\n'
@@ -350,7 +330,6 @@ def _route(tmp_path, **values):
                 output_dir=str(tmp_path / 'search'))
     args.update(values)
     return args
-
 
 def _search(args, control=None):
     from contextlib import ExitStack
@@ -369,11 +348,9 @@ def _search(args, control=None):
         catalog.validate('quick_design.search', 'record', record)
     return outcome, record, context
 
-
 def _designs(record):
     from tm1.applications.design.record import design
     return [design(row) for row in record['rows']]
-
 
 @pytest.mark.parametrize('result', ['completed', 'cancelled', 'failed'])
 def test_search_outcome_rows_keep_the_finished_candidates(monkeypatch, tmp_path, result):
@@ -401,10 +378,8 @@ def test_search_outcome_rows_keep_the_finished_candidates(monkeypatch, tmp_path,
     else:
         assert outcome['error'] is None
 
-
 @pytest.mark.parametrize('point', ['fixed-before-row', 'fixed-after-row', 'auto-between-waves'])
 def test_cancelled_search_publishes_a_partial_record(monkeypatch, tmp_path, point):
-    """The three cancel cases of the record: zero rows, the one fixed row, the rows of the first wave."""
     import joblib
     calls = []
 
@@ -438,7 +413,6 @@ def test_cancelled_search_publishes_a_partial_record(monkeypatch, tmp_path, poin
                       cell=dict(topology='Diamond', L_cell_mm=7., t_wall_mm=.4))
         if point == 'fixed-before-row':
             checks = []
-            # The handler checks before and after it reads the cases; run_design checks next.
             cancel_check = lambda: checks.append(1) or len(checks) >= 3
             expected = []
         else:
@@ -449,7 +423,6 @@ def test_cancelled_search_publishes_a_partial_record(monkeypatch, tmp_path, poin
     assert record['termination_reason'] == 'cancelled' and record['partial']
     assert record['provenance']['code']['package_version']
     assert [design.l for design in _designs(record)] == expected == calls
-
 
 @pytest.mark.parametrize('stop', ['unreadable', 'cancel-before-cases', 'cancel-after-cases'])
 def test_search_stop_points_before_the_first_candidate(monkeypatch, tmp_path, stop):
@@ -477,7 +450,6 @@ def test_search_stop_points_before_the_first_candidate(monkeypatch, tmp_path, st
     else:
         assert outcome['state'] == 'cancelled' and outcome['error'] is None
 
-
 def test_search_creates_its_new_output_directory_only(monkeypatch, tmp_path):
     monkeypatch.setattr(select, 'size_fixed_cell',
                         lambda cases, topo, l, t, *a, **kw: sizing.Design(True, topo=topo, l=l, t=t, V=l))
@@ -491,7 +463,6 @@ def test_search_creates_its_new_output_directory_only(monkeypatch, tmp_path):
     assert again['state'] == 'failed' and again['error']['code'] == 'job.output_exists'
     assert record is None and again['outputs'] == {} and path.read_bytes() == before
     assert sorted(p.name for p in path.parent.iterdir()) == ['quick_design.json']
-
 
 def test_empty_list_search_gives_zero_rows_and_no_pool(monkeypatch, tmp_path):
     import joblib

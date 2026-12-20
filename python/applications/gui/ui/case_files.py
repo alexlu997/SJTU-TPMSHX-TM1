@@ -1,4 +1,3 @@
-"""Capture, validate, save and restore the desktop case and its workspace."""
 from __future__ import annotations
 
 import json
@@ -11,15 +10,9 @@ from tm1.applications.gui.ui.window_config import DOMAIN_SHAPE_NOTICE, LINE_EDIT
 from tm1.applications.gui.ui.ui_constants import TOAST_MS_MED
 from tm1.data_types.validator import convert_temp_decimal, temp_text_to_kelvin
 
-
 def shanghai_field_defaults(*, is_3d: bool) -> dict[str, str]:
-    """Recorded April 1 case-8 inputs, with temperatures in K."""
     from tm1.physical_models.grid import SHANGHAI_GRID_2D, SHANGHAI_GRID_3D
     values = {
-        # Source: water-air_G7-t0p6_shanghai_experiment_20260401.xlsx,
-        # Sheet1 row 10. Flow targets use F10*K10/I10 and H10*L10/J10.
-        # Speeds are resolved for this uniform Gyroid and the 42 mm depth.
-        # The 3D mass-flow mode resolves them again from the prepared inlet.
         'le_L':     '0.182',  # L domain [m]
         'le_H':     '0.042',
         'le_Lz':    '0.042',
@@ -34,17 +27,10 @@ def shanghai_field_defaults(*, is_3d: bool) -> dict[str, str]:
         'le_uB':    '0.13366189204916',
         'le_TinB':  '300.03908245097393', # Y10 + 273.15
         'le_PinB':  '101972.60139558925', # AA10 + assumed 101325 Pa
-        # Shanghai pipe inlet/outlet: A full-width (42 mm strip), B
-        # staggered cross-flow (water enters top-right +x end, exits
-        # bottom-left -x end; inlet/outlet 42 mm strips along real x).
-        # A flows +x: full H=42mm face inlet/outlet.
-        # B flows -y: staggered cross-flow, inlet at x=154mm (w=42mm),
-        # outlet at x=28mm (w=42mm).
         'le_pipeA_in_ctr':  '0.021', 'le_pipeA_in_w':  '0.042',
         'le_pipeA_out_ctr': '0.021', 'le_pipeA_out_w': '0.042',
         'le_pipeB_in_ctr':  '0.154', 'le_pipeB_in_w':  '0.042',
         'le_pipeB_out_ctr': '0.028', 'le_pipeB_out_w': '0.042',
-        # Both networks span the full thickness; reset prior-case Z ports.
         'le_pipeA_in_z_ctr':  '0.021', 'le_pipeA_in_z_w':  '0.042',
         'le_pipeA_out_z_ctr': '0.021', 'le_pipeA_out_z_w': '0.042',
         'le_pipeB_in_z_ctr':  '0.021', 'le_pipeB_in_z_w':  '0.042',
@@ -54,14 +40,11 @@ def shanghai_field_defaults(*, is_3d: bool) -> dict[str, str]:
     values.update({f'le_N{axis}': str(count) for axis, count in zip('xyz', counts)})
     return values
 
-
 def _converted_temp_text(text: str, from_unit, to_unit) -> str:
-    """Convert inlet text exactly. Keep a nonfinite text for preset validation, which names the field."""
     kelvin = temp_text_to_kelvin(text, from_unit)
     if not kelvin.is_finite():
         return text
     return _format_decimal_exact(convert_temp_decimal(kelvin, 'K', to_unit))
-
 
 class CaseFiles:
     def __init__(self, window):
@@ -71,7 +54,6 @@ class CaseFiles:
         self.active_preset_name = None
 
     def _set_study_grid(self, cells):
-        """Show the third grid choice only for a preset with fixed x counts."""
         grid = self.window.combo_grid
         if grid.count() == 3:
             grid.removeItem(2)
@@ -94,7 +76,6 @@ class CaseFiles:
     ]
 
     def use_current_sco2_nu_parameters(self):
-        """Explicitly replace draft parameters with the current total amplitudes."""
         window = self.window
         from dataclasses import asdict
         from tm1.physical_models.nu_correlations import sco2_effective_nu_config
@@ -121,7 +102,6 @@ class CaseFiles:
         refresh_stale_indicator(window)
 
     def resync_undo_baseline(self):
-        """Start an undo checkpoint at the final restored/displayed values."""
         window = self.window
         stack = getattr(window, '_undo_stack', None)
         if stack is not None:
@@ -138,37 +118,17 @@ class CaseFiles:
                     pass
 
     def invalidate_results_for_preset_load(self):
-        """Clear single-run results when a case or a selected design replaces its inputs."""
         window = self.window
         window.cache.clear()
         window.workbench.volume_ready = False
         window.results.refresh_summary()
         window.workbench.update_tab_visibility()
-        # The separate optimization figure can remain available for export.
         window.result_export.refresh_export_button()
 
     def apply_user_preset(self, preset, *, show_notice=True, partial=False,
                            source_name=None):
-        """Apply inputs from a saved preset or session.
-
-        Widget names are filtered through the SESSION allow-lists so a tampered
-        or malicious share-link cannot address arbitrary window attributes.
-
-        2026-05-20 UI sweep (Tier 18): also invalidate compute-result
-        caches up front. Prior to this, loading a preset (or clicking a
-        Recent run via ``_load_recent_run`` which delegates here) only
-        rewrote the input fields. The result flags / drawn tabs / cached
-        3D result / 2D field caches all survived, so the
-        Temperature/Velocity/Pressure/3D tabs remained ENABLED and the
-        canvas still showed the PREVIOUS compute's plots next to the
-        freshly-loaded parameters. Easy to read as "preset applied",
-        miss that the visible result is stale, then quote a number from
-        the old compute as if it were the new design's.
-        """
         window = self.window
         if partial:
-            # File patches own only the supplied fields. Full saved presets
-            # and sessions retain their existing historical-default policy.
             if not isinstance(preset, dict):
                 raise ValueError('Preset must be a JSON object.')
             for section in ('line_edits', 'combos', 'checks'):
@@ -192,13 +152,9 @@ class CaseFiles:
             if merged['combos'].get('combo_grid') != 2 and 'fixed_port_x_cells' not in preset:
                 merged.pop('fixed_port_x_cells', None)
             preset = merged
-        # Cross-field requirements belong to the effective input, before any
-        # widget signal or result invalidation can change the current state.
         self.validate_preset(preset)
         notice = self.solver_settings_notice(preset)
         if not partial and preset.get('zone_inputs') is None:
-            # Historical full saves did not own a zone table. Never inherit
-            # the previous window's table or Pareto decision in any load route.
             from copy import deepcopy
             preset = deepcopy(preset)
             checks = preset.setdefault('checks', {})
@@ -247,12 +203,6 @@ class CaseFiles:
             if c is not None:
                 try:
                     if 0 <= int(idx) < c.count():
-                        # The preset's explicit line_edits (written just above)
-                        # are the authoritative inlet conditions. Block the
-                        # fluid combos' currentIndexChanged so _apply_fluid_
-                        # defaults can't re-derive generic _FLUID_DEFAULTS and
-                        # clobber them (same hole the 2026-06-24 audit fixed for
-                        # _apply_shanghai_defaults). Audit: r2-ui-03.
                         if name in ('combo_fluidA', 'combo_fluidB'):
                             c.blockSignals(True)
                             c.setCurrentIndex(int(idx))
@@ -291,7 +241,6 @@ class CaseFiles:
         self.resync_undo_baseline()
         self.active_preset_name = (source_name if source_name is not None
                                     else preset.get('name')) or None
-        # Fluid signals are blocked above to preserve the preset's inputs.
         from tm1.applications.gui.ui.builders_fluids import refresh_fluid_model_visibility
         refresh_fluid_model_visibility(window)
         if notice and show_notice:
@@ -299,7 +248,6 @@ class CaseFiles:
         return notice
 
     def solver_settings_notice(self, payload):
-        """Explain changed historical settings without restoring retired controls."""
         checks = payload.get('checks') or {}
         combos = payload.get('combos') or {}
         edits = payload.get('line_edits') or {}
@@ -320,7 +268,6 @@ class CaseFiles:
                 + "\n这些设置与原文件不同，重新计算的结果可能变化；原文件和已保存结果未修改。")
 
     def validate_preset(self, preset, *, complete=False):
-        """Check the payload before touching widgets; old partial presets stay valid."""
         window = self.window
         import math
 
@@ -409,7 +356,6 @@ class CaseFiles:
             if not isinstance(values, dict):
                 raise ValueError(f'Invalid {section}.')
             if section == 'line_edits':
-                # Older files can contain unused polygon and solid-density inputs.
                 values = {name: value for name, value in values.items()
                           if name not in ('le_mesh_density', 'le_rho_s')}
             required = {n for n in allowed if getattr(window, n, None) is not None}
@@ -424,8 +370,6 @@ class CaseFiles:
                 if optional not in values:
                     required.discard(optional)
             if section == 'checks':
-                # Old complete files may omit newly fixed settings or use the
-                # former port-refinement checkbox instead of the mesh combo.
                 required |= set(values) & (set(self.FIXED_SOLVER_CHECKS)
                                            | {'chk_port_wall_refine', 'chk_wall_refine_3d'})
             if complete and set(values) != required:
@@ -531,7 +475,6 @@ class CaseFiles:
             raise ValueError('Invalid Pareto input.')
 
     def capture_current_preset(self, name):
-        """Build a preset payload from the current field state."""
         window = self.window
         payload = {'name': name,
                    'temp_unit': getattr(window, '_temp_unit', 'K'),
@@ -575,9 +518,6 @@ class CaseFiles:
         return payload
 
     def load_named_preset(self, name):
-        """Load a built-in canonical preset by name. Wired from the header
-        载入 ▾ menu and the command palette (replaces the old index-based
-        combo handler)."""
         window = self.window
         if name not in self.BUILTIN_PRESETS:
             return
@@ -591,8 +531,6 @@ class CaseFiles:
         window.dialogs.notify(f"已载入预设：{name}。", kind="info", duration_ms=5000)
 
     def save_current_as_preset(self):
-        """Prompt for a name and persist the full current field state as a
-        user preset. Overwrites silently on duplicate name."""
         window = self.window
         name, ok = QInputDialog.getText(
             window, "Save Preset",
@@ -616,7 +554,6 @@ class CaseFiles:
         if not self.store.save_user_presets(presets):
             QMessageBox.warning(window, "预设未保存", "无法写入用户预设，当前输入保持不变。请检查用户数据目录。")
             return
-        window.history.rebuild_recent_menu()
         window.dialogs.notify(f"Saved preset: {name}.", kind="success", duration_ms=5000)
 
     SESSION_LINE_EDITS = tuple(LINE_EDITS)
@@ -643,7 +580,6 @@ class CaseFiles:
     WORKSPACES = ('A', 'B', 'C')
 
     def switch_workspace(self, new):
-        """Persist the current workspace, activate `new`, and reload it."""
         window = self.window
         if new not in self.WORKSPACES:
             return
@@ -663,10 +599,6 @@ class CaseFiles:
             QMessageBox.warning(window, "会话未保存", "当前输入保存失败，已取消切换工作区。请先保存当前配置。")
             return
         self.active_workspace = new
-        # Tier 25: a workspace switch reloads a completely different input
-        # set, so the current compute result belongs to the OLD workspace.
-        # Invalidate it before re-seeding so the new workspace doesn't open
-        # showing the previous workspace's result tabs / plots / export.
         self.invalidate_results_for_preset_load()
         try:
             window._apply_shanghai_defaults()
@@ -674,16 +606,8 @@ class CaseFiles:
         except Exception as e:
             QMessageBox.warning(window, "Workspace switch", str(e))
         self.rebuild_workspace_menu()
-        window.history.rebuild_recent_menu()
         if hasattr(window, '_refresh_workbench_navigation'):
             window._refresh_workbench_navigation()
-        # Persist the choice so the next launch re-opens the same workspace.
-        # Delegates to SessionManager (P2.3).
-        # 2026-05-20 UI sweep (Tier 18): SessionManager.set_active_workspace
-        # returns False on IO failure. Previously this return was ignored,
-        # so a marker-write failure silently reverted the next launch to
-        # workspace 'A'. Surface the failure to the status bar so the
-        # user knows to re-pick the workspace after restart.
         _wrote = False
         try:
             _wrote = bool(self.store.set_active_workspace(new))
@@ -699,7 +623,6 @@ class CaseFiles:
             )
 
     def rebuild_workspace_menu(self):
-        """Refresh the workspace choices shown from the More menu."""
         window = self.window
         menu = getattr(window, '_workspace_menu', None)
         if menu is None:
@@ -713,10 +636,7 @@ class CaseFiles:
                 lambda _checked=False, name=ws: self.switch_workspace(name))
 
     def save_session(self):
-        """Save the complete preset inputs plus window state for this workspace."""
         window = self.window
-        # Closing need not blur the focused line edit before this callback.
-        # Keep capture pure: partial-import validation also reads that snapshot.
         window._refresh_field_validation()
         payload = self.capture_current_preset('Last session')
         from tm1.applications.gui.ui.window_config import inlet_input_active
@@ -728,9 +648,6 @@ class CaseFiles:
         except (TypeError, ValueError):
             return False
         payload['preset_source'] = self.active_preset_name
-        # Workbench UI state (ui-shortcuts-persist): last tab (result-family
-        # keys collapse to 'result' so restore uses the saved result view),
-        # left-panel collapse, 2D|3D result-view choice.
         _tab = window.workbench.active_tab
         if _tab in ('temp', 'pres', 'vel', '3d', '2d_view'):
             _tab = 'result'
@@ -749,8 +666,6 @@ class CaseFiles:
             if panel is not None:
                 ranges[key] = panel.color_range_state()
         payload['ui_state']['volume_color_ranges'] = ranges
-        # Window geometry + state (maximised, size, position). Store as
-        # base64 so the JSON stays readable when the rest is inspected.
         try:
             import base64 as _b64
             geo = bytes(window.saveGeometry())
@@ -759,16 +674,10 @@ class CaseFiles:
             payload['win_state'] = _b64.b64encode(st).decode('ascii')
         except Exception:
             pass
-        # SessionManager handles IO failure silently + stamps schema_version.
-        # 2026-05-20 UI sweep (Tier 18): return SessionManager's bool so
-        # callers (notably _toggle_theme's restart path) can abort on a
-        # silent IO failure instead of execv'ing into a process that has
-        # lost the user's pending edits.
         return bool(self.store.save_session(
             payload, self.active_workspace))
 
     def restore_session(self):
-        """Restore one saved case; Shanghai defaults only fill absent old fields."""
         window = self.window
         from copy import deepcopy
         from PySide6.QtCore import QTimer
@@ -777,8 +686,6 @@ class CaseFiles:
         payload = self.store.load_session(ws)
         if payload is None:
             return
-        # Use the same validation as explicit configuration loads, before
-        # changing any widgets or invalidating the current result.
         try:
             self.validate_preset(payload)
         except (TypeError, ValueError) as error:
@@ -794,9 +701,6 @@ class CaseFiles:
             return
 
         restored = deepcopy(payload)
-        # Open in Kelvin without changing either inlet's physical temperature.
-        # Convert only saved C values; missing fields already have a known
-        # physical value in the seeded defaults/current display unit.
         saved_unit = payload.get('temp_unit', 'K')
         edits = restored.setdefault('line_edits', {})
         for name in ('le_TinA', 'le_TinB'):
@@ -810,10 +714,6 @@ class CaseFiles:
         if notice:
             QTimer.singleShot(0, window, lambda: QMessageBox.information(
                 window, "工况设置已更新", notice))
-        # Restore window geometry / dock state last so it doesn't fight the
-        # `showMaximized()` the constructor already called. Pass-through:
-        # if the payload is missing or corrupt, the explicit showMaximized
-        # wins and the user sees the standard maximised window.
         import base64 as _b64
         from PySide6.QtCore import QByteArray
         geo_b64 = payload.get('geometry')
@@ -828,10 +728,6 @@ class CaseFiles:
                 window.restoreState(QByteArray(_b64.b64decode(st_b64)))
             except Exception:
                 pass
-        # Workbench UI state (ui-shortcuts-persist) — best-effort, mirrors
-        # the save side. result_view first (so a restored 'result' tab
-        # resolves to the saved side), then the left panel, then the tab.
-        # Workbench.switch_tab selects the layout if that tab is unavailable.
         _ui = payload.get('ui_state') or {}
         window._volume_color_ranges = deepcopy(_ui.get('volume_color_ranges', {}))
         if window.canvas_3d is not None:
@@ -859,7 +755,6 @@ class CaseFiles:
             pass
 
     def load_sco2_nu_parameters(self):
-        """Resolve a local parameter file now; snapshots never reread its path."""
         window = self.window
         path, _ = QFileDialog.getOpenFileName(window, "导入 sCO₂ Nu 标定参数", "", "JSON (*.json)")
         if not path:
@@ -905,7 +800,6 @@ class CaseFiles:
         return self.load_config_path(path)
 
     def load_config_path(self, path):
-        """Apply one configuration file through the same menu/drop validation."""
         window = self.window
         try:
             with open(path, "r", encoding="utf-8") as f:
@@ -949,7 +843,6 @@ class CaseFiles:
         return True
 
     def legacy_config_preset(self, payload):
-        """Import only fields the former flat writer actually saved."""
         window = self.window
         edits = {
             'L': 'le_L', 'H': 'le_H',
@@ -986,7 +879,6 @@ class CaseFiles:
             if f'dir_{side}' in payload:
                 preset['combos'][f'combo_dir{side}'] = payload[f'dir_{side}']
             if f'u_{side}' in payload:
-                # The former flat format specifies inlet speed.
                 preset['combos'][f'combo_inlet_mode{side}'] = 0
         self.validate_preset(preset)
         return preset

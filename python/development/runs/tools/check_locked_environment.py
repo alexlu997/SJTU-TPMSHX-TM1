@@ -13,16 +13,13 @@ from packaging.markers import default_environment
 from packaging.requirements import InvalidRequirement, Requirement
 from packaging.utils import canonicalize_name
 
-
 class LockFileError(ValueError):
-    """The lock is missing, ambiguous, or not exact."""
-
+    pass
 
 def read_lock(
     path: Path,
     marker_environment: Mapping[str, str] | None = None,
 ) -> dict[str, Requirement]:
-    """Read active exact pins, following local ``-r`` includes."""
     environment = default_environment()
     if marker_environment:
         environment.update(marker_environment)
@@ -96,9 +93,7 @@ def read_lock(
     visit(path, ())
     return locked
 
-
 def installed_versions() -> dict[str, set[str]]:
-    """Return every installed distribution, preserving duplicate versions."""
     installed: dict[str, set[str]] = {}
     site_packages = {get_paths()[key] for key in ("purelib", "platlib")}
     for distribution in metadata.distributions(path=site_packages):
@@ -109,7 +104,6 @@ def installed_versions() -> dict[str, set[str]]:
             )
     return installed
 
-
 def environment_issues(
     locked: Mapping[str, Requirement],
     installed: Mapping[str, set[str]] | None = None,
@@ -117,7 +111,6 @@ def environment_issues(
     allow_extra: Iterable[str] = (),
     check_extras: bool = True,
 ) -> list[str]:
-    """Describe missing, mismatched, duplicate, and unexpected packages."""
     actual = installed_versions() if installed is None else installed
     issues: list[str] = []
 
@@ -141,7 +134,6 @@ def environment_issues(
                 f"unexpected package: {name}=={','.join(sorted(actual[name]))}"
             )
     return issues
-
 
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description=__doc__)
@@ -175,7 +167,6 @@ def main(argv: list[str] | None = None) -> int:
 
     print(f"environment matches {args.lock} ({len(locked)} active packages)")
     return 0
-
 
 if __name__ == "__main__":
     raise SystemExit(main())

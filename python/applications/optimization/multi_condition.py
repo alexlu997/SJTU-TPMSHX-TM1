@@ -1,4 +1,3 @@
-"""Fixed-flow preparation and equal-weight multi-condition objectives."""
 from collections.abc import Mapping, Sequence
 from contextlib import contextmanager
 from copy import deepcopy
@@ -28,7 +27,6 @@ from tm1.preprocess.api import (
 )
 from tm1.preprocess.inlet_flow import total_inlet_mass_capacity
 
-
 from tm1.postprocess.claims import EXPERIMENTAL_VALIDATION_NOT_ESTABLISHED, claim_fields
 from tm1.postprocess.research_admission import (
     DEFAULT_MAX_LOW_RE_HEAT_SHARE as DEFAULT_MAX_LOW_RE_HEAT_SHARE,
@@ -42,7 +40,6 @@ from tm1.postprocess.verification_policy import (
     drag_source_entry,
 )
 
-
 _log = get_logger(__name__)
 
 ConditionResult = tuple[str, FieldResult, PerformanceResult]
@@ -51,16 +48,7 @@ _METRICS = ('Q_B', 'dP_A', 'dP_B')
 WATER_TSAT_SCAN_UPPER_K = 647.2
 WATER_TSAT_FINE_STEP_K = 0.01
 
-
 def _is_boiling_boundary_error(exc) -> bool:
-    """Return True only for liquid-vapor phase exit or CoolProp saturation-neighborhood exclusion.
-
-    On an isobaric warming sweep starting from a verified liquid state, native
-    fluid_properties.cpp:66-77 throws:
-    - reason 6 + 'only stable single-phase liquid water is supported' on phase exit
-    - reason 7 + 'Saturation pressure' inside CoolProp's saturation band.
-    High-pressure liquid, freezing/solid/metastable, and other errors stay diagnostic.
-    """
     msg = str(exc)
     failure = getattr(exc, 'failure', None)
     reason = getattr(failure, 'reason', None)
@@ -70,9 +58,7 @@ def _is_boiling_boundary_error(exc) -> bool:
         return True
     return False
 
-
 def _ascending_grid_with_endpoint(start: float, end: float, step: float) -> np.ndarray:
-    """Build ascending float64 grid from start to end, always including exact endpoint end."""
     if not (isfinite(start) and isfinite(end) and isfinite(step) and step > 0.0 and end > start):
         raise ValueError(f'Invalid sweep range [{start}, {end}] step={step}')
     core = np.arange(start, end, step, dtype=np.float64)
@@ -81,7 +67,6 @@ def _ascending_grid_with_endpoint(start: float, end: float, step: float) -> np.n
     core[-1] = float(end)
     return core
 
-
 def _native_water_tsat_bounds(
     T_verified_liq: float,
     P_Pa: float,
@@ -89,12 +74,6 @@ def _native_water_tsat_bounds(
     step_fine: float = WATER_TSAT_FINE_STEP_K,
     t_max_scan: float = WATER_TSAT_SCAN_UPPER_K,
 ) -> tuple[float, float]:
-    """Bracket T_sat(P_Pa) upward from a verified liquid temperature via native paired_state('water_pt').
-
-    Requires BOTH a verified liquid lower end and a genuine phase-exit upper end at both stages,
-    explicitly testing the scan upper endpoint in stage 1 and the confirmed non-liquid upper
-    endpoint in stage 2. Never returns a zero-width bracket on exhaustion.
-    """
     from tm1.cpp_interface import _native_properties
 
     t_liq = float(T_verified_liq)
@@ -137,7 +116,6 @@ def _native_water_tsat_bounds(
             raise ValueError(f'Degenerate zero-width bracket at P={p_val} Pa')
         return lo2, hi2
 
-
 def exact_field_subcooling_margin_K(
     T_field: np.ndarray,
     P_field: np.ndarray,
@@ -145,7 +123,6 @@ def exact_field_subcooling_margin_K(
     step_fine: float = WATER_TSAT_FINE_STEP_K,
     t_max_scan: float = WATER_TSAT_SCAN_UPPER_K,
 ) -> dict:
-    """Compute min_j(T_sat(P_j) - T_j) across all real cells using native paired_state bounds."""
     tb_f = np.asarray(T_field, dtype=np.float64).ravel()
     pb_f = np.asarray(P_field, dtype=np.float64).ravel()
     if tb_f.size == 0 or tb_f.size != pb_f.size:
@@ -202,18 +179,11 @@ def exact_field_subcooling_margin_K(
         'candidate_cells_checked': int(n_evaluated),
     }
 
-
 def extract_water_subcooling_margins(
     field,
     *,
     step_fine: float = WATER_TSAT_FINE_STEP_K,
 ) -> dict[str, dict | None]:
-    """Extract per-side water subcooling margins from an executed, converged FieldResult.
-
-    Unconverged or non-completed fields never extract margins and return ``{'A': None, 'B': None}``.
-    Diagnostic bracketing errors (supercritical pressure, freezing/solid, exhaustion, non-boiling
-    errors) are recorded in-band with ``margin_min_lo_K = None`` rather than faked as physical fails.
-    """
     out: dict[str, dict | None] = {'A': None, 'B': None}
     run_status = getattr(field, 'run_status', None)
     if (
@@ -299,13 +269,7 @@ def extract_water_subcooling_margins(
             }
     return out
 
-
 def validate_water_margin_side_entry(entry, label: str) -> None:
-    """Validate one per-side water subcooling entry from a saved batch or report.
-
-    Accept None, status='available' with a finite margin_min_lo_K and no diagnostic_error,
-    or status='diagnostic_unavailable' with null bounds and a nonempty diagnostic_error.
-    """
     if entry is None:
         return
     if not isinstance(entry, Mapping):
@@ -343,7 +307,6 @@ def validate_water_margin_side_entry(entry, label: str) -> None:
         return
     raise ValueError(f'{label}: unsupported water_subcooling_margin status {status!r}')
 
-
 def validate_condition_water_subcooling_margin(
     cond_row,
     label: str,
@@ -351,7 +314,6 @@ def validate_condition_water_subcooling_margin(
     require_present: bool = False,
     forbid_present: bool = False,
 ) -> Mapping | None:
-    """Validate one condition row's water_subcooling_margin mapping and both side entries."""
     if require_present and forbid_present:
         raise ValueError('cannot both require and forbid water_subcooling_margin')
     if not isinstance(cond_row, Mapping):
@@ -372,17 +334,13 @@ def validate_condition_water_subcooling_margin(
         validate_water_margin_side_entry(raw_wm[side], f'{label}[{side}]')
     return raw_wm
 
-
 def validate_inlet_temperatures(condition_id, temperature_a, temperature_b, *,
                                 error_text='condition {}: the A inlet must be hotter than the B inlet '
                                            'and both temperatures must be finite'):
-    """Check the inlet temperatures for the signed batch heat objective."""
     if not (isfinite(temperature_a) and isfinite(temperature_b) and temperature_a > temperature_b):
         raise ValueError(error_text.format(condition_id))
 
-
 def _failed_condition(row, error, *, populate_evidence=True):
-    """Save the failed member and identify errors that stop the batch."""
     from tm1.run_control.diagnostics import ChokedFlowError, WaterStateError
 
     stage = row.get('stage')
@@ -409,9 +367,7 @@ def _failed_condition(row, error, *, populate_evidence=True):
         _ensure_failed_evidence(row)
     return fatal
 
-
 def _json_safe(value):
-    """Convert nested mappings, sequences, and nonfinite floats to JSON-safe Python objects."""
     from tm1.data_types.portable_data import mutable_data
 
     def _clean(item):
@@ -425,9 +381,7 @@ def _json_safe(value):
 
     return _clean(mutable_data(value))
 
-
 def _base_smooth_df_metadata(df_mode, existing=None):
-    """Fill canonical smooth-wall campaign/scope defaults without overriding real per-side metadata."""
     merged = _json_safe(existing) if isinstance(existing, Mapping) else {}
     if df_mode != 'cfd_smooth':
         return merged
@@ -445,9 +399,7 @@ def _base_smooth_df_metadata(df_mode, existing=None):
         merged[side] = side_meta
     return merged
 
-
 def _prepared_range_evidence(case_metadata, df_app):
-    """Assess recorded preparation applicability samples into JSON-safe inlet range entries."""
     ranges = []
     any_extrap = False
     raw_inputs = case_metadata.get('applicability_inputs') if isinstance(case_metadata, Mapping) else None
@@ -485,9 +437,7 @@ def _prepared_range_evidence(case_metadata, df_app):
                 any_extrap = True
     return ranges, (True if any_extrap else None)
 
-
 def _prepared_df_evidence(case, config):
-    """Extract df_application, per-side drag sources, prepared scope, and inlet speeds before solve."""
     params = getattr(case, 'parameters', None)
     if not isinstance(params, Mapping):
         return {}
@@ -527,9 +477,7 @@ def _prepared_df_evidence(case, config):
         evidence['resolved_inlet_u_mps'] = {'A': float(u_a), 'B': float(u_b)}
     return evidence
 
-
 def _ensure_failed_evidence(row):
-    """Retain prepared drag_sources, transfer/extrapolation flags, and scope on failed rows."""
     df_app = _json_safe(row.get('df_application')) if isinstance(row.get('df_application'), Mapping) else {}
     df_meta = _json_safe(row.get('df_metadata')) if isinstance(row.get('df_metadata'), Mapping) else {}
     df_mode = row.get('df_mode')
@@ -593,7 +541,6 @@ def _ensure_failed_evidence(row):
         if row['scope'].get('extrapolated') is None and row['eligibility'].get('extrapolation_flags'):
             row['scope']['extrapolated'] = True
 
-
 def _field_evidence_before_release(
     field,
     qualification,
@@ -605,7 +552,6 @@ def _field_evidence_before_release(
     include_low_re_margin=False,
     collect_water_subcooling_margin=False,
 ):
-    """Capture full eligibility, claims, scope, and df_application before field release."""
     raw_meta = getattr(field, 'metadata', None)
     meta = raw_meta if isinstance(raw_meta, Mapping) else {}
     params = meta.get('parameters') if isinstance(meta.get('parameters'), Mapping) else {}
@@ -684,13 +630,10 @@ def _field_evidence_before_release(
         )
     return evidence
 
-
 class _Unconverged(ValueError):
-    """The member did not complete a converged solve."""
-
+    pass
 
 def _reject_retired_result_inputs(field, prefix=None):
-    """Reject stored results carrying retired roughness inputs from optimization."""
     metadata = field.metadata
     parameters = metadata.get('parameters')
     if isinstance(parameters, Mapping):
@@ -710,7 +653,6 @@ def _reject_retired_result_inputs(field, prefix=None):
                     detail = f'Air roughness overrides are retired: {retired}. Recompute with the current model.'
                     raise ValueError(f'{prefix}: {detail}' if prefix else detail)
 
-
 def _full_result_metadata(field):
     _reject_retired_result_inputs(field)
     metadata = field.metadata
@@ -726,9 +668,7 @@ def _full_result_metadata(field):
         raise ValueError('result D-F mode disagrees with prepared parameters')
     return metadata
 
-
 def _check_baseline_case(reference, case, flow_a, flow_b):
-    """Pair like-for-like inputs, allowing candidate inlet speed to change."""
     metadata = _full_result_metadata(reference)
     if metadata['dimension'] != case.grid['dimension']:
         raise ValueError('baseline and candidate dimensions differ')
@@ -776,11 +716,8 @@ def _check_baseline_case(reference, case, flow_a, flow_b):
     for side, target in (('A', flow_a), ('B', flow_b)):
         prescribed = parameters['u_' + side] * total_inlet_mass_capacity(
             metadata['design_fields'], parameters, reference.grid, side)
-        # This checks serialized input arithmetic, not measured flow accuracy.
         if not np.isclose(prescribed, target, rtol=1e-12, atol=0.):
             raise ValueError(f'baseline and candidate prescribed mass flow {side} differs')
-
-
 
 def _validate_condition_field(field, case, config):
     if field.case_id != case.case_id:
@@ -803,7 +740,6 @@ def _validate_condition_field(field, case, config):
         if not np.array_equal(metadata['design_fields'][name], values):
             raise ValueError(f'returned result changes prepared design field {name}')
 
-
 def _condition_output_paths(directory):
     run = directory / 'run'
     paths = {}
@@ -813,7 +749,6 @@ def _condition_output_paths(directory):
         if (run / name).is_file():
             paths[key] = f'{directory.name}/run/{name}'
     return paths
-
 
 def _solve_condition(case, config, directory, control, update, checkpoint_file=None, pause_check=None,
                      *, mid_solve_checkpoint=True):
@@ -833,7 +768,6 @@ def _solve_condition(case, config, directory, control, update, checkpoint_file=N
 
     def prepared(percent):
         nonlocal started
-        # compute() reports 20 after it saves the prepared input.
         if not started and percent == 20:
             started = True
             update(stage='solve')
@@ -860,25 +794,15 @@ def _solve_condition(case, config, directory, control, update, checkpoint_file=N
                 raise
             primary_error.add_note(f'Could not record native output paths: {save_error}')
             _log.exception('Could not record native condition outputs')
-        # Drop the traceback cycle before the next batch member.
         primary_error = None
     return field, performance
-
 
 _batch_cancel = None
 _batch_events = None
 _batch_pause = None
 
-
 @contextmanager
 def _terminal_interrupt_held():
-    """Hold Ctrl+C in this thread while it starts child processes.
-
-    A terminal sends Ctrl+C to all processes in the group. A new child inherits the
-    blocked signal, so it cannot stop before it ignores the signal. This process
-    gets the held signal after the start and pauses or cancels the batch.
-    Windows has no signal mask; there, each child ignores the signal after its start.
-    """
     if not hasattr(signal, 'pthread_sigmask'):
         yield
         return
@@ -888,14 +812,10 @@ def _terminal_interrupt_held():
     finally:
         signal.pthread_sigmask(signal.SIG_SETMASK, previous)
 
-
 def _init_condition_worker(cancel, events, pause):
-    # A terminal sends Ctrl+C to all processes in the group. The parent owns the
-    # pause and the cancellation; it stops this process through the shared events.
     signal.signal(signal.SIGINT, signal.SIG_IGN)
     global _batch_cancel, _batch_events, _batch_pause
     _batch_cancel, _batch_events, _batch_pause = cancel, events, pause
-
 
 def _run_native_condition(index, case_file, directory, library, threads, checkpoint_file=None,
                           mid_solve_checkpoint=True):
@@ -935,20 +855,13 @@ def _run_native_condition(index, case_file, directory, library, threads, checkpo
             raise
     return changes
 
-
 def condition_worker_count(workers: int | None, count: int, control: RunControl) -> int:
-    """Limit the worker count to the number of conditions and the native CPU budget.
-
-    With ``workers=None``, request one worker per two CPU slots, up to four workers.
-    A single CPU slot supports one worker.
-    """
     budget = control.native_cpu_threads()
     if workers is None:
         workers = min(4, max(1, budget // 2))
     if type(workers) is not int or workers < 1:
         raise ValueError('workers must be a positive integer or None')
     return min(workers, count, budget)
-
 
 def evaluate_condition_batch(
     conditions: Sequence[ConditionInput], *, output_dir: str | Path,
@@ -959,29 +872,6 @@ def evaluate_condition_batch(
     allow_df_speed_admission: bool = False,
     allow_calibration_transfer: bool = False,
 ) -> dict:
-    """Run one design's fixed conditions and keep each member's evidence.
-
-    Each input is ``(condition_id, config, mass_flow_A_kg_s, mass_flow_B_kg_s)``.
-    Use the same design and fixed condition list for every comparison. The
-    common result qualification includes the original model bounds. A
-    ``completed`` batch does not establish experimental accuracy. Total input mass
-    flows retain kg/s; 2D native metrics retain their per-unit-depth units.
-
-    A new output directory is required. Every requested member appears in
-    ``batch.json``, including failures and conditions not run after cancellation.
-    Native results and metrics are saved before rejecting unconverged results.
-    Ordinary condition failures do not discard later conditions; cancellation
-    persists the current record and propagates ``CancelledError``. Only a fully
-    completed batch with a supplied baseline can produce aggregate objectives.
-    Native runs save checkpoints at safe boundaries with a 60-second interval.
-    ``workers=None`` selects up to four native processes within the CPU limit.
-    Automatic allocation keeps at least two CPU slots per worker when available.
-    Set ``workers=1`` for serial execution.
-    Explicit Nu Re extrapolation permits only air/water Nu range failures.
-    The batch keeps the strict qualification and the accepted range evidence.
-    Callbacks run in the parent. The return value adds
-    in-memory ``results`` to the JSON record in the requested order.
-    """
     return _evaluate_condition_batch(conditions, output_dir=output_dir, baseline=baseline,
                                      control=control, collect_fields=True, workers=workers,
                                      allow_nu_re_extrapolation=allow_nu_re_extrapolation,
@@ -990,21 +880,13 @@ def evaluate_condition_batch(
                                      allow_df_speed_admission=allow_df_speed_admission,
                                      allow_calibration_transfer=allow_calibration_transfer)
 
-
 def saved_condition_config(row: dict, *, prepared_grid: bool = False) -> ComputeConfig:
-    """Read a saved condition with the prescribed mass flow for each inlet.
-
-    Use ``prepared_grid=True`` to read settings for a grid that was already prepared.
-    Preparation validates the resolved inlet speeds.
-    """
     data = deepcopy(row['config'])
     for side in 'AB':
         data['fluid_'+side]['mass_flow_kg_s'] = row[f'mass_flow_{side}_kg_s']
     return ComputeConfig.from_dict(data, prepared_grid=prepared_grid)
 
-
 def resume_condition_batch(batch_file, *, output_dir, control=RunControl(backend='cpp'), workers=None):
-    """Keep completed members and continue saved native states in a new batch."""
     from tm1.file_io.result_io import load_result
     from tm1.file_io.metrics_io import load_metrics
 
@@ -1033,7 +915,6 @@ def resume_condition_batch(batch_file, *, output_dir, control=RunControl(backend
         allow_df_speed_admission=record.get('allow_df_speed_admission', False),
         allow_calibration_transfer=record.get('allow_calibration_transfer', False))
 
-
 def evaluate_compact_condition_batch(
     conditions: Sequence[ConditionInput], *, output_dir: str | Path,
     baseline: dict[str, dict] | None = None, control: RunControl = RunControl(),
@@ -1046,26 +927,6 @@ def evaluate_compact_condition_batch(
     include_low_re_margin: bool = False,
     collect_water_subcooling_margin: bool = False,
 ) -> dict:
-    """Run or continue one batch and return compact member summaries.
-
-    The inputs, checks and saved files are those of ``evaluate_condition_batch``.
-    The return value adds ``summaries`` instead of in-memory fields. Each summary
-    keeps the case and result IDs, the saved result path, the evaluated metrics,
-    the resolved configuration and the acceptance record. The batch releases each
-    field before the next member starts. ``baseline`` is the ``summaries`` value of
-    an earlier compact batch. ``on_update`` receives the condition statuses after
-    each change. If ``pause_check`` returns true, the batch saves ``batch.json``
-    and raises ``PausedRun``.
-
-    If ``resume_saved`` is true and ``output_dir`` contains a ``batch.json``,
-    continue that record in place. The saved inputs, member identities and Nu Re
-    policy must agree with the request. Completed members are checked and reused.
-    Failed members keep their saved evidence and do not run again. Other members
-    continue from a saved checkpoint or prepared case. A member without either
-    file starts a new preparation. If ``output_dir`` has no ``batch.json``, the
-    call starts a new batch.
-    """
-    # The record keeps this path as ``resumed_from``.
     root = Path(output_dir).resolve()
     recovery = {}
     if resume_saved and (root / 'batch.json').exists():
@@ -1081,7 +942,6 @@ def evaluate_compact_condition_batch(
         low_re_eligibility_cap=low_re_eligibility_cap,
         include_low_re_margin=include_low_re_margin,
         collect_water_subcooling_margin=collect_water_subcooling_margin, **recovery)
-
 
 def _check_saved_condition(case, config, flow_a, flow_b, case_id, *, saved_config=None):
     from tm1.data_types.portable_data import mutable_data
@@ -1105,7 +965,6 @@ def _check_saved_condition(case, config, flow_a, flow_b, case_id, *, saved_confi
     if requested != resolved:
         raise ValueError('saved condition configuration differs from its prepared input')
 
-
 def _evaluate_condition_batch(conditions, *, output_dir, baseline=None,
                               control=RunControl(), collect_fields=False, workers=None, resume_from=None,
                               on_update=None, pause_check=None, keep_failed=False,
@@ -1116,7 +975,6 @@ def _evaluate_condition_batch(conditions, *, output_dir, baseline=None,
                               low_re_eligibility_cap=MAX_APPROVED_LOW_RE_HEAT_SHARE,
                               include_low_re_margin=False,
                               collect_water_subcooling_margin=False):
-    """Run the batch for the public entries that select fields or compact summaries."""
     if type(mid_solve_checkpoint) is not bool:
         raise ValueError('mid_solve_checkpoint must be a boolean')
     if type(include_low_re_margin) is not bool:
@@ -1224,7 +1082,6 @@ def _evaluate_condition_batch(conditions, *, output_dir, baseline=None,
                         row, f'saved batch condition {cid_s!r}', require_present=False,
                     )
     root = Path(output_dir).resolve()
-    # Search recovery first copies the complete archive to a new task directory.
     retained = resume_from is not None and source_root == root
     root.mkdir(parents=True, exist_ok=retained)
     batch_id = str(uuid4())
@@ -1396,7 +1253,6 @@ def _evaluate_condition_batch(conditions, *, output_dir, baseline=None,
                 row['qualification'] = _json_safe(qualifications[condition_id])
             if condition_id in acceptances:
                 row['acceptance'] = _json_safe(acceptances[condition_id])
-            # Extract full eligibility, scope, claims, df_application, and optional water margin before field release.
             row.update(_field_evidence_before_release(
                 field,
                 row['qualification'],
@@ -1482,8 +1338,6 @@ def _evaluate_condition_batch(conditions, *, output_dir, baseline=None,
                                     submit_args = (*submit_args, False)
                                 future = pool.submit(_run_native_condition, *submit_args)
                             pending[future] = index
-                            # CPython's submit() can wake the manager before it registers a new worker.
-                            # Wake the manager again so its wait includes the new worker's sentinel.
                             with pool._shutdown_lock:
                                 pool._executor_manager_thread_wakeup.wakeup()
                         except PausedRun as caught:
@@ -1584,7 +1438,6 @@ def _evaluate_condition_batch(conditions, *, output_dir, baseline=None,
             mass_flow_A_kg_s=a, mass_flow_B_kg_s=b) for name, config, a, b in inputs]
         if resume_from is not None:
             for row, previous in zip(saved_inputs, source_inputs):
-                # Keep the saved grid identity for later recovery.
                 if previous['config']['flags'].get('wall_refine_3d') is True:
                     row['config']['flags']['wall_refine_3d'] = True
         write_text(root / 'batch-input.json', json.dumps(saved_inputs,
@@ -1683,7 +1536,6 @@ def _evaluate_condition_batch(conditions, *, output_dir, baseline=None,
                     try:
                         publish(condition_error)
                     finally:
-                        # The exception traceback holds the last member's fields.
                         condition_error = None
                 control.report_progress(int(100 * (index + 1) / len(inputs)))
         check_stop()
@@ -1719,7 +1571,6 @@ def _evaluate_condition_batch(conditions, *, output_dir, baseline=None,
         order = {name: index for index, name in enumerate(ids)}
         results.sort(key=lambda item: order[item[0]])
     return {**record, **({'results': results} if collect_fields else {'summaries': summaries})}
-
 
 def _condition_metrics(rows: Sequence[ConditionResult], condition_ids: tuple[str, ...],
                        label: str, *, qualify=True, allow_nu_re_extrapolation=False,
@@ -1775,29 +1626,11 @@ def _condition_metrics(rows: Sequence[ConditionResult], condition_ids: tuple[str
         raise ValueError(f'{label}: condition membership mismatch; missing={missing}, extra={extra}')
     return results
 
-
 def aggregate_multi_condition(
     condition_ids: Sequence[str],
     baseline: Sequence[ConditionResult],
     candidate: Sequence[ConditionResult],
 ) -> dict[str, float]:
-    """Compare one design with the fixed uniform baseline at every condition.
-
-    Each row pairs an explicit operating-condition ID with the native field
-    result and its evaluated metrics. IDs are independent of design case IDs.
-    All requested conditions must occur exactly once on each side. Invalid or
-    unavailable runs raise ``ValueError`` instead of contributing a penalty or
-    changing the averaging denominator. The common qualification owns result
-    optimization permission. Model accuracy can remain unverified for sCO2.
-    The caller owns the identity of the fixed baseline design.
-
-    The fixed heat metric is ``-Q_B``: useful B-side heat uptake, preserving
-    the Shanghai benchmark objective for CO2/sCO2. Native ``Q_B`` is signed heat loss, so it
-    is negated, never made absolute; the generic A-side ``Q`` is not consumed.
-    Heat gain is maximized; the independent pressure ratio is minimized. Metric
-    definitions and units must match the baseline for each condition. No Pa
-    floor, pressure cap, absolute gain, or objective scalarization is applied.
-    """
     ids = tuple(condition_ids)
     if not ids or any(not isinstance(item, str) or not item for item in ids):
         raise ValueError('condition_ids must contain nonempty string IDs')
@@ -1806,7 +1639,6 @@ def aggregate_multi_condition(
     reference = _condition_metrics(baseline, ids, 'baseline')
     design = _condition_metrics(candidate, ids, 'candidate')
     return _aggregate_metrics(ids, reference, design)
-
 
 def _aggregate_metrics(ids, reference, design):
     heat_gains, pressure_ratios = [], []

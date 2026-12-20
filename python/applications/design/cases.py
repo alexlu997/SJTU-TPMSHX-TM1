@@ -1,4 +1,3 @@
-"""设计工况 schema 与多行多列 loader (xlsx / csv)。"""
 from __future__ import annotations
 from dataclasses import dataclass
 from decimal import Decimal, InvalidOperation
@@ -8,7 +7,6 @@ import csv as _csv
 import openpyxl
 
 def validate_case_air_pressure(case):
-    """Reject a design case whose air hot or cold inlet pressure is at or above the limit."""
     from tm1.data_types.compute_config import validate_air_inlet_pressure
     for side, fluid_attr, pressure_attr in (('hot', 'hot_fluid', 'P_in_h'),
                                             ('cold', 'cold_fluid', 'P_in_c')):
@@ -16,12 +14,9 @@ def validate_case_air_pressure(case):
         if isinstance(fluid, str) and fluid.strip().lower() == 'air':
             validate_air_inlet_pressure(getattr(case, pressure_attr), side=side, field=pressure_attr)
 
-
 def validate_design_cases(cases):
-    """Validate air inlet pressure limits for all design cases before sizing work starts."""
     for case in cases:
         validate_case_air_pressure(case)
-
 
 @dataclass
 class DesignCase:
@@ -47,12 +42,10 @@ class DesignCase:
                 raise ValueError(f'工况 {self.case}: {name} must be a finite number')
         validate_case_air_pressure(self)
 
-# 必备基础列; duty 列 (Q_kW / dT_h_K) 至少出现一个
 _BASE = ["case","hot_fluid","T_in_h_K","P_in_h_kPa","mdot_h",
          "cold_fluid","T_in_c_K","P_in_c_kPa","mdot_c","dPlim_h","dPlim_c"]
 
 def _blank(v):
-    """Return None if v is None or an empty/whitespace string, else return v."""
     if v is None:
         return None
     if isinstance(v, str) and v.strip() == "":
@@ -60,7 +53,6 @@ def _blank(v):
     return v
 
 def _row_to_case(get) -> "DesignCase | None":
-    """get(name) -> raw value (None means absent/empty). case 空 → 返回 None(跳过)。"""
     if _blank(get("case")) is None:
         return None
     try:

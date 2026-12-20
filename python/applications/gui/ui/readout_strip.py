@@ -1,4 +1,3 @@
-"""Two-tier instrument readout strip pinned at the bottom of a page sheet."""
 from __future__ import annotations
 
 from dataclasses import dataclass
@@ -20,31 +19,25 @@ _STATUS_COLOR_KEY: dict[str, str] = {
     "idle": "tert",
 }
 
-
 @dataclass(frozen=True)
 class ReadoutItem:
-    """Single two-tier metric cell with label above value and optional unit."""
 
     name: str
     value: str
     unit: str = ""
     tone: str = "fg"
 
-
 @dataclass(frozen=True)
 class ReadoutNotice:
-    """Right-aligned status or extrapolation notice shown on the readout strip."""
 
     title: str
     detail: str
     kind: str = "warn"
 
-
 def _enable_tnum(widget: QWidget) -> None:
     font = widget.font()
     font.setFeature(QFont.Tag("tnum"), 1)
     widget.setFont(font)
-
 
 def _status_mark(kind: str, tokens: Mapping[str, Any], size: float = 6.5) -> QLabel:
     color = QColor(tokens[_STATUS_COLOR_KEY[kind]])
@@ -76,9 +69,7 @@ def _status_mark(kind: str, tokens: Mapping[str, Any], size: float = 6.5) -> QLa
     lab.setStyleSheet("background: transparent;")
     return lab
 
-
 class _VerticalHairline(QWidget):
-    """Single-device-pixel vertical divider between readout cells."""
 
     def __init__(self, color_hex: str, parent: QWidget | None = None) -> None:
         super().__init__(parent)
@@ -91,7 +82,6 @@ class _VerticalHairline(QWidget):
         painter.setPen(QPen(self._color, 0.5))
         painter.drawLine(QPointF(0.25, 0.0), QPointF(0.25, float(self.height())))
         painter.end()
-
 
 def _make_label(
     text: str,
@@ -109,9 +99,7 @@ def _make_label(
     _enable_tnum(lab)
     return lab
 
-
 class ReadoutStrip(QFrame):
-    """Two-tier instrument deck showing metric names above tabular values and units."""
 
     def __init__(
         self,
@@ -144,40 +132,32 @@ class ReadoutStrip(QFrame):
         self._rebuild()
 
     def items(self) -> list[ReadoutItem]:
-        """Return a copy of the current readout items."""
         return list(self._items)
 
     def notice(self) -> ReadoutNotice | None:
-        """Return the current right-end status notice, if any."""
         return self._notice
 
     def is_stale(self) -> bool:
-        """Return True when the leading stale-input indicator is active."""
         return self._stale
 
     def set_items(self, items: Sequence[ReadoutItem]) -> None:
-        """Replace the readout cells with a new sequence of metrics."""
         self._items = list(items)
         self._rebuild()
 
     def set_notice(self, notice: ReadoutNotice | None) -> None:
-        """Set or clear the right-end status notice."""
         self._notice = notice
         self._rebuild()
 
     def set_stale(self, stale: bool, text: str = "输入已修改") -> None:
-        """Show or hide the leading stale-input indicator."""
         self._stale = stale
         self._stale_text = text
         self._rebuild()
 
     def set_compact(self, compact: bool) -> None:
-        """Adjust horizontal padding and value size for narrow viewports."""
         self._compact = compact
         self._rebuild()
 
     def apply_theme(self, tokens: Mapping[str, Any]) -> None:
-        """Apply Style P2 theme tokens to the readout strip."""
         self._tokens.update(tokens)
         self._rebuild()
 

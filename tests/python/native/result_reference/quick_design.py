@@ -1,10 +1,8 @@
-"""Design metrics from prescribed boundary data and the final thermal fields."""
 import numpy as np
 
 from .shared_math import _cold_outlet
 
 DEFINITIONS = {'Q_cold': ('Q', 'W'), 'Re_A': ('Re', '1'), 'Re_B': ('Re', '1')}
-
 
 def evaluate_metric(result, name):
     if result.metadata['model'] != 'plug_ltne_analytic_dp_v1':

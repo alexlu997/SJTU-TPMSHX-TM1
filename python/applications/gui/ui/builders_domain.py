@@ -1,4 +1,3 @@
-"""Build geometry, TPMS, grid, and compute-resource input bands in Style P2."""
 from __future__ import annotations
 
 from PySide6.QtCore import Qt
@@ -21,9 +20,7 @@ from .window_config import LINE_EDITS
 
 LABEL_COL_MIN_W = 118
 
-
 def _on_dim_changed(window):
-    """Toggle visibility of 3D-only inputs and valid flow directions by dimension."""
     is_3d = window.combo_dim.currentIndex() == 1
     window.lbl_domain_shape.setText("长方体" if is_3d else "矩形")
     for widget in getattr(window, "_3d_only_widgets", []):
@@ -44,7 +41,6 @@ def _on_dim_changed(window):
         from .layout_drawer import draw_layout
 
         draw_layout(window, switch_tab=False)
-
 
 def _make_band_grid(
     title: str,
@@ -72,9 +68,7 @@ def _make_band_grid(
     band.set_body(body)
     return grid, band
 
-
 def build_domain_sections(window, lay):
-    """Build and register geometry, TPMS, grid, and resource bands."""
     from .field_factory import default_factory
 
     f = default_factory()
@@ -82,11 +76,9 @@ def build_domain_sections(window, lay):
     combo_qss = t.style("COMBO")
     lbl_qss = t.style("LBL")
 
-    # Reset the 3D-only widget registry; builders_fluids appends its 3D rows.
     window._3d_only_widgets = []
     window._ia_sections = {}
 
-    # Domain geometry
     g_dom, sec_dom = _make_band_grid("域几何", first=True)
     window._ia_sections["domain_geometry"] = sec_dom
     window.le_L = f.row(g_dom, 0, *LINE_EDITS["le_L"].editor_text("长度"))
@@ -110,7 +102,6 @@ def build_domain_sections(window, lay):
     f.add_row(g_dom, 4, "计算维度", window.combo_dim)
     lay.addWidget(sec_dom)
 
-    # TPMS structure (solid k_s lives here in 几何)
     g_tpms, sec_tpms = _make_band_grid(
         "TPMS 结构",
         actions=[("计算几何", window.compute_tpms)],
@@ -126,7 +117,6 @@ def build_domain_sections(window, lay):
     window.le_ks = f.row(g_tpms, 3, *LINE_EDITS["le_ks"].editor_text("热导率"))
     lay.addWidget(sec_tpms)
 
-    # Computed TPMS geometry metrics
     g_calc, sec_calc = _make_band_grid("几何计算值")
     window._ia_sections["tpms_computed"] = sec_calc
     window._v_eps = f.res_row(g_calc, 0, SYM["eps"])
@@ -135,7 +125,6 @@ def build_domain_sections(window, lay):
     window._v_Kss = f.res_row(g_calc, 3, f"{SYM['K_ss']} [W/(m·K)]")
     lay.addWidget(sec_calc)
 
-    # Grid settings
     g_grid, sec_grid = _make_band_grid("网格设置", first=True)
     window._ia_sections["grid_rect"] = sec_grid
     window.le_Nx = f.row(g_grid, 0, *LINE_EDITS["le_Nx"].editor_text("网格"))
@@ -155,7 +144,6 @@ def build_domain_sections(window, lay):
     f.add_row(g_grid, 3, "网格方案", window.combo_grid)
     lay.addWidget(sec_grid)
 
-    # Correlation applicability policy
     g_policy, sec_policy = _make_band_grid("关联式适用范围")
     window._ia_sections["correlation_policy"] = sec_policy
     tc = get_theme()
@@ -177,7 +165,6 @@ def build_domain_sections(window, lay):
     g_policy.addWidget(window.chk_allow_extrap, 0, 0, 1, 2)
     lay.addWidget(sec_policy)
 
-    # Compute resources (3D only)
     g_cpu, sec_cpu = _make_band_grid("计算资源")
     window._ia_sections["compute_resources"] = sec_cpu
     cpu_card = QFrame()

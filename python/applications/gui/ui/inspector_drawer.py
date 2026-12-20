@@ -1,4 +1,3 @@
-"""Push inspector drawer with segmented tab strip and collapsible bands in Style P2."""
 from __future__ import annotations
 
 from typing import Any, Callable, Mapping, Sequence
@@ -30,7 +29,6 @@ _ICON_PATHS: dict[str, str] = {
     "chevr": '<path d="m9 18 6-6-6-6"/>',
 }
 
-
 def _render_icon(name: str, color: str, size: int = 14, stroke: float = 1.65) -> QIcon:
     svg = (
         f'<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none" '
@@ -47,15 +45,12 @@ def _render_icon(name: str, color: str, size: int = 14, stroke: float = 1.65) ->
     pixmap.setDevicePixelRatio(3)
     return QIcon(pixmap)
 
-
 def _enable_tnum(widget: QWidget) -> None:
     font = widget.font()
     font.setFeature(QFont.Tag("tnum"), 1)
     widget.setFont(font)
 
-
 class _Hairline(QWidget):
-    """Single-device-pixel horizontal separator."""
 
     def __init__(self, tokens: Mapping[str, Any], parent: QWidget | None = None) -> None:
         super().__init__(parent)
@@ -73,9 +68,7 @@ class _Hairline(QWidget):
         painter.drawLine(QPointF(0.0, 0.25), QPointF(float(self.width()), 0.25))
         painter.end()
 
-
 class _TagChip(QFrame):
-    """Neutral or accent pill tag placed inside a band header."""
 
     def __init__(self, text: str, tokens: Mapping[str, Any], parent: QWidget | None = None) -> None:
         super().__init__(parent)
@@ -109,9 +102,7 @@ class _TagChip(QFrame):
         painter.drawRoundedRect(rect, 5.0, 5.0)
         painter.end()
 
-
 class DrawerTabStrip(QFrame):
-    """Segmented tab selector for the inspector drawer header."""
 
     current_changed = Signal(int)
 
@@ -139,7 +130,6 @@ class DrawerTabStrip(QFrame):
         self.set_tabs(labels, current_index=current_index)
 
     def set_tabs(self, labels: Sequence[str], current_index: int = 0) -> None:
-        """Replace the tab labels and set the active index."""
         while self._layout.count():
             item = self._layout.takeAt(0)
             w = item.widget()
@@ -163,11 +153,9 @@ class DrawerTabStrip(QFrame):
         self._refresh()
 
     def current_index(self) -> int:
-        """Return the active tab index, or -1 if no tabs exist."""
         return self._current_index
 
     def set_current_index(self, index: int) -> None:
-        """Select a tab by index without emitting ``current_changed``."""
         if not self._buttons:
             return
         clamped = max(0, min(index, len(self._buttons) - 1))
@@ -176,7 +164,6 @@ class DrawerTabStrip(QFrame):
             self._refresh()
 
     def set_tab_badge(self, index: int, count: int) -> None:
-        """Display or clear a warning count suffix on one tab."""
         if index < 0 or index >= len(self._buttons):
             return
         self._badges[index] = max(0, int(count))
@@ -185,7 +172,6 @@ class DrawerTabStrip(QFrame):
         self._buttons[index].setText(f"{base} ⚠{n}" if n > 0 else base)
 
     def apply_theme(self, tokens: Mapping[str, Any]) -> None:
-        """Apply Style P2 theme tokens to the tab strip."""
         self._tokens.update(tokens)
         self._refresh()
 
@@ -217,9 +203,7 @@ class DrawerTabStrip(QFrame):
                     f"QPushButton:hover {{ color: {t['fg']}; }}"
                 )
 
-
 class BandHeader(QWidget):
-    """Neutral section band header without colored side strips or underlines."""
 
     clicked = Signal()
 
@@ -339,16 +323,13 @@ class BandHeader(QWidget):
         super().keyPressEvent(event)
 
     def set_title(self, title: str) -> None:
-        """Update the band header title text."""
         self._title_label.setText(title)
 
     def set_expanded(self, expanded: bool) -> None:
-        """Update the chevron direction for expanded or collapsed state."""
         self._expanded = expanded
         self._refresh()
 
     def set_count(self, count: int | None) -> None:
-        """Update or hide the trailing count text."""
         if count is None:
             self._count_label.hide()
         else:
@@ -356,7 +337,6 @@ class BandHeader(QWidget):
             self._count_label.show()
 
     def set_badge_count(self, count: int) -> None:
-        """Show or hide a validation warning badge (⚠ N) on the band header."""
         self._badge_count = max(0, int(count))
         if self._badge_count > 0:
             self._badge_label.setText(f"⚠ {self._badge_count}")
@@ -365,7 +345,6 @@ class BandHeader(QWidget):
             self._badge_label.hide()
 
     def set_right_widget(self, widget: QWidget | None) -> None:
-        """Replace the optional right-side summary widget."""
         if self._right_widget is not None:
             self._right_slot.removeWidget(self._right_widget)
             self._right_widget.setParent(None)
@@ -374,7 +353,6 @@ class BandHeader(QWidget):
             self._right_slot.addWidget(widget)
 
     def apply_theme(self, tokens: Mapping[str, Any]) -> None:
-        """Apply Style P2 theme tokens to the band header."""
         self._tokens.update(tokens)
         self._refresh()
 
@@ -409,9 +387,7 @@ class BandHeader(QWidget):
         for btn in self._action_buttons:
             btn.setStyleSheet(action_qss)
 
-
 class CollapsibleBand(QWidget):
-    """Inspector drawer section with a clickable header band and collapsible body."""
 
     toggled = Signal(bool)
 
@@ -461,11 +437,9 @@ class CollapsibleBand(QWidget):
         layout.addWidget(self._body)
 
     def body_layout(self) -> QVBoxLayout:
-        """Return the vertical layout that holds the section content."""
         return self._body_layout
 
     def set_body(self, widget: QWidget) -> None:
-        """Replace the body content with a single widget."""
         while self._body_layout.count():
             item = self._body_layout.takeAt(0)
             w = item.widget()
@@ -476,15 +450,12 @@ class CollapsibleBand(QWidget):
         self._body_layout.addWidget(widget)
 
     def is_expanded(self) -> bool:
-        """Return True when the section body is visible."""
         return self._expanded
 
     def set_title(self, title: str) -> None:
-        """Update the band header title text."""
         self.header.set_title(title)
 
     def set_expanded(self, expanded: bool) -> None:
-        """Expand or collapse the section body."""
         if self._expanded == expanded:
             return
         self._expanded = expanded
@@ -493,20 +464,15 @@ class CollapsibleBand(QWidget):
         self.toggled.emit(expanded)
 
     def toggle(self) -> None:
-        """Toggle between expanded and collapsed states."""
         self.set_expanded(not self._expanded)
 
     def set_badge_count(self, count: int) -> None:
-        """Forward a validation warning badge count to the band header."""
         self.header.set_badge_count(count)
 
     def apply_theme(self, tokens: Mapping[str, Any]) -> None:
-        """Apply Style P2 theme tokens to the band header."""
         self.header.apply_theme(tokens)
 
-
 class InspectorDrawer(QFrame):
-    """Right-side push drawer with segmented tabs, close button, and scrolled body."""
 
     tab_changed = Signal(int)
     close_requested = Signal()
@@ -593,7 +559,6 @@ class InspectorDrawer(QFrame):
         tabs: Sequence[tuple[str, QWidget]],
         current_index: int = 0,
     ) -> None:
-        """Replace all drawer tabs with ``(title, content_widget)`` pairs."""
         self.clear_tabs()
         for title, widget in tabs:
             self._tab_titles.append(title)
@@ -610,7 +575,6 @@ class InspectorDrawer(QFrame):
         entries: Sequence[tuple[str, int]],
         active_strip_index: int = 0,
     ) -> None:
-        """Display a subset/remapping of existing stack pages in the top tab strip."""
         labels = [label for label, _ in entries]
         self._tab_stack_map = [stack_idx for _, stack_idx in entries]
         clamped = max(0, min(active_strip_index, len(labels) - 1)) if labels else 0
@@ -619,16 +583,13 @@ class InspectorDrawer(QFrame):
             self._stack.setCurrentIndex(self._tab_stack_map[clamped])
 
     def set_stack_index(self, stack_index: int) -> None:
-        """Select a stack page directly without altering the displayed strip labels."""
         if 0 <= stack_index < self._stack.count():
             self._stack.setCurrentIndex(stack_index)
 
     def strip_index(self) -> int:
-        """Return the active index in the displayed top tab strip."""
         return self.tab_strip.current_index()
 
     def add_tab(self, title: str, content: QWidget) -> int:
-        """Append a tab to the drawer and return its index."""
         self._tab_titles.append(title)
         idx = self._stack.addWidget(self._wrap_scroll(content))
         current = self.tab_strip.current_index()
@@ -637,7 +598,6 @@ class InspectorDrawer(QFrame):
         return idx
 
     def clear_tabs(self) -> None:
-        """Remove all tabs from the drawer."""
         self._tab_titles.clear()
         while self._stack.count():
             widget = self._stack.widget(0)
@@ -648,11 +608,9 @@ class InspectorDrawer(QFrame):
         self.tab_strip.set_tabs(())
 
     def current_index(self) -> int:
-        """Return the active stack index."""
         return self._stack.currentIndex()
 
     def set_current_index(self, index: int) -> None:
-        """Select a stack page by index and synchronize the top tab strip."""
         if not self._tab_titles:
             return
         clamped = max(0, min(index, self._stack.count() - 1))
@@ -661,11 +619,9 @@ class InspectorDrawer(QFrame):
             self.tab_strip.set_current_index(self._tab_stack_map.index(clamped))
 
     def is_open(self) -> bool:
-        """Return True when the drawer is open."""
         return self._opened
 
     def set_open(self, opened: bool) -> None:
-        """Show or hide the push drawer and emit ``open_changed`` when state changes."""
         if self._opened == opened:
             return
         self._opened = opened
@@ -673,12 +629,10 @@ class InspectorDrawer(QFrame):
         self.open_changed.emit(opened)
 
     def set_compact(self, compact: bool) -> None:
-        """Switch between 376 px desktop width and 340 px compact width."""
         self._compact = compact
         self.setFixedWidth(DRAWER_WIDTH_COMPACT if compact else DRAWER_WIDTH)
 
     def apply_theme(self, tokens: Mapping[str, Any]) -> None:
-        """Apply Style P2 theme tokens to the drawer and any child bands."""
         self._tokens.update(tokens)
         self.tab_strip.apply_theme(self._tokens)
         for band in self.findChildren(CollapsibleBand):

@@ -1,4 +1,3 @@
-"""Ideal-gas air inlet pressure limit (< 10 MPa) across all non-GUI entry points."""
 from __future__ import annotations
 
 from dataclasses import asdict
@@ -34,9 +33,7 @@ from tm1.run_control.module_ports import RunControl
 from tm1.solvers.full_3d import validate_saved_case as validate_saved_3d
 from tm1.solvers.quick_design import _saved_case as validate_saved_quick
 
-
 LIMIT_PATTERN = r'10 MPa'
-
 
 def _air_config(*, p_a=101325.0, p_b=101325.0, fluid_a='air', fluid_b='air', is_3d=False):
     return ComputeConfig(
@@ -49,7 +46,6 @@ def _air_config(*, p_a=101325.0, p_b=101325.0, fluid_a='air', fluid_b='air', is_
         solver=SolverConfig(Nx=8, Ny=8, Nz=4 if is_3d else 1),
     )
 
-
 def _quick_case_kwargs(**overrides):
     base = dict(
         case=1, hot_fluid='air', T_in_h=450.0, P_in_h=200000.0, mdot_h=0.01,
@@ -59,12 +55,10 @@ def _quick_case_kwargs(**overrides):
     base.update(overrides)
     return base
 
-
 def _assert_input_invalid(exc_info, *, code='input.invalid'):
     error = exc_info.value
     assert '10' in str(error) and 'MPa' in str(error)
     assert getattr(error, 'diagnostic', {}).get('code') == code
-
 
 def test_single_owner_limit_and_boundary():
     assert load_model_parameters()['air']['max_pressure_Pa'] == 10_000_000.0
@@ -80,7 +74,6 @@ def test_single_owner_limit_and_boundary():
             _air_config(**kwargs).validate()
         _assert_input_invalid(exc)
         assert f'fluid {side}' in str(exc.value)
-
 
 def test_config_from_dict_string_pressures_and_cli(tmp_path):
     from main import main as cli_main
@@ -112,15 +105,12 @@ def test_config_from_dict_string_pressures_and_cli(tmp_path):
             cli_main(['prepare', str(config_file), str(tmp_path / 'case.yaml'), '--case-id', 'air-hi'])
         _assert_input_invalid(exc)
 
-
 def test_saved_cases_validate_executed_parameters_not_snapshot(tmp_path):
     from tm1.file_io.hdf5_data import write_record
 
     grid_2d = dict(dimension=2, length_unit='m', axis_order=('x', 'y'),
                    dx=np.array([0.025, 0.025]), x_edges=np.array([0.0, 0.025, 0.05]),
                    dy=np.array([0.02, 0.02]), y_edges=np.array([0.0, 0.02, 0.04]))
-    # 2D executed parameters: omitted fluid type defaults to 'air' per FluidConfig decoding;
-    # empty provenance config_snapshot must not hide the invalid executed pressure.
     bad_2d = CaseData(
         case_id='air-2d-default-type', config_snapshot={}, grid=grid_2d, design_fields={},
         parameters={'run_settings': {'fluid_A': {'P_in_Pa': AIR_MAX_P_PA}, 'fluid_B': {'P_in_Pa': 101325.0}}},
@@ -137,8 +127,6 @@ def test_saved_cases_validate_executed_parameters_not_snapshot(tmp_path):
         load_case(h5_2d)
     _assert_input_invalid(exc)
 
-    # 3D archive variant: provenance config_snapshot with 10 MPa must NOT false-reject a
-    # valid executed 3D archive (192362 Pa), while invalid executed P_inA=10 MPa IS rejected.
     grid_3d = dict(dimension=3, length_unit='m', axis_order=('x', 'y', 'z'),
                    dx=np.array([0.025, 0.025]), x_edges=np.array([0.0, 0.025, 0.05]),
                    dy=np.array([0.02, 0.02]), y_edges=np.array([0.0, 0.02, 0.04]),
@@ -161,7 +149,6 @@ def test_saved_cases_validate_executed_parameters_not_snapshot(tmp_path):
         validate_saved_3d(bad_3d)
     _assert_input_invalid(exc)
 
-    # Quick Design: provenance snapshot does not false-reject; executed operating_point is enforced.
     valid_quick = CaseData(
         case_id='air-qd-stale-snapshot', config_snapshot={'hot_fluid': 'air', 'P_in_h': 12e6},
         grid=grid_3d, design_fields={},
@@ -179,7 +166,6 @@ def test_saved_cases_validate_executed_parameters_not_snapshot(tmp_path):
         validate_saved_quick(bad_quick)
     _assert_input_invalid(exc)
 
-
 def test_quick_design_and_mutated_case_reject_before_work(tmp_path, monkeypatch):
     from main import main as cli_main
 
@@ -190,7 +176,6 @@ def test_quick_design_and_mutated_case_reject_before_work(tmp_path, monkeypatch)
             DesignCase(**_quick_case_kwargs(**{field: AIR_MAX_P_PA}))
         _assert_input_invalid(exc)
 
-    # Mutated DesignCase must fail in run_design BEFORE any geometry or t_target work starts.
     mutated = DesignCase(**_quick_case_kwargs())
     mutated.P_in_c = AIR_MAX_P_PA
     calls = {'geometry': 0, 't_target': 0}
@@ -230,7 +215,6 @@ def test_quick_design_and_mutated_case_reject_before_work(tmp_path, monkeypatch)
         prepare_quick_design(duck, 'Gyroid', 7.0, 0.6, 0.04, 0.05, case_id='qd-hi')
     _assert_input_invalid(exc)
 
-
 def test_worker_catalog_real_validation_and_optimization_outputs(tmp_path):
     catalog = Catalog()
     bad_cfg = _air_config(p_a=AIR_MAX_P_PA)
@@ -240,7 +224,6 @@ def test_worker_catalog_real_validation_and_optimization_outputs(tmp_path):
         tpms_compute('Gyroid', 7.0, 0.6, 5.0, 400.0, AIR_MAX_P_PA, 16.0, fluid_type='air')
     _assert_input_invalid(exc)
 
-    # Dispatch through real v1 Catalog schema validation + handler + JSON-RPC error reply.
     queries = (
         ('model.tpms_point', dict(
             topology='Gyroid', L_cell_mm=7.0, t_wall_mm=0.6, u_mps=5.0, T_in_K=400.0,
@@ -286,7 +269,6 @@ def test_worker_catalog_real_validation_and_optimization_outputs(tmp_path):
         study_arguments(good_cfg, bad_rows, {}, 'sobol', 2, 2, 1, 0, None)
     _assert_input_invalid(exc)
 
-    # _search must preserve structured diagnostics AND collect any already-written input/report outputs.
     def _context(out_dir):
         return SimpleNamespace(
             output_directory=out_dir, job_directory=None, control=RunControl(),
@@ -316,7 +298,6 @@ def test_worker_catalog_real_validation_and_optimization_outputs(tmp_path):
     assert post_outcome['state'] == 'failed'
     assert post_outcome['error']['code'] == 'input.invalid'
     assert set(post_outcome['outputs']) == {'input', 'report'}
-
 
 def test_overflow_to_positive_infinity_air_pressure_is_rejected(tmp_path):
     csv_path = tmp_path / 'overflow.csv'

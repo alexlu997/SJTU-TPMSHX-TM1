@@ -1,4 +1,3 @@
-"""Verify top-K Quick Design candidates in 3D with coarse ranking and fine-grid checks."""
 from __future__ import annotations
 
 from collections.abc import Mapping, Sequence
@@ -92,7 +91,6 @@ RECOMMENDATION_LABELS_ZH = {
     'none': '尚无通过终验候选',
 }
 
-
 def _json_safe_float(value: float | None) -> float | str | None:
     if value is None:
         return None
@@ -100,15 +98,12 @@ def _json_safe_float(value: float | None) -> float | str | None:
         return 'NaN' if math.isnan(value) else 'Infinity' if value > 0 else '-Infinity'
     return float(value)
 
-
 def _validate_positive_int(value: Any, name: str, *, minimum: int = 1) -> int:
     if type(value) is not int or value < minimum:
         raise ValueError(f'{name} must be an integer >= {minimum}, got {value!r}')
     return value
 
-
 def _validate_unique_case_ids(cases: Sequence[DesignCase]) -> None:
-    """Reject duplicate condition IDs so coarse/fine comparison, records, and exports stay unambiguous."""
     seen: set[int] = set()
     duplicates: list[int] = []
     for item in cases:
@@ -117,7 +112,6 @@ def _validate_unique_case_ids(cases: Sequence[DesignCase]) -> None:
         seen.add(item.case)
     if duplicates:
         raise ValueError(f'duplicate condition IDs are not supported in 3D verification: {duplicates}')
-
 
 def _validate_df_mode_and_ports(
     df_mode: str,
@@ -149,7 +143,6 @@ def _validate_df_mode_and_ports(
                     f'is supported only for air and water, got {item.cold_fluid!r}'
                 )
 
-
 def _validate_grid_tuple(grid: Sequence[int] | None, name: str) -> tuple[int, int, int] | None:
     if grid is None:
         return None
@@ -158,7 +151,6 @@ def _validate_grid_tuple(grid: Sequence[int] | None, name: str) -> tuple[int, in
     counts = tuple(_validate_positive_int(int(v) if type(v) is int else v, f'{name}[{i}]', minimum=2)
                    for i, v in enumerate(grid))
     return counts[0], counts[1], counts[2]
-
 
 def _validate_unit_fraction(value: Any, name: str, *, allow_zero: bool = False) -> float:
     if isinstance(value, bool) or not isinstance(value, (int, float)) or not math.isfinite(value):
@@ -169,9 +161,7 @@ def _validate_unit_fraction(value: Any, name: str, *, allow_zero: bool = False) 
         raise ValueError(f'{name} must be in {"[0, 1]" if allow_zero else "(0, 1]"}, got {val}')
     return val
 
-
 def normalize_port_template(port_template: str | Mapping[str, Any] = 'full_open') -> dict[str, Any]:
-    """Validate and normalize a full-open, Shanghai-staggered, or fractional partial-port template."""
     if isinstance(port_template, str):
         kind = port_template.strip().lower()
         if kind not in ('full_open', 'shanghai_staggered'):
@@ -225,16 +215,13 @@ def normalize_port_template(port_template: str | Mapping[str, Any] = 'full_open'
         normalized[side] = spec
     return normalized
 
-
 def _cross_spans(direction: int, L_dom: float, H_dom: float, Lz: float) -> tuple[float, float]:
-    """Return (cross1_length, cross2_length) for a 3D port direction."""
     axis = direction // 2
     if axis == 0:
         return H_dom, Lz
     if axis == 1:
         return L_dom, Lz
     return L_dom, H_dom
-
 
 def _build_port_bcs(
     arrangement: str,
@@ -243,7 +230,6 @@ def _build_port_bcs(
     Lz: float,
     template: Mapping[str, Any],
 ) -> tuple[PartialBCConfig, PartialBCConfig]:
-    """Map an arrangement and normalized port template onto physical 3D PartialBCConfig objects."""
     kind = template['kind']
     if arrangement not in ('cross', 'counter'):
         raise ValueError(f'unsupported arrangement for 3D mapping: {arrangement!r}')
@@ -297,9 +283,7 @@ def _build_port_bcs(
         return out[0], out[1]
     return bc_a, bc_b
 
-
 def _ports_for_grid(bc_a: PartialBCConfig, bc_b: PartialBCConfig) -> tuple[dict[str, Any], dict[str, Any]]:
-    """Convert PartialBCConfig objects into the dict shape consumed by grid helpers."""
     def _one(bc: PartialBCConfig) -> dict[str, Any]:
         row: dict[str, Any] = dict(
             dir=bc.dir, in_ctr=bc.in_ctr, in_w=bc.in_w, out_ctr=bc.out_ctr, out_w=bc.out_w,
@@ -311,13 +295,11 @@ def _ports_for_grid(bc_a: PartialBCConfig, bc_b: PartialBCConfig) -> tuple[dict[
         return row
     return _one(bc_a), _one(bc_b)
 
-
 def inspect_port_wall_refine(
     lengths: tuple[float, float, float],
     counts: tuple[int, int, int],
     ports: Sequence[Mapping[str, Any]],
 ) -> dict[str, Any]:
-    """Check 3D port_wall_refine first-cell ratio and cell stretch ratio on each axis."""
     min_counts = port_wall_min_counts(lengths, ports)
     probe_counts = tuple(max(c, m) for c, m in zip(counts, min_counts))
     widths = build_port_wall_grid(lengths, probe_counts, ports)
@@ -348,7 +330,6 @@ def inspect_port_wall_refine(
         'warnings': warnings_list,
     }
 
-
 def _refine_grid_counts(
     coarse: tuple[int, int, int],
     lengths: tuple[float, float, float],
@@ -358,7 +339,6 @@ def _refine_grid_counts(
     port_wall_refine: bool,
     fine_budget: int,
 ) -> tuple[int, int, int]:
-    """Select a fine grid strictly finer than coarse in every direction within the cell budget."""
     min_fine = tuple(c + 1 for c in coarse)
     if port_wall_refine:
         mins = port_wall_min_counts(lengths, ports)
@@ -376,7 +356,6 @@ def _refine_grid_counts(
             and math.prod(suggested) >= 2 * math.prod(coarse)
             and all(f > c for f, c in zip(suggested, coarse))):
         return suggested
-    # Scale up proportionally while preserving strict refinement in every axis and fine_budget.
     scale = (fine_budget / max(math.prod(coarse), 1)) ** (1.0 / 3.0)
     scale = min(scale, 2.0)
     fine = tuple(max(mf, int(round(c * scale))) for c, mf in zip(coarse, min_fine))
@@ -396,7 +375,6 @@ def _refine_grid_counts(
     _validate_strict_refinement(coarse, fine)
     return fine[0], fine[1], fine[2]
 
-
 def select_verification_grids(
     L_dom: float,
     H_dom: float,
@@ -412,7 +390,6 @@ def select_verification_grids(
     fine_max_cells: int | None = None,
     require_fine: bool = True,
 ) -> dict[str, Any]:
-    """Select coarse (and optionally fine) 3D verification grids and inspect port_wall_refine ratios."""
     if port_wall_refine not in ('auto', True, False):
         raise ValueError("port_wall_refine must be 'auto', True, or False")
     lengths = (float(L_dom), float(H_dom), float(Lz))
@@ -529,16 +506,13 @@ def select_verification_grids(
         'port_wall_refine_check': pwr_check,
     }
 
-
 def select_top_k_candidates(designs: Sequence[Design], top_k: int = DEFAULT_TOP_K) -> list[Design]:
-    """Select up to top_k feasible Quick Design candidates deterministically by volume, weight, and name."""
     k = _validate_positive_int(top_k, 'top_k', minimum=1)
     feasible = [item for item in designs if getattr(item, 'feasible', False)]
     feasible.sort(key=lambda d: (
         d.V, d.weight, cid(d), d.topo, d.l, d.t, d.arrangement, d.s, d.Lx, getattr(d, 'height', 0.0),
     ))
     return feasible[:k]
-
 
 def build_3d_config(
     design: Design,
@@ -550,7 +524,6 @@ def build_3d_config(
     k_s: float = K_STEEL,
     df_mode: str = 'cfd_smooth',
 ) -> ComputeConfig:
-    """Build a 3D ComputeConfig for one (Design, DesignCase) pair with hot->A and cold->B."""
     template = normalize_port_template(port_template)
     _validate_df_mode_and_ports(df_mode, template, [case])
     if not (math.isfinite(case.T_in_h) and math.isfinite(case.T_in_c) and case.T_in_h > case.T_in_c):
@@ -589,7 +562,6 @@ def build_3d_config(
         df_mode=df_mode,
     )
 
-
 def _extract_optional_metric(metrics: Mapping[str, Any], name: str) -> tuple[float | None, str | None]:
     item = metrics.get(name)
     if item is None:
@@ -598,9 +570,7 @@ def _extract_optional_metric(metrics: Mapping[str, Any], name: str) -> tuple[flo
         return None, f'{item.status}: {item.reason}'
     return float(item.value), None
 
-
 def _evaluate_constraints(case: DesignCase, metrics_map: Mapping[str, float], converged: bool) -> dict[str, Any]:
-    """Re-evaluate all original Quick Design constraints on 3D metrics."""
     violations: list[str] = []
     if not converged:
         violations.append('not_converged')
@@ -675,14 +645,12 @@ def _evaluate_constraints(case: DesignCase, metrics_map: Mapping[str, float], co
         'violations': violations,
     }
 
-
 def _evaluate_partial_constraints(
     case: DesignCase,
     extracted: Mapping[str, float | None],
     converged: bool,
     missing_metrics: Mapping[str, str],
 ) -> dict[str, Any]:
-    """Evaluate every original constraint whose inputs are available; row remains failed."""
     violations: list[str] = []
     margins: list[float] = []
     if not converged:
@@ -771,7 +739,6 @@ def _evaluate_partial_constraints(
         'violations': violations,
     }
 
-
 def _failure_kind_for(stage: str, error: Exception) -> str:
     if isinstance(error, ChokedFlowError):
         return 'choked_flow'
@@ -780,7 +747,6 @@ def _failure_kind_for(stage: str, error: Exception) -> str:
     if stage == 'prepare':
         return 'preparation'
     return 'other'
-
 
 def evaluate_3d_condition(
     design: Design,
@@ -798,7 +764,6 @@ def evaluate_3d_condition(
     control: RunControl | None = None,
     artifact_dir: str | Path | None = None,
 ) -> dict[str, Any]:
-    """Prepare, solve, and evaluate one 3D condition while conserving prescribed mass flows."""
     control = RunControl() if control is None else control
     control.check_cancelled()
     _validate_low_re_corner_policy(allow_low_re_corners, max_low_re_heat_share)
@@ -1087,7 +1052,6 @@ def evaluate_3d_condition(
         'artifacts': saved_files,
     }
 
-
 def _candidate_rank_key(entry: Mapping[str, Any]) -> tuple[Any, ...]:
     coarse = entry['coarse_summary']
     tier = 0 if coarse['formal_eligible'] else 1 if coarse['exploration_eligible'] else 2
@@ -1099,7 +1063,6 @@ def _candidate_rank_key(entry: Mapping[str, Any]) -> tuple[Any, ...]:
         entry['config_id'],
         margin_key,
     )
-
 
 def _approx_summary_for(design: Design) -> dict[str, Any]:
     return {
@@ -1132,7 +1095,6 @@ def _approx_summary_for(design: Design) -> dict[str, Any]:
         ],
     }
 
-
 def verify_candidates_3d(
     designs: Sequence[Design],
     cases: Sequence[DesignCase],
@@ -1158,7 +1120,6 @@ def verify_candidates_3d(
     control: RunControl | None = None,
     artifact_dir: str | Path | None = None,
 ) -> dict[str, Any]:
-    """Run coarse 3D verification on top-K candidates, rerank, and fine-grid check the shortlist."""
     t_total_start = perf_counter()
     validate_design_cases(cases)
     _validate_unique_case_ids(cases)
@@ -1185,8 +1146,6 @@ def verify_candidates_3d(
             f'coarse_grid {explicit_coarse} ({math.prod(explicit_coarse)} cells) exceeds '
             f'coarse_max_cells={coarse_max_cells}'
         )
-    # R3-01: When fine_check is enabled, validate fine-grid parameter types, lower limits,
-    # and global contradictions before running any coarse solves.
     if fine_check:
         explicit_fine = _validate_grid_tuple(fine_grid, 'fine_grid')
         if fine_max_cells is not None:
@@ -1245,8 +1204,6 @@ def verify_candidates_3d(
         bc_a, bc_b = _build_port_bcs(design.arrangement, L_dom, H_dom, Lz, template)
         ports = _ports_for_grid(bc_a, bc_b)
         D_h = float(tpms_geometry(design.topo, design.l, design.t, k_s)['D_h'])
-        # R2-03: Select only the coarse grid before coarse evaluation and ranking;
-        # fine-grid selection and fine_max_cells apply only to shortlisted candidates when fine_check=True.
         grid_plan = select_verification_grids(
             L_dom, H_dom, Lz, D_h, ports,
             port_template_kind=template['kind'],
@@ -1315,7 +1272,6 @@ def verify_candidates_3d(
             '_ports': ports,
         })
 
-    # R1-05, R2-01, R3-02: Shared per-side drag-source check across ALL condition rows.
     all_coarse_rows = [row for entry in entries for row in entry['coarse_conditions']]
     _study_merged, study_drag_sources, drag_basis_consistent, study_drag_signatures = (
         _collect_per_side_drag_sources(all_coarse_rows)
@@ -1328,7 +1284,6 @@ def verify_candidates_3d(
             cs['exploration_eligible'] = False
             cs['unapproved_rejects'] = list(dict.fromkeys([*cs['unapproved_rejects'], mismatch_note]))
 
-    # Re-rank candidates by 3D coarse results: formal-eligible -> exploration-eligible -> rejected, then min-V.
     entries.sort(key=_candidate_rank_key)
     for rank, entry in enumerate(entries, start=1):
         entry['rank_3d'] = rank
@@ -1366,9 +1321,6 @@ def verify_candidates_3d(
                 entry['fine_check_status'] = 'not_checked_budget'
                 continue
             control.check_cancelled()
-            # R2-03 & R3-01: Resolve fine grid per shortlisted candidate; a globally valid
-            # fine_grid or fine_max_cells that is incompatible with this candidate keeps its
-            # coarse results and exact reason, then continues with remaining candidates.
             try:
                 fine_plan = select_verification_grids(
                     *entry['_lengths'], entry['_D_h'], entry['_ports'],
@@ -1430,8 +1382,6 @@ def verify_candidates_3d(
             )
             entry['fine_flip_reasons'] = flip_reasons
 
-            # R1-03: Any constraint, eligibility (either direction), drag-source, or grid-diff flip
-            # removes the candidate from final recommendation; check the next shortlisted candidate.
             if flip_reasons:
                 entry['fine_check_status'] = 'flipped'
                 entry['track'] = 'none'
@@ -1516,7 +1466,6 @@ def verify_candidates_3d(
         'elapsed_s': perf_counter() - t_total_start,
     }
 
-
 def measure_three_grid_levels(
     design: Design,
     case: DesignCase,
@@ -1530,7 +1479,6 @@ def measure_three_grid_levels(
     max_low_re_heat_share: float = DEFAULT_MAX_LOW_RE_HEAT_SHARE,
     control: RunControl | None = None,
 ) -> dict[str, Any]:
-    """Measure at least three distinct valid grid levels and compare each to the finest level."""
     template = normalize_port_template(port_template)
     _validate_df_mode_and_ports(df_mode, template, [case])
     _validate_low_re_corner_policy(allow_low_re_corners, max_low_re_heat_share)

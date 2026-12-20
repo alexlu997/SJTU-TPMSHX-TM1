@@ -1,4 +1,3 @@
-"""Physical ports retain their declared meaning in the selected solver image."""
 import shutil
 from pathlib import Path
 
@@ -10,14 +9,12 @@ from tests.python.result_balance_reference import assert_physical_ports
 from tm1.run_control import module_ports
 from tm1.solvers.physical_ledger import ports_complete
 
-
 @pytest.mark.parametrize('dimension,direction', [(d, side) for d in (2, 3) for side in range(2*d)])
 def test_actual_boundary_mass_requires_open_prescribed_ports(dimension, direction, monkeypatch):
     selected = library_path()
     monkeypatch.setenv('TPMSHX_NATIVE_SOLVER_EXTENSION', str(selected))
     monkeypatch.setenv('TPMSHX_RESULT_EXTENSION', '/missing/result')
     assert_physical_ports(ports_complete, dimension, direction)
-
 
 def test_standalone_uses_published_solver_and_reports_invalid_selection(tmp_path, monkeypatch):
     selected = library_path().resolve()

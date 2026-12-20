@@ -1,4 +1,3 @@
-"""Map archived module results to the existing application display contract."""
 from collections.abc import Callable
 from dataclasses import asdict
 
@@ -17,19 +16,15 @@ _RESIDUAL_METRICS = ('Q_A', 'Q_B', 'energy_imbalance_rel',
                      'mass_imbalance_rel_A', 'mass_imbalance_rel_B',
                      'Q_richardson_A', 'Q_richardson_B')
 
-
 def compute_result(config: ComputeConfig, *, control: RunControl = RunControl(),
                    progress_cb: Callable[[int], None] | None = None) -> ComputeResult:
-    """Run the common workflow and map its evidence for application consumers."""
     from tm1.compute import compute
     _, result, performance = compute(config, control=control, progress_cb=progress_cb)
     display = to_compute_result(result, performance)
     control.check_cancelled()
     return display
 
-
 def validate_result_metrics(record, performance):
-    """Check the saved source identity, heat unit and metric definition versions."""
     if performance.source_result_id != record.result_id:
         raise ValueError('performance belongs to another result')
     dimension = record.grid['dimension']
@@ -44,9 +39,7 @@ def validate_result_metrics(record, performance):
             raise ValueError(f're-evaluate native results before displaying the current {name} definition')
     return unit
 
-
 def _assemble_compute_result(record, performance, fields):
-    """Build one ComputeResult from the field and performance records."""
     if record.run_status.get('execution') != 'completed' and performance.source_result_id == record.result_id:
         raise ValueError('application display requires a completed result')
     unit = validate_result_metrics(record, performance)
@@ -145,9 +138,7 @@ def _assemble_compute_result(record, performance, fields):
         warnings=warnings, extrap_reasons=list(parameters['extrap_reasons']),
         diagnostics=diagnostics, metadata=metadata)
 
-
 def extract_display_fields(result):
-    """Extract the mutable application display field arrays from one validated FieldResult."""
     dimension = result.grid['dimension']
     f = result.fields
     fields = {name: mutable_data(f[name]) for name in ('Ta', 'Tb', 'Ts')}
@@ -174,12 +165,8 @@ def extract_display_fields(result):
         raise ValueError(f'unsupported result dimension: {dimension}')
     return fields
 
-
 def to_compute_result(result, performance):
-    """No solve, preparation or metric reduction; use this run's archived data."""
     return _assemble_compute_result(result, performance, extract_display_fields(result))
 
-
 def to_compute_result_header(header, performance):
-    """Map a validated ResultHeader and PerformanceResult without loading field arrays."""
     return _assemble_compute_result(header, performance, {})

@@ -1,4 +1,3 @@
-"""Build unified 2D/3D fluid, model, and port sections in Style P2."""
 from __future__ import annotations
 
 from PySide6.QtCore import QSignalBlocker, Qt
@@ -30,9 +29,7 @@ _DIR_ITEMS = [
     "−z  后 → 前 (3D)",
 ]
 
-
 def sync_direction_items(window, is_3d: bool) -> None:
-    """Expose 4 planar directions in 2D and all 6 directions in 3D."""
     items = _DIR_ITEMS if is_3d else _DIR_ITEMS[:4]
     for side, fallback in (("A", 0), ("B", 3)):
         combo = getattr(window, f"combo_dir{side}", None)
@@ -47,9 +44,7 @@ def sync_direction_items(window, is_3d: bool) -> None:
         if next_idx != current and hasattr(window, "_on_dir_changed"):
             window._on_dir_changed()
 
-
 def refresh_fluid_model_visibility(window):
-    """Show sCO2 and CO2 model notes when selected; never clear saved values."""
     relevant = (
         window.combo_fluidA.currentIndex() == 2
         or window.combo_fluidB.currentIndex() == 2
@@ -60,9 +55,7 @@ def refresh_fluid_model_visibility(window):
         any(combo.currentIndex() == 3 for combo in (window.combo_fluidA, window.combo_fluidB))
     )
 
-
 def refresh_inlet_mode(window, side):
-    """Switch velocity vs mass-flow editability on one side."""
     from .window_config import mass_flow_active
 
     active = mass_flow_active(window, side)
@@ -75,7 +68,6 @@ def refresh_inlet_mode(window, side):
     clean_label, _ = _split_trailing_unit(label)
     getattr(window, "_lbl_u" + side).setText(clean_label)
     window._kick_badge_timer()
-
 
 def _make_band_grid(
     title: str,
@@ -103,9 +95,7 @@ def _make_band_grid(
     band.set_body(body)
     return grid, band
 
-
 def _build_pipe_section(window, lay, side, *, combo_style, dir_index):
-    """Build compact paired center/width port rows; flow direction updates axis labels."""
     from .field_factory import default_factory
 
     f = default_factory()
@@ -160,9 +150,7 @@ def _build_pipe_section(window, lay, side, *, combo_style, dir_index):
     combo.setToolTip("入口速度在指定几何开口内均匀施加；开口外为壁面。")
     lay.addWidget(sec)
 
-
 def _build_fluid_io_rows(window, g, side, t):
-    """Build fluid state inputs and collapsible property preview for one side."""
     from .field_factory import default_factory
 
     f = default_factory()
@@ -209,9 +197,7 @@ def _build_fluid_io_rows(window, g, side, t):
     setattr(window, f"_v_dPL{s}", f.res_row(gd, 3, "d<i>P</i>/d<i>L</i> [Pa/m]"))
     g.addWidget(computed, 6, 0, 1, 2)
 
-
 def build_fluid_sections(window, lay):
-    """Build solver-model bands and the unified [流体 A | 流体 B] boundary panel."""
     from .field_factory import default_factory
 
     f = default_factory()
@@ -219,7 +205,6 @@ def build_fluid_sections(window, lay):
     theme = get_theme()
     combo_qss = t.style("COMBO")
 
-    # Darcy-Forchheimer model band (placed in 求解 tab)
     g_method, method_section = _make_band_grid("Darcy–Forchheimer 求解方法")
     window._ia_sections["df_method"] = method_section
     window.combo_df_mode = QComboBox()
@@ -243,7 +228,6 @@ def build_fluid_sections(window, lay):
     g_method.addWidget(window._co2_fixed_notice, 1, 0, 1, 2)
     lay.addWidget(method_section)
 
-    # sCO2 Nu model band (placed in 求解 tab)
     g_nu, nu_section = _make_band_grid("sCO₂ Nu 换热模型")
     window._ia_sections["sco2_nu"] = nu_section
     window.combo_sco2_nu_mode = QComboBox()
@@ -267,7 +251,6 @@ def build_fluid_sections(window, lay):
     f.add_row(g_nu, 3, "来源", window.lbl_sco2_nu_parameters)
     lay.addWidget(nu_section)
 
-    # Unified [流体 A | 流体 B] boundary panel for both 2D and 3D
     boundary_host = QWidget()
     boundary_host.setStyleSheet("background: transparent;")
     b_lay = QVBoxLayout(boundary_host)

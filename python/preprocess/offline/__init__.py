@@ -1,4 +1,3 @@
-"""Explicit offline cleaning and calibration; ordinary Case preparation is separate."""
 from .load_data import load_all as load_experiments
 from .load_sco2_cfd import load_core, load_segments
 from .load_water_cfd import load_water

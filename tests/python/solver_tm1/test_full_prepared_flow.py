@@ -1,4 +1,3 @@
-"""Native SIMPLE consumes frozen drag, even under receiver overrides."""
 from dataclasses import replace
 import numpy as np
 import pytest
@@ -7,7 +6,6 @@ from tm1.preprocess.api import prepare_case
 from tm1.run_control.module_ports import resolve_control
 from tm1.solvers import full_2d
 from tests.python.integration_tm1.integration_support import baseline_config
-
 
 def test_full_prepared_flow_consumes_drag_without_prediction(monkeypatch):
     from tm1.physical_models.df_surrogate import predict
@@ -28,7 +26,6 @@ def test_full_prepared_flow_consumes_drag_without_prediction(monkeypatch):
     control = resolve_control(RunControl(residual=lambda *row: residuals.append(row)))
     states = []
     result = full_2d.run_case(case, control, checkpoint=states.append)
-    # The last saved boundary holds the inputs and the completed flow grids.
     state = states[-1]
     for index, side in enumerate('AB'):
         flow = case.parameters['flow_inputs'][side]

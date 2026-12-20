@@ -1,4 +1,3 @@
-"""Versioned JSON data tree plus typed native HDF5 arrays, without pickle."""
 from collections.abc import Callable, Mapping
 from dataclasses import dataclass, fields
 import base64
@@ -15,14 +14,11 @@ import numpy as np
 from tm1.data_types.case_data import SCHEMA_VERSION
 from tm1.data_types.model_refs import ModelRef, freeze_mapping
 
-
 @dataclass(frozen=True)
 class ArrayDescriptor:
-    """Validated shape and dtype metadata for an unloaded HDF5 array dataset."""
 
     shape: tuple[int, ...]
     dtype: np.dtype[Any]
-
 
 def _encode(value, arrays):
     if isinstance(value, np.ndarray):
@@ -45,7 +41,6 @@ def _encode(value, arrays):
         return value
     raise TypeError(f'unsupported persistent data: {type(value).__name__}')
 
-
 def _arrays_group(source, state, h5py):
     if 'arrays_group' not in state:
         if not isinstance(source.get('arrays', getlink=True), h5py.HardLink):
@@ -55,7 +50,6 @@ def _arrays_group(source, state, h5py):
             raise ValueError('external or symbolic HDF5 resources are unsupported')
         state['arrays_group'] = group
     return state['arrays_group']
-
 
 def _validate_array_dataset(value, source, state, h5py):
     name = value['array']
@@ -73,7 +67,6 @@ def _validate_array_dataset(value, source, state, h5py):
     if dataset.dtype.str != value['dtype'] or list(dataset.shape) != value['shape']:
         raise ValueError('array dtype or shape disagrees with its descriptor')
     return dataset
-
 
 def _decode(value, source, *, load_array: Callable[[tuple[str | int, ...]], bool] | None = None,
             path: tuple[str | int, ...] = (), state: dict[str, Any] | None = None):
@@ -100,7 +93,6 @@ def _decode(value, source, *, load_array: Callable[[tuple[str | int, ...]], bool
         args = {key: _decode(item, source, load_array=None if include_parameters else load_array,
                              path=(*path, key), state=state) for key, item in value['model_ref'].items()}
         if not include_parameters:
-            # Check the stored parameter types and dataset declarations without reading their arrays.
             freeze_mapping(args.pop('parameters', {}), freeze=False, preserved_types=(ArrayDescriptor,))
         return ModelRef(**args)
     if set(value) == {'bytes'}:
@@ -108,7 +100,6 @@ def _decode(value, source, *, load_array: Callable[[tuple[str | int, ...]], bool
     if set(value) == {'nonfinite'} and value['nonfinite'] in ('nan', '+inf', '-inf'):
         return float(value['nonfinite'])
     raise ValueError('unknown encoded data node')
-
 
 def _open_descriptor(source, kind):
     import h5py
@@ -122,7 +113,6 @@ def _open_descriptor(source, kind):
     if dataset.is_virtual or dataset.external:
         raise ValueError('external dataset storage is unsupported')
     return json.loads(dataset.asstr()[()])
-
 
 def write_record(path, record, kind):
     import h5py
@@ -146,10 +136,8 @@ def write_record(path, record, kind):
             os.unlink(temporary)
     return path
 
-
 def read_record_selection(path, record_type, kind, *, load_array: Callable[[tuple[str | int, ...]], bool],
                           include_model_parameters: bool = True):
-    """Validate an HDF5 record tree and read bytes only for selected array paths."""
     import h5py
     with h5py.File(path, 'r') as source:
         descriptor = _open_descriptor(source, kind)
@@ -159,7 +147,6 @@ def read_record_selection(path, record_type, kind, *, load_array: Callable[[tupl
     if not isinstance(data, dict) or set(data) != expected:
         raise ValueError('record fields are missing or unknown')
     return data
-
 
 def read_record(path, record_type, kind):
     import h5py

@@ -1,4 +1,3 @@
-"""Associate a native run with its input, checkpoints, runtime and results."""
 from contextlib import ExitStack
 from dataclasses import replace
 from datetime import datetime, timezone
@@ -29,22 +28,17 @@ from tm1.preprocess.api import prepare_case
 from tm1.solvers.api import run_case
 from tm1.compute import compute
 
-
 def read_run_header(path):
-    """Read the run identity and state before opening any companion file."""
     record = read_json(path)
     if path.name != 'run.json' or not isinstance(record, dict) or record.get('format') != 'native_run_v1':
         raise ValueError('unsupported saved run format')
     return record
 
-
 def check_run_case(record, case_id):
     if record.get('case_id') != case_id:
         raise ValueError('saved run and prepared-case identity differ')
 
-
 def read_run_checkpoint(path):
-    """Read a project checkpoint and its local prepared input after relocation."""
     path = Path(path).resolve(strict=True)
     if path.name != 'checkpoint.h5':
         raise ValueError('select checkpoint.h5 from a saved run directory')
@@ -57,20 +51,16 @@ def read_run_checkpoint(path):
         raise ValueError('saved run and checkpoint dimensions differ')
     return saved, case, record
 
-
 def compute_run(config, directory, *, checkpoint_interval_s, case_id=None,
                 control=RunControl(), progress_cb=None, pause_check=None, gui_provenance=None, context=None):
-    """Start a native calculation in a new directory and save safe boundaries."""
     control.check_cancelled()
     return _execute(config, directory, checkpoint_interval_s=checkpoint_interval_s,
         case_id=case_id or str(uuid4()), control=control, progress_cb=progress_cb,
         pause_check=pause_check, gui_provenance=gui_provenance, context=context)
 
-
 def compute_prepared_run(case, directory, *, checkpoint_interval_s,
                          control=RunControl(), progress_cb=None, pause_check=None, evaluate=None,
                          mid_solve_checkpoint=True):
-    """Save and solve the supplied prepared input without preparing it again."""
     control.check_cancelled()
     config = ComputeConfig.from_dict(mutable_data(case.config_snapshot), prepared_grid=True)
     return _execute(config, directory, checkpoint_interval_s=checkpoint_interval_s,
@@ -78,10 +68,8 @@ def compute_prepared_run(case, directory, *, checkpoint_interval_s,
         pause_check=pause_check, gui_provenance=None, saved_case=case, evaluate=evaluate,
         mid_solve_checkpoint=mid_solve_checkpoint)
 
-
 def resume_run(checkpoint_file, directory, *, checkpoint_interval_s=None, resumed_from=None,
                control=RunControl(), progress_cb=None, pause_check=None, evaluate=None, context=None):
-    """Continue the saved input in a new directory; retain the source run."""
     control.check_cancelled()
     saved, case, record = read_run_checkpoint(checkpoint_file)
     config = ComputeConfig.from_dict(mutable_data(case.config_snapshot), prepared_grid=True)
@@ -90,18 +78,15 @@ def resume_run(checkpoint_file, directory, *, checkpoint_interval_s=None, resume
         gui_provenance=record.get('gui_provenance'), resumed_from=resumed_from, context=context,
         control=control, progress_cb=progress_cb, pause_check=pause_check, evaluate=evaluate)
 
-
 def resume_loaded_run(checkpoint_file, saved, case, config, directory, *, checkpoint_interval_s,
                       gui_provenance, control, progress_cb, pause_check, evaluate=None,
                       resumed_from=None, context=None):
-    """Use the checkpoint and configuration already read from the selected run."""
     control.check_cancelled()
     return _execute(config, directory, checkpoint_interval_s=checkpoint_interval_s,
         case_id=case.case_id, control=control, progress_cb=progress_cb,
         pause_check=pause_check, gui_provenance=gui_provenance,
         saved_case=case, saved_state=saved.native_state,
         resumed_from=str(Path(resumed_from or checkpoint_file).resolve()), evaluate=evaluate, context=context)
-
 
 def _execute(config, directory, *, checkpoint_interval_s, case_id, control, progress_cb,
              pause_check, gui_provenance, saved_case=None, saved_state=None, resumed_from=None, evaluate=None,
@@ -132,13 +117,11 @@ def _execute(config, directory, *, checkpoint_interval_s, case_id, control, prog
                                pause_check, gui_provenance, saved_case, saved_state, resumed_from, evaluate, library,
                                **extra)
 
-
 def _make_output(directory, *, new):
     try:
         directory.mkdir(parents=True, exist_ok=not new)
     except FileExistsError as error:
         raise OutputDirectoryBusy(f'output directory is in use: {directory}') from error
-
 
 def _execute_locked(config, directory, checkpoint_interval_s, case_id, control, progress_cb,
                     pause_check, gui_provenance, saved_case, saved_state, resumed_from, evaluate, library,
@@ -177,7 +160,6 @@ def _execute_locked(config, directory, checkpoint_interval_s, case_id, control, 
             started = perf_counter()
             saved = SolverCheckpoint(str(directory / 'case.h5'), case.case_id, case.model_refs,
                 state, f"full_{case.grid['dimension']}d_continuation_v1")
-            # The checkpoint stores numerical controls resolved by the native owner.
             controls = {name.removeprefix('control.'): value if isinstance(value, str) else value.item()
                         for name, value in state.items() if name.startswith('control.') and
                         (isinstance(value, str) or value.size == 1)}
@@ -254,11 +236,9 @@ def _execute_locked(config, directory, checkpoint_interval_s, case_id, control, 
             error.add_note(f'Could not record run status: {save_error}')
         raise
 
-
 RUN_FILES = {'case_manifest': 'case.yaml', 'case': 'case.h5', 'result': 'results.h5', 'metrics': 'metrics.json',
              'run': 'run.json', 'checkpoint': 'checkpoint.h5', 'failed_result': 'failed-result.h5'}
 CORE_METRICS = ('Q', 'dP_A', 'dP_B', 'T_out_A', 'T_out_B')
-
 
 def _run_outputs(context, roles):
     directory = context.output_directory
@@ -266,14 +246,11 @@ def _run_outputs(context, roles):
         return {}
     return {role: str(directory / RUN_FILES[role]) for role in roles if (directory / RUN_FILES[role]).is_file()}
 
-
 def full(args, context):
     return _run_route(args, context, resume=False)
 
-
 def resume(args, context):
     return _run_route(args, context, resume=True)
-
 
 def _run_route(args, context, *, resume):
     directory = Path(args['output_dir']).resolve()
@@ -331,9 +308,7 @@ def _run_route(args, context, *, resume):
                               details=dict(type=type(error).__name__, notes=getattr(error, '__notes__', [])))
         return dict(state='failed', outputs=_run_outputs(context, ('run', 'failed_result')), summary={}, error=diagnostic)
 
-
 def read_run_record(path):
-    """Read the owner files. Take checkpoint identity and phase from its saved bytes."""
     from tm1.file_io.case_io import load_case
     path = Path(path)
     if path.name == 'checkpoint.h5':

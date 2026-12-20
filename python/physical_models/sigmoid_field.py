@@ -1,14 +1,3 @@
-"""
-sigmoid_field.py — Continuous L(x,y) and t(x,y) fields via Sigmoid interpolation
-
-Replaces discrete zone assignment with smooth parameter fields.
-Control points from the 3×3 inlet/outlet zones + uniform zone are
-interpolated using sequential sigmoid paint-over blending.
-
-Includes a precomputed geometry lookup table (LUT) for fast per-cell
-evaluation of epsilon(L,t) and A_0(L,t).
-"""
-
 import os
 import time
 from pathlib import Path
@@ -29,22 +18,13 @@ from tm1.run_control.logutil import get_logger
 
 _log = get_logger(__name__)
 
-
 # ── Sigmoid basis ────────────────────────────────────────────
 
 def _sigmoid(x, center, width):
-    """Call the native float64 sigmoid."""
     return _native_sigmoid.values(x, center, width)
 
-
 def _blend_1d(x, boundaries, values, width):
-    """Sequential paint-over sigmoid blend along 1D axis.
-
-    boundaries: N-1 transition points between N regions
-    values: list of N value arrays (same shape as x)
-    """
     return _native_sigmoid.blend(x, boundaries, values, width)
-
 
 # ── 2D Sigmoid field construction ────────────────────────────
 
@@ -52,22 +32,6 @@ def sigmoid_field_2d(XF, YF,
                      ctrl_inlet, ctrl_outlet, val_uniform,
                      y_trans_in, y_trans_out,
                      width_x=0.05, width_y=0.02):
-    """Build a smooth 2D field from zone control point values.
-
-    Parameters
-    ----------
-    XF, YF : 2D arrays (Nx, Ny) — fractional cell centre coordinates [0,1]
-    ctrl_inlet : (3, 3) array — values at inlet zone control points [row][col]
-                 row 0 = bottom (y=0), col 0 = left (x=0)
-    ctrl_outlet : (3, 3) array — values at outlet zone control points
-    val_uniform : scalar — uniform zone value
-    y_trans_in, y_trans_out : float — fractional transition region sizes
-    width_x, width_y : float — sigmoid transition widths
-
-    Returns
-    -------
-    field : 2D array (Nx, Ny) — smoothly interpolated values
-    """
     y_in = _native_sigmoid._scalar(y_trans_in)
     y_out = _native_sigmoid._scalar(y_trans_out)
     dy_in = y_in / 3.0
@@ -84,14 +48,12 @@ def sigmoid_field_2d(XF, YF,
     return _native_sigmoid.field(XF, YF, ctrl_inlet, ctrl_outlet, val_uniform,
                                  y_bounds, width_x, width_y)
 
-
 # ── Geometry Lookup Table ────────────────────────────────────
 
 def _path(topology, resolution, axes, directory=None):
     if directory is None:
         directory = Path(os.environ.get('XDG_CACHE_HOME') or Path.home() / '.cache') / 'tm1' / 'geometry'
     return Path(directory) / f'lut_{topology}_{len(axes[0])}x{len(axes[1])}_N{resolution}.npz'
-
 
 def _read_table(path, topology, resolution, axes):
     try:
@@ -111,7 +73,6 @@ def _read_table(path, topology, resolution, axes):
         return None
     return None
 
-
 # Windows renames onto an existing file only when no other handle holds it without delete
 # sharing. A concurrent publisher's rename or a reader's open handle makes the replace fail
 # with ERROR_ACCESS_DENIED (5) or ERROR_SHARING_VIOLATION (32). These handles are short.
@@ -119,7 +80,6 @@ def _read_table(path, topology, resolution, axes):
 _REPLACE_BLOCKED = (5, 32)
 _REPLACE_ATTEMPTS = 20
 _REPLACE_DELAY = 0.01
-
 
 def _replace_table(temporary, path, topology, resolution, axes, tables):
     for attempt in range(_REPLACE_ATTEMPTS):
@@ -139,7 +99,6 @@ def _replace_table(temporary, path, topology, resolution, axes, tables):
                 raise
             time.sleep(_REPLACE_DELAY)
 
-
 def _write_table(path, topology, resolution, axes, tables):
     path.parent.mkdir(parents=True, exist_ok=True)
     with NamedTemporaryFile(dir=path.parent, suffix='.npz', delete=False) as stream:
@@ -154,7 +113,6 @@ def _write_table(path, topology, resolution, axes, tables):
         finally:
             stream.close()
             temporary.unlink(missing_ok=True)
-
 
 def _file_table(topology, resolution, axes, path, *, image, private, direct=False):
     _, descending = _native_lut._normalized_axes(axes)
@@ -178,12 +136,9 @@ def _file_table(topology, resolution, axes, path, *, image, private, direct=Fals
         table.close()
         raise
 
-
 def load_default_table(topology, resolution, lengths, walls, image):
-    """Load the default NPZ after preparation reaches its first table miss."""
     axes = lengths, walls
     return _file_table(topology, resolution, axes, _path(topology, resolution, axes), image=image, private=False)
-
 
 def _normalize_range(bounds):
     reject_boolean(bounds)
@@ -195,16 +150,13 @@ def _normalize_range(bounds):
         reject_boolean(item)
     return items
 
-
 def _normalize_lut_inputs(L_range=TRAIN_L, t_range=TRAIN_T, n_L=41, n_t=31, N=256):
     reject_boolean(N)
     reject_boolean(n_L)
     reject_boolean(n_t)
     return _normalize_range(L_range), _normalize_range(t_range)
 
-
 class GeometryLUT:
-    """Interpolate porosity and area density on the selected cell and wall axes."""
 
     def __init__(self, tpms_type, L_range=TRAIN_L, t_range=TRAIN_T,
                  n_L=41, n_t=31, N=256, cache_dir=None):
@@ -248,7 +200,6 @@ class GeometryLUT:
         object.__setattr__(self, name, value)
 
     def bind_tables(self):
-        """Capture the current private axes and values for interpolation."""
         if 'eps_table' not in self.__dict__:
             self._detach()
             return
@@ -259,18 +210,14 @@ class GeometryLUT:
         return self._native_lut.preparation_arrays()
 
     def query(self, L_arr, t_arr):
-        """Return the porosity and area density with the shape of the cell lengths."""
         shape = L_arr.shape
         epsilon, area = self._native_lut.query(L_arr.ravel(), t_arr.ravel())
         return epsilon.reshape(shape), area.reshape(shape)
 
-
 _facades = WeakValueDictionary()
 _facade_lock = Lock()
 
-
 def get_geometry_lut(tpms_type, **kwargs):
-    """Reuse a live facade for the same image, directory and arguments."""
     normalized = dict(kwargs)
     for name in ('N', 'n_L', 'n_t'):
         if name in normalized:
@@ -290,7 +237,6 @@ def get_geometry_lut(tpms_type, **kwargs):
     with _facade_lock:
         return _facades.setdefault(key, created)
 
-
 # ── Main entry point ─────────────────────────────────────────
 
 def build_continuous_arrays(x, L0, t0, y_trans_inlet, y_trans_outlet,
@@ -302,26 +248,6 @@ def build_continuous_arrays(x, L0, t0, y_trans_inlet, y_trans_outlet,
                             fix_L=False, fix_t=False,
                             dx_arr=None, dy_arr=None,
                             allow_extrap=None, fluid_type='air', P_inB=None):
-    """Build per-cell property arrays from sigmoid-interpolated L(x,y), t(x,y).
-
-    AIR-ONLY: this builder hardcodes air ρ/μ/k/Nu (it predates the fluid
-    registry). Guarded — a non-air fluid_type raises rather than silently
-    using air properties (which would put h_v/K_ff off by 10-100×). Zoned/
-    graded sCO2/water support is a deferred item; use uniform geometry for
-    non-air fluids (the uniform path is per-fluid correct).
-
-    Parameters
-    ----------
-    x : (36,) array — decision variables [L1,t1,...,L18,t18]
-    L0, t0 : uniform zone parameters [mm]
-    lut : GeometryLUT instance
-    fix_L : if True, all L values fixed to L0 (optimize t only)
-    fix_t : if True, all t values fixed to t0 (optimize L only)
-
-    Returns
-    -------
-    dict with same keys as ZoneConfig.build_grid_arrays(), plus L_field, t_field
-    """
     geometry = build_continuous_geometry(
         x, L0, t0, y_trans_inlet, y_trans_outlet, Nx, Ny, L_domain, H_domain,
         tpms_type, k_s, lut, sigmoid_width_y, sigmoid_width_x, fix_L, fix_t,
@@ -329,13 +255,11 @@ def build_continuous_arrays(x, L0, t0, y_trans_inlet, y_trans_outlet,
     return _fluid_arrays_from_geometry(geometry, tpms_type, u_A, u_B, T_inA, T_inB,
                                       P_in=P_in, P_inB=P_inB, fluid_type=fluid_type)
 
-
 def build_continuous_geometry(x, L0, t0, y_trans_inlet, y_trans_outlet,
                               Nx, Ny, L_domain, H_domain, tpms_type, k_s, lut,
                               sigmoid_width_y=0.02, sigmoid_width_x=0.05,
                               fix_L=False, fix_t=False, dx_arr=None, dy_arr=None,
                               allow_extrap=None):
-    """Sample sigmoid geometry through the same LUT and clipping policy."""
     for value in (x, L0, t0):
         reject_boolean(value)
     # 1. Extract control point arrays from decision variables
@@ -367,7 +291,6 @@ def build_continuous_geometry(x, L0, t0, y_trans_inlet, y_trans_outlet,
 
     return _geometry_from_fields(L_field, t_field, tpms_type, k_s, lut,
                                  allow_extrap=allow_extrap, axis='continuous')
-
 
 def _geometry_from_fields(L_field, t_field, tpms_type, k_s, lut, *, allow_extrap, axis):
     # Clip to fit range — bypassed under allow_extrap so user can sweep
@@ -406,7 +329,6 @@ def _geometry_from_fields(L_field, t_field, tpms_type, k_s, lut, *, allow_extrap
         't_field': t_field,
         'axis': axis,
     }
-
 
 def _fluid_arrays_from_geometry(geometry, tpms_type, u_A, u_B, T_inA, T_inB, *,
                                 P_in, P_inB, fluid_type):

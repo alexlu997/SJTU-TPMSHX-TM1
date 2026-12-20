@@ -1,9 +1,6 @@
-"""Recover execution facts from full results without a native execution view."""
 from tm1.data_types.field_result import execution_record
 
-
 def full_execution_record(case, result, *, sides=None, thermal=None):
-    """Use returned evidence; requested settings do not prove execution."""
     metadata = result.metadata
     if thermal is None or sides is None:
         mode = thermal['thermal_mode'] if thermal is not None else metadata['thermal_mode']
@@ -33,7 +30,6 @@ def full_execution_record(case, result, *, sides=None, thermal=None):
     return execution_record(result.backend_id, result.backend_version, metadata, version='full_execution_v1',
                             dimension=case.grid['dimension'], roles=case.metadata['model_roles'],
                             sides=sides, thermal=thermal, evidence=states)
-
 
 def _execution_sides(case, result, mode, eos, integral, table, temperature):
     metadata = result.metadata

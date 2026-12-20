@@ -1,4 +1,3 @@
-"""Bind a saved Quick Design solve and detach its completed output."""
 import json
 from pathlib import Path
 import sys
@@ -13,13 +12,7 @@ from . import extensions
 from ._native_diagnostics import native_error
 from ._native_values import real_scalar
 
-
 def _model_text(refs, index, field, value):
-    """Return the text of one saved ModelRef field.
-
-    A value that is not text cannot identify a model. It gets the error that the native
-    model check gives for a wrong resource at the same position.
-    """
     if isinstance(value, str):
         return value
     from tm1.run_control.diagnostics import diagnosed
@@ -33,7 +26,6 @@ def _model_text(refs, index, field, value):
     else:
         message = 'quick-design fluid resource disagrees with operating point'
     raise diagnosed(ValueError(message), 'stage.invalid_input')
-
 
 def _quick_error(status, message, failure, shape):
     operation = 'tpmshx_run_quick_design_v3'
@@ -55,9 +47,7 @@ def _quick_error(status, message, failure, shape):
     problem.__cause__ = cause
     return problem
 
-
 _SIDE_VALUES = ('evaluation_temperature', 'rho', 'mu', 'k', 'cp', 'pr', 'reynolds', 'speed', 'hv', 'conductivity')
-
 
 def _direction(value):
     reject_boolean(value)
@@ -69,15 +59,12 @@ def _direction(value):
         raise ValueError('quick-design flow direction disagrees with arrangement')
     return direction
 
-
 def _iteration_size(value):
     if value > 2 * sys.maxsize + 1:
         raise ValueError('quick-design iteration budget exceeds native size_t')
 
-
 def _field(value):
     return np.require(reject_boolean(value), dtype=np.float64, requirements=['C', 'A'])
-
 
 def _ranges(run, index, side):
     rows = run.ranges(index, side)
@@ -90,9 +77,7 @@ def _ranges(run, index, side):
         records[key] = records[key].merged(record) if key in records else record
     return records
 
-
 class QuickSolver:
-    """Select the solver before the host reads a saved case."""
 
     def __init__(self, path):
         path = Path(path)

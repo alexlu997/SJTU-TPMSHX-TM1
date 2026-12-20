@@ -1,13 +1,7 @@
-"""Render cached 3D ComputeResult fields in PyVistaQt and 2D slice canvases.
-
-The display layer consumes SI fields and derives kPa/temperature display units
-without modifying solver output. Panel readiness is separate from data presence.
-"""
 from __future__ import annotations
 import numpy as np
 from matplotlib.ticker import ScalarFormatter
 
-# Theme — resolved at call time via get_theme() and resolve_cmap()
 from tm1.applications.gui.ui.theme import get_theme as _get_theme
 from tm1.applications.gui.ui.theme import resolve_cmap
 from .vis3d_constants import field_color_limits
@@ -33,10 +27,8 @@ _PANEL_TO_CANONICAL_3D = {
 }
 _FLUID_B_PANEL_KEYS = frozenset({'Tb', 'vmag_B', 'P_B_kPa'})
 
-
 def _has_field_3d(window, f, key) -> bool:
     return f.get(key) is not None or window.cache.has_field(key, '3d')
-
 
 def _field_3d(window, f, key):
     value = f.get(key)
@@ -44,28 +36,13 @@ def _field_3d(window, f, key):
         return value
     return window.cache.read_field(key, '3d')
 
-
 def finalize_plots_3d(window) -> bool:
-    """Populate the requested 3D panel from the accepted result.
-
-    Returns
-    -------
-    bool
-        True iff the embedded PyVistaQt panel was successfully populated.
-        False means the 3D solve completed but visualisation failed
-        (panel init exception, ``set_fields`` exception, or offscreen
-        mode without a panel). The caller should NOT auto-switch to the
-        3D tab in that case.
-
-    """
     res = window.cache.get_result('3d')
     if res is None:
         _log.warning("[3D vis] no cached 3D result — solver produced no "
                      "stashed ComputeResult; nothing to visualise.")
         return False
-    # Arrays stay in SI units; display pressure is converted to kPa here.
     f = res.fields
-    # Skeleton placeholder retires once real 3D data lands.
     sk = getattr(window, '_3d_skeleton', None)
     if sk is not None:
         try: sk.stop()
@@ -73,7 +50,6 @@ def finalize_plots_3d(window) -> bool:
 
     _3d_vis_ok = True
 
-    # ── 1. PyVistaQt 3D panel ──
     panel = getattr(window, 'canvas_3d', None)
     if panel is None:
         window.workbench.create_volume_panel()
@@ -84,17 +60,11 @@ def finalize_plots_3d(window) -> bool:
     if panel is not None:
         try:
             p_scale = RESULT_FIELD_SPECS['P_fA'].display_scale
-            # Map fluid-A dir index (0=+x,1=-x,2=+y,3=-y,4=+z,5=-z) to
-            # '±axis' string so the panel can orient inlet/outlet glyphs.
             _dirs = ['+x', '-x', '+y', '-y', '+z', '-z']
             _dir_idx = f.get('dir_A', 0)
             _dir_str = _dirs[int(_dir_idx) % 6]
             _dir_b = f.get('dir_B')
             _dir_str_B = None if _dir_b is None else _dirs[int(_dir_b) % 6]
-            # When sB was None, Tb is a uniform prescribed array (T_inB
-            # everywhere) and would render as a flat single-color cube,
-            # misleading the user into thinking they have a B field.
-            # Filter it out at the panel boundary so the combo skips Tb.
             _has_B = _dir_b is not None
             panel.set_scale_sharing(
                 sync_temp=window.chk_sync_colorbar_T.isChecked(),
@@ -166,7 +136,6 @@ def finalize_plots_3d(window) -> bool:
                 )
                 panel.set_lattice_geometry(res.metadata['tpms'], res.metadata['delta_levelset'],
                                            res.metadata['source_result_id'])
-            # Surrogate-extrapolation watermark from the run's recorded model.
             _txt = extrapolation_watermark(
                 res.metadata, res.extrap_reasons, multiline=True)
             if _txt:
@@ -186,19 +155,11 @@ def finalize_plots_3d(window) -> bool:
 
     return _3d_vis_ok
 
-
 def _render_2d_slices_from_3d(window, res, field=None):
-    """Render one requested z-slice field (all fields for direct callers).
-
-    Use the recorded nonuniform grid spacing and the selected physical z cell.
-    """
-    # B3 C5: res is the ComputeResult — arrays live in res.fields.
     f = res.fields
     dx = f['dx']; dy = f['dy']
     dz = np.asarray(f['dz'])
     Nx, Ny, Nz = len(dx), len(dy), len(dz)
-    # A new result starts at its middle cell. Subsequent slice changes use
-    # the actual nonuniform z centres, never an evenly-spaced display proxy.
     if getattr(window, '_slice_result_id', None) != id(res):
         window._slice_result_id = id(res)
         window._slice_index = Nz // 2
@@ -215,11 +176,9 @@ def _render_2d_slices_from_3d(window, res, field=None):
     phase = getattr(window, '_field_phase', None)
     unit = '°C' if getattr(window, '_temp_unit', 'K') == 'C' else 'K'
 
-    # Shared cumsum coord grid (mm) — handles non-uniform dx/dy
     xc = (np.cumsum(dx) - dx / 2) * 1000.0
     yc = (np.cumsum(dy) - dy / 2) * 1000.0
 
-    # Fluid B optional (cross-flow). Detect by presence of P_fB without reading it.
     has_B = _has_field_3d(window, f, 'P_fB')
     dP_B = res.dP_B_Pa
     p_spec_a, p_spec_b = RESULT_FIELD_SPECS['P_fA'], RESULT_FIELD_SPECS['P_fB']
@@ -324,7 +283,6 @@ def _render_2d_slices_from_3d(window, res, field=None):
             import traceback; traceback.print_exc()
             _log.warning(f"[3D->2D {attr}] {e}")
 
-    # Keep the run's model-extrapolation watermark visible on 2D slice canvases.
     _wm_text = extrapolation_watermark(res.metadata, res.extrap_reasons)
     if _wm_text:
         from tm1.applications.gui.ui.theme import get_theme as _gt
@@ -343,16 +301,13 @@ def _render_2d_slices_from_3d(window, res, field=None):
             except Exception:
                 pass
 
-
 def _begin_canvas_plot(canvas, nrows=1, ncols=1):
-    """Clear the canvas and return the Axes or array produced by subplots."""
     _T = _get_theme()
     canvas.fig.clear()
     canvas.fig.patch.set_facecolor(_T['fig_bg'])
     axes = canvas.fig.subplots(nrows, ncols)
     canvas.axes = [axes if hasattr(axes, '__iter__') else [axes]]
     return axes
-
 
 def _style_axis(ax, xlabel='x [mm]', ylabel='y [mm]', title='',
                 title_size=13, label_size=11, tick_size=11):
@@ -367,10 +322,8 @@ def _style_axis(ax, xlabel='x [mm]', ylabel='y [mm]', title='',
     for sp in ax.spines.values():
         sp.set_edgecolor(_T['ax_spine'])
 
-
 def _plot_3d_temperature(canvas, Ta_slice, Tb_slice, Ts_slice, xc, yc, z_info,
                          phase=None, unit='K', sync=True, color_limits=None):
-    """Show the selected temperature slices with a shared range by default."""
     _T = _get_theme()
     raw_slices = [Ta_slice, Tb_slice, Ts_slice]
     if unit == '°C':
@@ -402,9 +355,6 @@ def _plot_3d_temperature(canvas, Ta_slice, Tb_slice, Ts_slice, xc, yc, z_info,
         _style_axis(ax, title='')
         ax.set_title(left_title, loc='left', fontsize=12, fontweight='bold', color=_T['ax_text'])
         ax.set_title(right_title, loc='right', fontsize=9.5, color=_T['mpl_subtitle'])
-        # Equal aspect preserves geometric proportion (e.g. Shanghai 182×42 mm
-        # is not square; default 'auto' stretches it to fill the axis box and
-        # makes the contour shapes disagree with the 3D volume rendering).
         try:
             ax.set_aspect('equal')
         except Exception:
@@ -414,10 +364,8 @@ def _plot_3d_temperature(canvas, Ta_slice, Tb_slice, Ts_slice, xc, yc, z_info,
                                     hspace=0.45)
     canvas.draw()
 
-
 def _plot_3d_pressure(canvas, P_slice_A_kPa, P_slice_B_kPa, xc, yc, dP_A, dP_B, z_info,
                       phase=None, color_limits=None, shared=True):
-    """Show absolute pressure slices supplied in kPa with shared A/B limits by default."""
     theme = _get_theme()
     has_b = P_slice_B_kPa is not None or (color_limits is not None and len(color_limits) > 1)
     specs = [RESULT_FIELD_SPECS['P_fA']]
@@ -447,10 +395,8 @@ def _plot_3d_pressure(canvas, P_slice_A_kPa, P_slice_B_kPa, xc, yc, dP_A, dP_B, 
         canvas.fig.subplots_adjust(left=.11, right=.96, top=.86, bottom=.14, wspace=.25)
     canvas.draw()
 
-
 def _plot_3d_velocity_slice(canvas, vmag_slice_A, vmag_slice_B, xc, yc, z_info,
                             phase=None, color_limits=None):
-    """Show each fluid's full speed range with filled contours."""
     theme = _get_theme()
     has_b = vmag_slice_B is not None or (color_limits is not None and len(color_limits) > 1)
     specs = [RESULT_FIELD_SPECS['vmag_A']]
