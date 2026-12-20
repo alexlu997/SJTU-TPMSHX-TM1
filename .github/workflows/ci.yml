@@ -127,6 +127,13 @@ jobs:
             python -m tm1.development.runs.tools.check_locked_environment engineering/requirements/base.txt
           fi
           python -m pip check
+      - name: Install Mesa OpenGL on Windows
+        if: runner.os == 'Windows'
+        uses: pyvista/setup-headless-display-action@c103a2ff45650d38cb71684b5dc6cdfeb9442c79
+        with:
+          mesa3d-release: '25.0.7'
+          install-mesa3d-offscreen: 'false'
+          pyvista: 'false'
       - name: Run core pytest suite and GUI smoke
         shell: bash
         run: |
