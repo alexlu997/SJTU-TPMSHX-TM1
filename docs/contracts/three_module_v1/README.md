@@ -1,11 +1,9 @@
 # TM1 public data contract
 
-[中文](README.zh-CN.md) | [English](README.md)
-
 This document defines the public data contract. Current implementation and
-acceptance status are tracked in [capabilities](../../capabilities.en.md).
+acceptance status are tracked in [capabilities](../../capabilities.md).
 The contract does not claim that each producer, backend or file codec is implemented.
-Original requirements and node evidence stay in [fixed history](../../history/README.en.md).
+Original requirements and node evidence stay in [fixed history](../../history/README.md).
 
 ## Shared rules
 
@@ -191,7 +189,7 @@ Loading a saved configuration
 or prepared Case keeps its own parameters rather than substituting a newer
 resource. Custom and historical experimental parameters still require their
 own provenance. The generic `cfd_smooth` default is unchanged. See
-[model resources](../../model-resources.en.md#sco2-有效-nu-系数). This development draft has not been released as a stable archive
+[model resources](../../model-resources.md#sco2-有效-nu-系数). This development draft has not been released as a stable archive
 format. Earlier draft fixtures do not show backward compatibility.
 
 FieldResult additionally records `design_mode`, those model fields, and

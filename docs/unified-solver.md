@@ -1,7 +1,5 @@
 # Unified steady single-phase solver design
 
-[中文](unified-solver.zh-CN.md) | [English](unified-solver.md)
-
 Status: authorized target design, 2026-10-13. Implementation and acceptance have separate node records.
 The source baseline is `c96a3e8117af570c70dd7a13c3d1959ff2aa3396`.
 The [current architecture](architecture.md) remains the description of delivered behavior.

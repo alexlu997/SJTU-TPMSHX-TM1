@@ -1,7 +1,5 @@
 # Native stage interfaces
 
-[中文](native-stages.zh-CN.md) | [English](native-stages.md)
-
 ## Active native interfaces
 
 All four native stages use pure nanobind extensions: geometry interface 3 (`_tm1_geometry`), preparation interface 3 (`_tm1_preparation`), solver interface 2 (`_tm1_solver`), and result interface 3 (`_tm1_result`).

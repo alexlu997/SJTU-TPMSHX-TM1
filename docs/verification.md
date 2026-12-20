@@ -1,15 +1,15 @@
-# 本地检查、CI 与验收记录
+# Local checks, CI and acceptance records
 
-[中文](verification.md) · [English](verification.en.md) · [返回首页](../README.md)
+## Local environment and check commands
 
-## 本地环境和检查命令
-
-本地项目执行使用 `.venv-path` 第一行的绝对解释器。任务环境缺失或检查失败时，
-先停止依赖该环境的工作，再按[环境恢复流程](collaboration.md#environment-recovery)
-自主恢复。修改前说明影响并保留恢复方式，通过检查后再切换指针和继续工作。
-恢复使用当前适用锁；依赖版本变更须同时更新依赖声明和精确锁。
-共享 venv 只安装锁定依赖，不把当前项目 editable 安装进去，不修改使用中的环境。
-命令从当前仓库根运行。
+For local project execution, use the absolute interpreter on `.venv-path`'s first line.
+If the task environment is missing or fails its checks, stop dependent work.
+Use the [environment recovery workflow](collaboration.md#environment-recovery) under standing task authority.
+Explain the impact and keep a recovery method before changes.
+Pass the checks before switching pointers and resuming work.
+Recovery uses the current applicable lock. Dependency version changes update declarations and exact locks together.
+Shared environments contain locked dependencies only, without an editable project installation.
+Do not modify an environment in use. Run from the current repository root.
 
 ```bash
 PYTHON="$(head -n 1 .venv-path)"
@@ -24,276 +24,213 @@ export OMP_NUM_THREADS=1 OPENBLAS_NUM_THREADS=1 MKL_NUM_THREADS=1 NUMEXPR_NUM_TH
 "$PYTHON" -m tm1.development.runs.tools.audit_import_graph --fail-on-violations
 "$PYTHON" -m pytest tests/python -q -ra -m "not slow and not heavy" --ignore=tests/python/integration_tm1 -n 2 --dist worksteal --timeout=600 --timeout-method=thread --durations=30 --junitxml=.cache/ci/fast.xml
 "$PYTHON" -m pytest tests/python/integration_tm1 -q -ra --timeout=600 --timeout-method=thread --durations=30 --junitxml=.cache/ci/integration.xml
-# 完整本地验收：没有 -m 过滤；按本机 CPU/内存可将 auto 换为固定 worker 数。
+# Complete local acceptance: no -m filter. Replace auto with a fixed worker count for available resources.
 "$PYTHON" -m pytest tests/python -q -n auto --dist loadscope --timeout=600 --timeout-method=thread
 ```
 
-在 PowerShell 中设置上述环境变量。提供匹配的原生库。
-使用与所选解释器对应的依赖锁。Windows BO 环境的锁检查使用 `engineering/requirements/bo-windows.txt`。
-锁检查和 `pip check` 均通过后，在这台 Windows 主机上用 8 个工作进程运行 heavy 测试。
+In PowerShell, set the environment variables listed above. Supply the matching native libraries.
+Use the lock for the selected interpreter. For the Windows BO environment, pass
+`engineering/requirements/bo-windows.txt` to the lock check. After the lock check and `pip check` pass,
+run the heavy tests on this Windows host with eight workers.
 
 ```powershell
 $tm1Python = (Get-Content -LiteralPath .venv-path -TotalCount 1).Trim()
 & $tm1Python -m pytest -m heavy -n 8 --dist worksteal
 ```
 
-本地快速测试使用 `-m "not heavy"`。本地全量测试包含 heavy 测试。
+For a quick local run, select `-m "not heavy"`. The full local suite includes the heavy tests.
 
-macOS 和 Windows 的 Python 3.13 快测按完整模块分到两个独立 runner，每片固定两个 worker。
-`fast-0` 使用 `load --maxschedchunk=1`，减少长耗时尺寸设计测试后方排队的工作；`fast-1` 使用 `worksteal`。
-每个 worker 的 BLAS/OMP 单线程。Windows 运行库就绪后，集成测试与快测并行。
-macOS 在 `fast-0` 中单独运行集成进程，共用 runner。两平台的集成报告独立保存。
-Windows/Python 3.12 跑完整集成和 [兼容性用例](../tests/python/_ci_windows_312.txt)，包括实际渲染和二维、三维续算。
+On macOS and Windows with Python 3.13, CI splits fast test modules between two runners. Each runner uses two workers. `fast-0` uses `load --maxschedchunk=1` to limit work queued behind long sizing tests. `fast-1` uses `worksteal`. Each worker uses one BLAS and OMP thread. Windows integration runs in parallel with fast tests when the Windows runtime is ready. macOS runs integration in a separate process on the `fast-0` runner. Both platforms keep separate integration reports. Windows/Python 3.12 runs all integration tests and [compatibility cases](../tests/python/_ci_windows_312.txt) for actual rendering and 2D/3D resume.
+
 <a id="qt-rendering"></a>
 
-CI 在独立 Qt 进程中渲染真实 3D 体场，检查字段切换、PNG 解码、缩放图像、应用导出及关闭。
-macOS 使用 Cocoa；Windows 使用固定版本的 Mesa OpenGL 软件渲染。
-macOS arm64 托管机若检测到 `Apple Software Renderer`，该像素检查明确跳过。
-[PyVistaQt 记录了此环境的渲染限制](https://github.com/pyvista/pyvistaqt/blob/v0.13.1/pyvistaqt/rwi.py)。
-实体 Mac 的完整像素检查仍是图形依赖变更的本地验收项。
-包含此测试的 artifact 保留 OpenGL 信息、进程日志，以及成功生成的 PNG 和渲染报告。
-实体 Windows 显示器的桌面验收仍单独记录。
+CI renders a real 3D volume in a separate Qt process. It checks field changes, PNG decoding, scaled images, application export, and closure. macOS uses Cocoa. Windows uses a fixed Mesa OpenGL software renderer. The pixel check explicitly skips macOS arm64 hosts with `Apple Software Renderer`. [PyVistaQt documents this rendering limit](https://github.com/pyvista/pyvistaqt/blob/v0.13.1/pyvistaqt/rwi.py). Full pixel checks on a physical Mac remain required locally for graphics dependency changes. The test artifacts include OpenGL details, process logs, and any generated PNG files and render reports. Physical Windows display acceptance remains separate.
 
-当前 macOS CI 使用 `macos-15` arm64 镜像。GitHub 已于 2026-11-02 [退役 macOS 14 镜像](https://github.com/actions/runner-images/issues/13518)。受保护的汇总检查保留名称 `tests (macos-14, 3.13)`；它仍要求当前 macOS 作业及原有全部检查通过。当前 Windows CI 使用 `windows-2025` x64 镜像与 Visual Studio 2026（工具集 `v145`，`Visual Studio 18 2026`）；受保护的汇总检查保留名称 `tests (windows-2022, 3.12)` 与 `tests (windows-2022, 3.13)`，仍要求当前 Windows 作业及原有全部检查通过。分支保护规则和必需检查集合保持不变。Windows 源码运行需要 x64 Microsoft Visual C++ 可再发行组件（`>= 14.52`）。
+Current macOS CI uses the `macos-15` arm64 image. GitHub [retired macOS 14 images](https://github.com/actions/runner-images/issues/13518) on 2026-11-02.
+The protected summary check keeps its name, `tests (macos-14, 3.13)`. It still requires the current macOS jobs and all existing checks.
+Current Windows CI uses the `windows-2025` x64 image with Visual Studio 2026 (toolset `v145`, generator `Visual Studio 18 2026`).
+The protected summary checks keep their names, `tests (windows-2022, 3.12)` and `tests (windows-2022, 3.13)`. They still require the current Windows jobs and all existing checks.
+Branch protection and the required check set stay unchanged. Windows source runs require the x64 Microsoft Visual C++ Redistributable (`>= 14.52`).
 
-GitHub workflow 使用 checkout v7、setup-python v7、upload-artifact v7，
-分片门使用 download-artifact v8。这些 Action 的运行时不改变求解器的 Python 环境；
-`ci` 内的每个 `minimal-postprocess-run` 作业验证完整环境到最小后处理环境的真实文件交接。
-`ci` 的基础和独立 BO 运行均覆盖 macOS / Python 3.13，以及 Windows / Python
-3.12、3.13。`bo-tests` 作业在 Windows 的全部运行层级和 macOS 的 `application` 层级运行。
-macOS `full` 层级由 `fast-0` 测试片先在独立环境中运行 BO；该步骤在恢复求解扩展之前执行，BO 环境变量只在该步骤内设置。
-运行库归档就绪后，macOS `full` 层级启动六个使用该运行库的作业：两个 `native-dependencies` 作业、三个测试片作业和一个 `frozen-load` 作业。归档命中时，`native-qualification` 可以与这六个作业并行运行。BO 运行分别安装对应平台的 BO 锁，严格检查环境后
-显式导入 Torch / BoTorch / GPyTorch，并运行多工况优化器测试（含两种真实 Log
-采集函数）。基础作业仍使用不含 BO 的锁，覆盖可选依赖缺失时的行为。
-BO 作业上传 JUnit 与完整收集 manifest，保留 7 天，不上传求解数据或虚拟环境。
+GitHub workflows use checkout v7, setup-python v7, upload-artifact v7, and download-artifact v8 for shard gates. Action runtimes do not change solver Python environments. Each `minimal-postprocess-run` job in `ci` validates real files from a complete environment in a separate minimal environment. Base and separate BO runs cover macOS/Python 3.13 and Windows/Python 3.12 and 3.13. The `bo-tests` job runs on Windows for all runtime tiers and on macOS for the `application` tier.
+
+For the `full` tier on macOS, the `fast-0` test part runs BO first in its own environment. That step occurs before the part restores the solver extension, and it keeps the BO environment variables local to the step. When the runtime archive is ready, the macOS `full` tier starts six jobs that use it. These six jobs are two `native-dependencies` jobs, three test-part jobs, and one `frozen-load` job. When an archive matches, `native-qualification` can run in parallel with these six jobs.
+
+BO runs install platform-specific locks, validate environments, and explicitly import Torch/BoTorch/GPyTorch. They run multi-condition optimizer tests, including both real Log acquisition functions. Base jobs keep the lock without BO and test missing-optional-dependency behavior. BO uploads JUnit reports and full collection manifests for 7 days, without solve data or environments.
 
 <a id="published-native-images"></a>
 
-### 已发布原生镜像检查
+### Published native image check
 
-Python 从当前 checkout 的 `native/lib/<platform>/` 加载原生镜像。
-用 `TPMSHX_GEOMETRY_EXTENSION`、`TPMSHX_PREPARATION_EXTENSION` 或 `TPMSHX_RESULT_EXTENSION` 选择其他几何、准备或结果扩展。
-`RunControl(native_library=...)` 或 CLI `--native-library` 可以选择其他求解扩展。本检查不检查这类文件。
-要把已发布镜像与导出清单比较，在仓库根运行以下任一命令：
+Python loads the native images from `native/lib/<platform>/` in the current checkout.
+Select another geometry, preparation, or result extension with `TPMSHX_GEOMETRY_EXTENSION`, `TPMSHX_PREPARATION_EXTENSION`, or `TPMSHX_RESULT_EXTENSION`.
+`RunControl(native_library=...)` or CLI `--native-library` can select another solver extension.
+This check does not examine such a file.
+To compare the published images with the export manifests, run one of these commands from the repository root:
 
 ```bash
 "$PYTHON" engineering/scripts/build_native_dependencies.py verify-published
-"$PYTHON" engineering/scripts/build_native_dependencies.py verify-published --directory <已发布目录>
+"$PYTHON" engineering/scripts/build_native_dependencies.py verify-published --directory <published directory>
 ```
 
-该检查不构建、不加载、也不替换镜像。macOS 使用 `nm` 和 `otool`，Linux 使用 `nm` 和 `readelf`；
-Windows 使用 `dumpbin`，须在 Visual Studio 2026 开发者 shell 中运行。
-使用 `--directory` 时，检查把镜像与运行该脚本的 checkout 中的清单比较。
-检查对每个镜像打印被检查的路径，以及构建记录中的 `source_commit` 和 `source_changes` 条数。
-`WARNING: dirty build` 行表示该镜像构建时源 checkout 有已跟踪的修改。
-源提交不同、脏构建、构建记录缺失或无法读取，都不会使检查失败。
+The check does not build, load, or replace an image. It uses `nm` and `otool` on macOS, and `nm` and `readelf` on Linux.
+On Windows, it uses `dumpbin`. Run it from a Visual Studio 2026 developer shell.
+With `--directory`, the check compares the images with the manifests of the checkout that runs the script.
+For each image, the check prints the inspected path, `source_commit`, and the number of `source_changes` from the build record.
+A `WARNING: dirty build` line identifies an image that was built from a checkout with tracked changes.
+A different source commit, a dirty build, or a missing or unreadable build record does not cause a failure.
 
-镜像缺失或其导出与清单不同时，检查失败；它也执行构建验证中的导入和动态依赖检查。清单为 `native/bindings/geometry.exports`、`native/bindings/preparation.exports`、
-`native/bindings/solver.exports` 和 `native/bindings/result.exports`。
-在 Windows 上，该检查还核对 `native/bindings/nanobind-windows.exports` 中的 nanobind 运行时导出清单。
-用 `--component geometry`、`preparation` 或 `result` 只检查一个镜像；Linux 上使用 `--component result`。
+The check fails when an image is missing or when its exports differ from the manifest.
+It also applies the import and dynamic dependency checks of the build verifier.
+The manifests are `native/bindings/geometry.exports`, `native/bindings/preparation.exports`, `native/bindings/solver.exports`, and `native/bindings/result.exports`.
+On Windows, the check also verifies the nanobind runtime export list in `native/bindings/nanobind-windows.exports`.
+Use `--component geometry`, `preparation`, or `result` to check one image. On Linux, use `--component result`.
 
-## CI 检查范围与分片
+## CI scope and test shards
 
-PR 和 main 推送按 [明确的路径清单](../engineering/scripts/ci_scope.py) 选择检查层级：
+PRs and main pushes select checks through an [explicit path list](../engineering/scripts/ci_scope.py).
 
-- `docs`：仅根目录 README、AGENTS 和 `docs/` 下的非契约 Markdown。检查本地链接、锚点和具体项目模块命令。
-- `application`：仅用于 PR，覆盖指定界面显示、布局模块、图标及对应测试，可包含文档。保留两平台构建、应用、集成、BO 与真实文件后处理检查。
-- `full`：求解器、模型、公共接口、依赖、工作流和所有未列出的路径。运行完整矩阵。
+- `docs` applies to root README files, AGENTS, and Markdown files under `docs/` outside `docs/contracts/`. Check local links, anchors, and project module commands.
+- `application` applies only to PRs with listed display and layout modules, icons, their tests, and optional documents. Run both platform builds, application tests, integration, BO, and real-file postprocessing.
+- `full`: Solver, model, public interface, dependency, workflow, and all unlisted paths. Run the full matrix.
 
-main 推送中仅纯文档变更使用 `docs`，手动触发始终使用 `full`。重命名同时检查旧、新路径，未知或空的变更集合使用完整矩阵。
-完整矩阵包括两个 Linux 结果扩展构建和三个冻结桌面探针。较轻层级的结果仅覆盖各自运行的检查。
-物理变更仍须完成其要求的扩展数值研究；常规 CI 不替代该证据。
+Only documentation changes can use the `docs` tier on main. Manual runs use `full`. Renames check both old and new paths. Unknown or empty change lists use the full matrix.
+The full matrix includes independent Linux result-extension builds and three frozen desktop probes.
+Use full CI for timing comparisons and the relevant numerical studies for research acceptance.
+Physical changes still require their extended numerical studies. Normal CI does not replace that evidence.
 
-`pyproject.toml` 的 `[tool.mypy].files` 列出 23 个类型检查文件，覆盖配置、控制器、CLI、统一工作流、envelope、阶段数据契约与 API，以及结果评估。已删除的转发模块不再列入。
-mypy 检查 envelope、三个阶段 API 及前处理 API 导入的 `_metadata` 模块中的无注解函数体。
-结果评估宿主、扩展加载器、原生查询及求解捕获模块也使用这项检查。
-`.github/workflows/ci.yml` 的 `scope` 作业对每个非 `docs` 层级的变更执行一次 `ruff check .`，
-以 `--platform darwin` 和 `--platform win32` 执行 `engineering.scripts.check_types`，
-并执行 `audit_import_graph --fail-on-violations`。该审计也拒绝全部非空核心分层所有者内部的导入环，并输出环路径。
-pytest 分片不执行 ruff 或 mypy。本地检查使用上面的命令。审查和推送前，运行[轻量推送前检查](collaboration.md#synchronize-and-review)。
+The `[tool.mypy].files` setting in `pyproject.toml` lists 23 files. These files cover configuration, controllers, the CLI, the common workflow, the envelope, stage contracts and APIs, and result evaluation. Deleted forwarding modules are excluded.
+Mypy checks function bodies without annotations in the envelope, the three stage APIs, and the `_metadata` module that the preparation API imports.
+The same check covers the result evaluation host, extension loader, native query and solver capture.
 
-第一条 pytest 排除了 slow/heavy 和 `integration_tm1`，第二条单独完整执行该集成目录，
-避免重复执行其中的快测成员；两者不能代替第三条完整本地验收。
-本地上述命令仍执行未分片的完整子集。CI 中的原生资格测试只在原生组执行，
-共同模块清单为 `tests/python/native/_ci_suite.txt`。完整 CI 中，Python 3.13
-再加入 `tests/python/native/_ci_stage_suite.txt` 的阶段用例，包括其中的长测。
-原生 pytest 使用 `@<清单路径>` 读取这些清单。
-应用快测仍记录原完整收集集合，再通过 `--ci-covered-modules=<清单路径>` 移交这些模块。
-清单外的新模块自动保留在应用快测中，不会按目录整体排除。
-复现应用分片时，在第一条 pytest 命令追加
-`-p tests.python.ci_shard --ci-shard=0 --ci-manifest=.cache/ci/fast-0
---ci-covered-modules=tests/python/native/_ci_suite.txt`。
-复现完整 CI 的 Python 3.13 分片时，再传入
-`--ci-covered-modules=tests/python/native/_ci_stage_suite.txt`。
-另一片改为 `--ci-shard=1` 并使用独立 manifest 目录。
-分片 0 的模块列在 `tests/python/_ci_shard0.txt`，其余应用模块自动进入分片 1。
-移交和分片在原 heavy 标记及 pytest 过滤之后执行。
+The `scope` job in `.github/workflows/ci.yml` runs `ruff check .`, `engineering.scripts.check_types` with `--platform darwin` and `--platform win32`, and `audit_import_graph --fail-on-violations` one time for each change that is not in the `docs` tier. The audit also rejects intra-owner import cycles across all non-empty core layer owners and prints the cycle path. The pytest shards do not run ruff or mypy. Use the commands above for local checks. Before review and push, run the [light pre-push check](collaboration.md#synchronize-and-review).
 
-汇总门先验证原生分片完整、互斥且成功，再与应用分片合并核对原完整快测集合。
-跨组重复、漏测、缺失 worker 或失败记录均阻止通过。下载相同平台/Python 的全部 manifest 后运行：
+The first pytest command excludes slow/heavy and `integration_tm1`. The second runs that complete integration directory one time. Neither replaces the third, complete local gate. Local commands run the unsharded subsets.
+
+CI runs native qualification tests in native shards. The shared list is `tests/python/native/_ci_suite.txt`. Full CI on Python 3.13 also runs the stage modules in `tests/python/native/_ci_stage_suite.txt`, including their slow cases. Native pytest reads each list with `@<list-path>`. Application shards first record the full collection, then transfer these modules with `--ci-covered-modules=<list-path>`. Unlisted modules stay in application tests.
+
+To reproduce an application shard, append `-p tests.python.ci_shard --ci-shard=0 --ci-manifest=.cache/ci/fast-0 --ci-covered-modules=tests/python/native/_ci_suite.txt`. For full CI on Python 3.13, also pass `--ci-covered-modules=tests/python/native/_ci_stage_suite.txt`. For shard 1, use `--ci-shard=1` with its own manifest directory. `tests/python/_ci_shard0.txt` lists modules for shard 0. Remaining application modules enter shard 1. Transfer and sharding occur after existing heavy markers and pytest filters.
+
+The summary gate first checks complete, disjoint, successful native shards. It then combines application and native coverage against the original full fast collection. Duplicate or missing tests, missing workers, and failed records prevent a pass. Download all manifests for the same platform/Python combination, then run:
 
 ```bash
 "$PYTHON" engineering/scripts/check_ci_shards.py .cache/ci/fast-0 .cache/ci/fast-1 --covered-by .cache/ci/native-*/native-manifest
 ```
 
-原生分片必须按编号顺序传入。若本地不使用 `--ci-covered-modules`，仍可单独核对两个完整快测分片。
+Pass native shards in numeric order. Without `--ci-covered-modules`, local users can still check both complete fast shards separately.
 
-Python 3.13 原生资格检查在 macOS 分为三片，在 Windows 分为六片。
-macOS 分片 0 在独立 runner 上运行，分片 1 和分片 2 在同一台 runner（`native-dependencies (3.13, 1-2)`）上运行。
-每片在一个 pytest 进程中运行，使用各自的选择器、一份 JUnit 文件，以及每个 worker 各一份 manifest（共两个 worker）。
-Windows 六个分片各自在独立 runner 上运行。
+Python 3.13 native qualification uses three shards on macOS and six on Windows. On macOS, shard 0 runs on its own runner, and shards 1 and 2 run on one runner (`native-dependencies (3.13, 1-2)`). Each shard runs in one pytest process with its own selector, one JUnit file, and one manifest for each of its two workers. On Windows, each of the six shards runs on its own runner.
 
-在 macOS 合并作业中，分片 1 失败后，若前置设置的结果为 `success` 且作业未取消，分片 2 仍会运行。
-若分片 1 或分片 2 给出 `failure`，该作业的结果也为 `failure`。
+On macOS, shard 2 runs after a failure of shard 1 if setup has the `success` result and the job is not canceled. If shard 1 or shard 2 gives `failure`, the job result is `failure`.
 
-每片使用两个 worker 和 `loadscope`，将同一模块或类保留在同一 worker。
-分组依据完整矩阵的实测用例耗时。保守能量测试按共享 fixture 参数分组，
-同组的收敛、物性、能量账本和真实回放检查保持在同片。其他模块保留共享 fixture；
-独立工程用例与二维检查点用例可按完整 node ID 分组。
-分组清单位于 `tests/python/native/`：macOS 使用 `_ci_macos_shard0.txt` 至 `_ci_macos_shard1.txt`，
-Windows 使用 `_ci_windows_shard0.txt` 至 `_ci_windows_shard4.txt`。
-按编号顺序将每份清单通过 `--ci-shard-modules=<清单路径>` 重复传入。
-未列出的用例自动进入最后一片，即 macOS 分片 2 或 Windows 分片 5。
-按编号向同一集合校验器传入全部 manifest，核对其完整且互斥；每片必须有 `gw0`、`gw1` 两份记录。
-`--serial` 仅用于本地串行测试的 `controller` 记录。
-原生工程用例保留逐侧物理模型、收敛及能量门槛。二维适配对照用有限迭代比较字段、指标和回调。
-原生组设置 `TPMSHX_REQUIRE_NATIVE_DEPS_TESTS=1`，缺少所需原生库或调用程序时失败。
-测试桥接库复用同一次 CMake 构建的数值目标。线程并发、进程恢复和结果所有权测试仍由原生组执行。
-Python 数值对照迁移为独立公式／离散账本、制造解、组件重放及固定历史参考；
-不保留已退役迭代器作为第二套求解实现。
+Each shard uses two workers with `loadscope`, which keeps each module or class in one worker. Measured case durations from the full matrix set the groups. Conservative energy tests keep each shared fixture parameter in one shard. Convergence, property, energy ledger and real replay checks for each parameter stay in one shard. Other modules keep their shared fixtures. Independent engineering-pair and 2D checkpoint cases can use complete node IDs.
 
-每个平台调用 [原生工作流](../.github/workflows/native.yml)，用 Python 3.13 构建一次原生库并运行独立 C++ 调用程序。
-application 和 full tier 均构建完整 pilot。归档含几何、准备、求解与结果扩展及其匹配的构建记录和二维证据测试桥接库。
-独立的 `publish --component result` 和 `publish --component geometry` 步骤分别构建各扩展并核验导出。
-`frozen-load` 在 macOS 使用 Python 3.13，在 Windows 使用 Python 3.12 和 3.13 加载同一组扩展。各探针对比源码与迁移后冻结包的二维、三维结果报告、几何场、准备查询及两个 loky 子进程的 Quick Design 结果，核对各进程的加载路径、构建标识与镜像摘要，并在 macOS 验证签名。原生指纹变化时使用新构建，指纹匹配时可使用已核验的归档。
-Linux 最小后处理在 macOS 的结果和 wheel 及 Linux 结果扩展就绪后启动，与 Windows 资格检查并行。
-优化器和采集函数测试从平台归档恢复几何、准备和结果扩展。Windows BO worker 作业为子进程恢复全部四个镜像。
-几何、准备、求解与结果扩展使用 CPython 3.12 稳定 ABI。Windows 两个 Python 版本测试同一构建。
-原生、快测、集成和 BO 测试可复用同一仓库中任一次符合条件的 `main` 推送生成的运行库归档。
-该推送的 CI 必须通过，且其提交必须是基线提交的祖先。CI 选择一次原生输入、构建步骤和两个平台的托管工具链都匹配的运行。
-CI 按 ID 下载每个归档并核对摘要。归档缺失或过期时，CI 跳过该候选运行。
-检查候选运行或下载其归档时，若 GitHub 返回 HTTP 5xx、响应提前结束或连接失败，CI 跳过该候选运行。
-CI 记录该运行的 ID 和相应的 HTTP 状态码或传输错误，然后检查下一个候选运行。
-命中时，测试使用 `trusted-native-<平台>`，同时构建并验证当前提交自己的原生库和 wheel。
-输入改变或没有候选运行符合条件时，CI 构建两个平台。测试等待本平台构建并使用 `native-build-<平台>`。归档保留可执行权限，包含运行库、调用程序和许可声明。
-CoolProp 精确缓存键绑定平台、架构、Python 3.13、托管工具链镜像版本、原生依赖锁中的 CoolProp 输入和 `engineering/scripts/build_coolprop.py`。
-`build_coolprop.py cache-key --host <主机>` 输出 CMake 版本与生成器、CoolProp 锁定版本与主机选项、CPM 依赖锁定版本及其补丁文件的 SHA-256；SuperLU 和 AMGCL 变更不使缓存失效。
-项目 C++ 和模型系数每轮重新构建；缓存命中仍须完成独立调用验证。
-每片上传 `native-dependencies-<平台>-py<版本>-shard-<编号>`，macOS 编号为 0–2，Windows 为 0–5，
-包含 JUnit 和 `native-manifest`。macOS 的 `native-dependencies (3.13, 1-2)` runner 在分片 2 启动前先从 `.cache/ci/` 上传分片 1 的产物，再从 `.cache/ci/shard-2/` 上传分片 2 的产物。
+Group lists are in `tests/python/native/`. macOS uses `_ci_macos_shard0.txt` through `_ci_macos_shard1.txt`. Windows uses `_ci_windows_shard0.txt` through `_ci_windows_shard4.txt`. Pass each list through `--ci-shard-modules=<list-path>` in numeric order. Unlisted cases enter the final automatic shard, 2 on macOS or 5 on Windows. Native engineering cases keep per-side physical models, convergence and energy limits. The 2D adapter tests compare fields, metrics, and callbacks with limited iterations.
 
-构建日志单独保存在 `native-build-logs-<平台>`。以上 artifact 均保留 7 天。
-后续作业按名称或模式下载构建、wheel、分片、测试报告和交接 artifact。
-download-artifact 对同名 artifact 选择 ID 最大者，该 ID 不一定来自最新一次运行尝试（attempt）。
-因此这些上传使用 `overwrite: true`，重跑会尝试删除较早 attempt 的同名 artifact。删除失败时上传仍继续。
-当本次运行中任一非日志 artifact 名称对应多个 artifact 时，`tests` 和 `minimal-postprocess-run` 失败。
-恢复方法：启动新的运行。
-日志 artifact 保留每次 attempt。
-原生日志保留最慢 20 项和 skip 原因。
+Native jobs set `TPMSHX_REQUIRE_NATIVE_DEPS_TESTS=1`. Missing required libraries or callers fail the check. Test bridges link to the numerical targets from the platform CMake build. Native shards still run concurrency, process recovery and result ownership tests.
 
-快测和集成日志保留最慢 30 项和 skip 原因。各测试组将 JUnit 与 collection manifest 分别保存为
-`test-reports-<平台>-py<版本>-<fast-0|fast-1|integration>` artifact，保留 7 天。
-manifest 附带各 pytest 进程的独立 RSS 峰值；
-进程峰值不能相加当作同期总峰值，统计不覆盖普通子进程。
-三个原名 `tests (<平台>, <版本>)` 必需检查核对所选层级的预期作业名称及结果。
-`docs` 只允许明确跳过运行时作业；文档检查必须成功。其他层级要求构建、应用、集成、BO 和后处理成功。
-`full` 必须通过完整原生覆盖；`application` 只允许省略原生模块清单中的精确路径，其他遗漏均失败。
-各平台/Python 汇总还要求对应 BO 和集成报告、成功收集记录及完整测试计数。
-Windows/Python 3.12 汇总以这两份报告检查兼容性。
-BO 不允许跳过测试；集成允许已记录的单项跳过，但全跳过必须失败。
-未预期的失败、取消、跳过、缺失报告或覆盖缺口均不能放行。
-`minimal-postprocess` 继续作为独立必需检查；在 `docs` 层级只核对预期作业结果。
-比较速度时区分快测、集成和整个 job，并使用相同平台的基准，不据本地耗时承诺 CI 提速。
-完整验收的 skip 须保留具体原因，不能当作被跳过能力已经通过。最小后处理 CI 使用独立的
-`engineering/requirements/postprocess.txt` 环境，并消费另一完整环境生成的真实 2D/3D
-结果文件。独立 `result-build` 矩阵在 Ubuntu 24.04 和 26.04 上运行。
-每个作业获取锁定的 CMake 与 nanobind 源码，发布结果扩展并运行独立数值参考。
-两项构建通过后，每个 `minimal-postprocess-run` 作业使用对应 Ubuntu 版本的结果扩展。
-macOS 集成作业通过 `real-file-handoff` 提供公开算例的二维和三维结果。
-每个 Linux 作业用 1e-10 的相对和绝对容差核对 macOS 指标，逐位比较源码与 wheel 的评估结果，并启动新进程重复 wheel 评估。
-wheel 在独立环境和干净目录中运行，日志记录实际导入的包路径。
-受保护的 `minimal-postprocess` 要求矩阵在 application 和 full 层级通过，在 docs 层级跳过。
+Independent formulas, discrete energy balances, manufactured solutions, component replay and fixed historical references replace Python solver comparisons. Retired iterators are not retained as a second solver.
 
-`real-file-handoff` 和各 `linux-reference-handoff-<os>` 保留 30 天。
-各 Linux 作业摘要记录提交、运行 ID、尝试次数、产物 ID、运行器镜像和 Python 版本。
-在候选提交上手动触发 `ci`，将基线运行 ID 填入 `reference_run`。基线必须是成功的 `ci` 运行，每个所需名称须恰有一份未过期产物。作业摘要记录基线运行的 head 提交、尝试次数和所选产物 ID。
-每个 Linux 作业从候选源码和 wheel 分别评估基线文件，逐位对照相应 Ubuntu 版本的基线结果。
-基线产物需保留到验收完成。若产物过期或运行器镜像变化，重新运行基线提交，再用同一镜像验证候选提交。
-配置不等于实际 CI 通过。
+Each platform calls the [native workflow](../.github/workflows/native.yml). It builds native libraries once with Python 3.13 and runs independent C++ callers. The geometry, preparation, solver, and result extensions use the CPython 3.12 stable ABI. Python 3.12 and 3.13 use the same Windows build.
+Native, fast, integration, and BO tests can use runtime archives from any matching `main` push in the same repository.
+Its CI run must pass, and its commit must be an ancestor of the base commit.
+CI selects one run with matching native inputs, build steps, and hosted toolchains for both platforms.
+CI downloads each archive by ID and validates its digest. It skips runs with missing or expired archives.
+During a candidate check or archive download, CI skips the run if GitHub returns HTTP 5xx, the response ends early, or the connection fails.
+CI records the run ID and the HTTP status code or transport error before it checks the next candidate.
+On a match, tests use `trusted-native-<platform>` while CI builds and validates the libraries and wheels for the current commit.
+If the inputs change or no candidate qualifies, CI builds both platforms. Tests wait for their platform build and use `native-build-<platform>`.
+The archive preserves executable permissions and includes runtime libraries, callers, and license notices. An exact CoolProp cache key binds platform, architecture, Python 3.13, toolchain image, the CoolProp inputs of the native dependency lock and `engineering/scripts/build_coolprop.py`. `build_coolprop.py cache-key --host <host>` prints the SHA-256 of the CMake version, generator, CoolProp pin, and host options. The digest also includes the CPM dependency pins and their patch files. SuperLU and AMGCL changes keep the cached archives. Project C++ and model coefficients rebuild on every run. Cache hits still require independent caller checks.
 
-## 协作与合并
+The `application` and `full` tiers both run the complete pilot build.
+The archive includes the geometry, preparation, solver, and result extensions, the extension build records and the 2D evidence test bridge.
+The `publish --component result` and `publish --component geometry` steps build each extension and verify its exports.
+The `frozen-load` jobs use macOS with Python 3.13 and the same Windows extensions with Python 3.12 and 3.13. Each probe compares source and relocated 2D and 3D result reports, geometry fields, preparation queries, and Quick Design results from two loky child processes. It checks the loaded paths, build identities, and image digests in each process and verifies the macOS signature. A changed native fingerprint uses the new build. A matching fingerprint can use the verified archive.
+Linux minimal postprocessing starts when the macOS results and wheels and the Linux result extensions are ready. It can run in parallel with Windows qualification.
+The optimizer and acquisition tests restore the geometry, preparation, and result extensions from the platform archive. The Windows BO worker job restores all four images for its child processes.
 
-Codex 和 Antigravity 共用 [AGENTS.md](../AGENTS.md) 中的项目规则。任务归属、独立工作树、
-环境选择、同步与交接使用[协作流程](collaboration.md)。
+Each shard uploads `native-dependencies-<platform>-py<version>-shard-<number>` with JUnit and `native-manifest`. Shard numbers are 0–2 on macOS and 0–5 on Windows. On macOS, the `native-dependencies (3.13, 1-2)` runner uploads the shard 1 artifact from `.cache/ci/` before shard 2 starts. It then uploads the shard 2 artifact from `.cache/ci/shard-2/`.
 
-公开契约的修改需要检查下游消费者：前处理的配置/单位/网格由求解侧复核；求解的
-原生场/边界证据/状态由后处理侧复核；指标定义及文件关联由应用/文件消费者复核。
-GUI 和调度留在 `applications/gui/ui/`、`applications/gui/controllers/`，模型资源保持共享。每个 PR 写明受影响的
-接口、验证证据和参与复核者。当前仓库维护者为 `alexlu997`；师兄加入后再分配具名
-模块责任人，当前不建立虚构的 CODEOWNERS 或把模型自查写成人工独立批准。
+Build logs use `native-build-logs-<platform>`. These artifacts are kept for 7 days. Log artifacts keep each run attempt.
 
-2026-09-13 已回读核验 main 保护：通过 PR 更新，要求分支与 main 同步，并通过
-`tests (macos-14, 3.13)`、`tests (windows-2022, 3.12)`、`minimal-postprocess`
-三项 GitHub Actions 检查；管理员同样受约束，禁止强推和删除。多人正式参与后
-再启用至少一位非作者批准；目前平台所需批准人数为 0。实际状态以 GitHub 为准。
+Later jobs download the build, wheel, shard, test-report and handoff artifacts by name or pattern. download-artifact selects the highest artifact ID for each name, and that ID does not always come from the latest run attempt. These uploads therefore use `overwrite: true`, so a rerun tries to delete the artifact of the same name from the earlier attempt. If that delete fails, the upload continues. The `tests` and `minimal-postprocess-run` jobs then fail when an artifact name of the run, other than a log artifact, has more than one artifact. To recover, start a new run.
 
-Windows 同时支持 Python 3.12 和 3.13：main 保护保留上述三项，并新增
-`tests (windows-2022, 3.13)`，共四项必需检查；其他保护保持不变。
-工作流更新不会自动修改 GitHub 保护设置，合并前须核实必需检查已同步。
+Pass all shard manifests in numeric order to the same set checker. It verifies complete and disjoint selection and requires both `gw0` and `gw1` records per shard. Use `--serial` only for local serial tests with `controller` records. Native logs keep the 20 slowest tests and skip reasons.
 
-现行能力与待完成事项见[能力范围](capabilities.md)，
-测量工具和复现边界见[工具说明](tools.md)。
+Fast/integration logs keep the 30 slowest tests and skip reasons. Each group publishes separate JUnit and collection manifests as `test-reports-<platform>-py<version>-<fast-0|fast-1|integration>` for 7 days. Manifests include each pytest process's separate peak RSS. Process peaks cannot be summed as concurrent total peak. Statistics exclude ordinary child processes.
 
-## 数据与历史证据
+The three original `tests (<platform>, <version>)` required checks verify the expected job names and results for the selected tier.
+The `docs` tier permits only the specified runtime jobs to be skipped. Document checks must pass.
+Other tiers require successful builds, application, integration, BO, and postprocessing checks.
+The `full` tier requires complete native coverage. The `application` tier permits only exact paths in the native module list to be omitted.
+Each platform/Python summary also requires its BO and integration reports, successful collection records, and complete test counts.
+The Windows/Python 3.12 summary uses these two reports for compatibility checks.
+BO permits no skipped tests. Integration permits recorded individual skips, but a report with every test skipped must fail.
+Unexpected failures, cancellations, skips, missing reports, or coverage gaps cannot pass.
+The `minimal-postprocess` check stays separately required. In the `docs` tier, it only checks the expected job results.
+Compare fast, integration, and full-job speed separately with same-platform baselines.
 
-原始实验/CFD 数据位于本地 `data/raw_data/`，不提交。匹配版本见
-[data-revision.txt](../data-revision.txt)。清洗、拟合和本地输出规则见
-[离线模型说明](model-resources.md)。
-目录按实验、CFD 结果和工况计划分类；Excel 的新旧名称、用途及读取约束见
-[数据目录与文件名对照](data-catalog.md)。移动数据时须同步加载器和压力口径识别。
+Local timing does not promise CI speedups. Acceptance skips keep specific reasons. Skipped capabilities are not passed.
+Minimal-postprocess CI uses separate `engineering/requirements/postprocess.txt` and real 2D/3D files from another complete environment.
+The independent `result-build` matrix runs on Ubuntu 24.04 and 26.04.
+Each job fetches the locked CMake and nanobind sources, publishes the result extension and runs independent numerical references.
+After both builds pass, each `minimal-postprocess-run` job uses the result extension from its Ubuntu version.
+The macOS integration job supplies the public 2D and 3D files in `real-file-handoff`.
+Each Linux job checks macOS metrics with relative and absolute tolerances of 1e-10.
+It compares the source and wheel evaluations bit for bit and repeats the wheel evaluation in a fresh process.
+The wheel runs in a clean folder with its own environment. The log records its imported package path.
+The protected `minimal-postprocess` gate requires the matrix to pass on the application and full tiers and to skip on the docs tier.
 
-优化研究脚本、逐工况结果和探索报告保留在忽略的 `.cache/` 中，不提交或上传到
-代码仓库；长期需要的研究证据应另外做私有归档，不能把 Git 忽略规则当作备份。
-本地虚拟环境和 `.venv-path` 同样不提交，由版本化的依赖声明与锁文件重建。
-生产优化模块、回归测试、CI 工作流、锁文件及使用/架构文档随代码提交。
+The workflow keeps `real-file-handoff` and each `linux-reference-handoff-<os>` for 30 days.
+Each Linux job summary gives the commit, run ID and attempt, artifact IDs, runner image and Python version.
+To check a candidate against a base run, dispatch `ci` on the candidate with the base run ID in `reference_run`.
+The base must be a successful `ci` run with one available artifact for each required name. The job summary records its head commit, attempt and selected artifact IDs.
+Each Linux job evaluates the base files from source and from the candidate wheel and compares both with its base Linux result.
+Keep the base artifacts until acceptance. If they expire or the runner image changes, run the base commit again and compare the candidate on the same image.
 
-旧 γ/RBF、SmoothDF、水发展段及旧 sCO2 阻力模型已退役，代码和结果见
-[固定历史索引](history/legacy-models.md)。当前联合 K/cF、原水 Nu 和 D-F
-实验修正继续使用；sCO₂ Nu 的旧锚定 γ 及专属报告工具已由
-[现行有效系数](model-resources.md#sco2-有效-nu-系数)替代。历史实验误差不改写。
-当前水 CFD 工作簿缺失时不以旧版文件替代。
+Configuration alone does not show a CI pass.
 
-原 README 的历史精度与物理说明原样保存在
-[V2 README 存档](https://github.com/alexlu997/SJTU-TPMSHX-TM1/blob/b1af7edcea5796aa955aa8fae1785be3c1b57e1d/docs/history/v2-readme.md)，旧图片链接固定到历史提交。
-已移出当前文件树的图片、优化输出、探索记录与 Atlas 快照见
-[历史资料索引](history/README.md)。
-这些数字不是 TM1 或当前默认 CFD 模式的新验收。B40 原锁定测试 4/4 失败、
-3D 筛选未收敛及其他原生失败证据继续保留；不改阈值或物理范围迎合结果。
+## Collaboration and merge
 
-### 版本与验证范围
+Codex and Antigravity share the project rules in [AGENTS.md](../AGENTS.md). Use the
+[collaboration workflow](collaboration.md) for task ownership, worktrees,
+environments, synchronization, and handoff.
 
-TM1 在 [alexlu997/SJTU-TPMSHX-TM1](https://github.com/alexlu997/SJTU-TPMSHX-TM1) 独立维护，原 SJTU-TPMSHX/V2 仓库用于来源追溯。
+Public contract changes require downstream review. Solvers validate preprocessing configuration, units, and grids. Postprocessing validates native fields, boundary evidence, and states. Applications/file consumers validate metric definitions and file relationships. GUI and scheduling stay in `applications/gui/ui/` and `applications/gui/controllers/`. Model resources stay shared.
 
-[v0.1.0](https://github.com/alexlu997/SJTU-TPMSHX-TM1/releases/tag/v0.1.0) 是首个 GitHub 源码发布版本，保留 Python 与 C++ 双后端。
-0.1 发布包保留两套求解器源码。0.2 删除 Python 数值迭代器及其专用研究入口，
-并删除外层物性 Anderson；固定物性松弛、热方程与流动加速保持原有规则。
-既有守恒 EOS 能量路线默认使用 T-SOU（`temperature_sou`）。H-FOU 和 T-FOU 执行已退役；model-h 及其他温度路线保留原物理约定。历史结果仍可读取，历史检查点须使用匹配的归档运行库。运行前须构建与源码匹配的本机原生库。
+Each PR identifies affected interfaces, verification evidence, and reviewers. Current repository maintainer is `alexlu997`. Named module owners will be assigned when the additional colleague joins. Do not invent CODEOWNERS or describe model self-review as independent human approval.
 
-矩形 2D/3D 三模块主线的 M-A 合并验收已记录；M-B 扩展能力继续单独追踪。
-历史 B40 失败与物理适用范围仍须保留。当前结论见
-[能力范围与未完成事项](capabilities.md)；
-原计划、接管过程与各节点证据从[固定历史索引](history/README.md)查阅。
+The 2026-09-13 protection readback required PR updates, a branch current with main, and three GitHub Actions checks. They were `tests (macos-14, 3.13)`, `tests (windows-2022, 3.12)`, and `minimal-postprocess`. Rules also applied to administrators and prohibited force pushes/deletion. At least one non-author approval is planned when multiple people formally participate. At that recorded stage, required approval count was 0. GitHub is authoritative for actual state.
 
-2026-10-05 的候选验收保留以下边界：Ceff43 为 19/43 通过、24/43 超时，
-固定总体未通过；fixed230 执行和索引为 230/230，用时 93 分 18.5 秒，
-保存态独立检查为 229/230 通过，首行因审计工具错误未评估且未重试。
-这些局部检查不构成完整原生配置、迭代历史、F2 或实验准确度资格。
-当时源码 GUI 已有两维显示和导出证据，取消、重算、菜单配置保存重载、重启恢复及
-外循环次数显示仍待解锁 Mac 后进行可见复核。这段记录描述 2026-10-05 的状态，
-不代表后续版本的桌面验收结论。
-合入 PR #136 的 `298761d2` 基线已通过 macOS/Windows 原生 CI，见
-[CI 记录](https://github.com/alexlu997/SJTU-TPMSHX-TM1/actions/runs/37713153292)。
-早期数值比较失败仍属于其原版本记录。工程对照、严格局部回归、实验精度、
-完整性能和可见桌面验收分别保留各自门槛。
-文件夹可启动与限定回归通过不代表完整原生资格通过。
+Windows supports Python 3.12 and 3.13. Protection keeps the preceding checks and adds `tests (windows-2022, 3.13)`, for four required checks. Other protections stay unchanged. Workflow edits do not automatically update GitHub protection settings. Before a merge, make sure that the required checks pass.
+
+See [capabilities](capabilities.md) for current/open scope and [tools](tools.md) for measurements and reproduction boundaries.
+
+## Data and historical evidence
+
+Raw experiment/CFD data stays local under `data/raw_data/` and is not committed. [data-revision.txt](../data-revision.txt) records the matching version. [Model resources](model-resources.md) defines cleaning, fitting, and local output rules. Directories separate experiments, CFD results, and worklists. The [data catalog](data-catalog.md) maps Excel names, purposes, and reader constraints. Moving data requires corresponding loader and pressure-convention updates.
+
+Optimization research scripts, per-case results, and exploratory reports stay in ignored `.cache/`, without code-repository commits or uploads. Keep long-term research evidence in a separate private archive. Git ignore rules are not backups. Local environments and `.venv-path` are also untracked and are reconstructed from versioned declarations and locks. Production optimization modules, regressions, CI workflows, locks, and usage/architecture documentation stay tracked.
+
+Previous γ/RBF, SmoothDF, water developing-region, and previous sCO2 resistance models are retired. [Fixed history](history/legacy-models.md) keeps source/results. Current joint K/cF, original water Nu, and experimental D-F corrections stay. [Current effective coefficients](model-resources.md#sco2-有效-nu-系数) replace the previous sCO₂ anchored-gamma route and dedicated reports. Historical experimental errors stay unchanged. Missing current water CFD workbooks are not replaced by older files.
+
+The [V2 README archive](https://github.com/alexlu997/SJTU-TPMSHX-TM1/blob/b1af7edcea5796aa955aa8fae1785be3c1b57e1d/docs/history/v2-readme.md) keeps original accuracy and physics descriptions. Previous image links are fixed to historical commits. The [history index](history/README.md) tracks removed images, optimization outputs, exploration, and Atlas snapshots. Those values do not show new acceptance of TM1 or current default CFD mode. Original B40 4/4 failures, nonconverged 3D screening, and other native failures stay. Thresholds and physical scope are not changed to fit results.
+
+### Versions and validation scope
+
+TM1 is maintained in [alexlu997/SJTU-TPMSHX-TM1](https://github.com/alexlu997/SJTU-TPMSHX-TM1). The original SJTU-TPMSHX/V2 repository is a source reference.
+
+[v0.1.0](https://github.com/alexlu997/SJTU-TPMSHX-TM1/releases/tag/v0.1.0) is the first GitHub source release. It keeps both Python and C++ backends.
+The 0.1 archives contain both solvers. Version 0.2 removes Python numerical iterators, their research entries and outer property Anderson. Fixed property relaxation, thermal acceleration and flow acceleration keep their existing rules. T-SOU (`temperature_sou`) is the default for the existing conservative EOS energy route. H-FOU and T-FOU execution is retired. Model-h and other temperature routes keep their physical contracts. Historical results remain readable; their checkpoints require the matching archived runtime. Build matching solver, geometry, preparation and result libraries before you run 0.2.
+
+M-A merge acceptance for the rectangular 2D/3D three-module mainline is recorded. M-B extensions stay separately tracked. Historical B40 failures and physical applicability limits stay. See [capabilities and open work](capabilities.md) for current conclusions. The [fixed history index](history/README.md) keeps original plans, handoff records, and node evidence.
+
+The 2026-10-05 candidate evidence keeps these limits. Ceff43 passed 19/43 and timed out on 24/43. The fixed population failed overall. fixed230 execution and indexing completed 230/230 in 93 minutes 18.5 seconds. Independent saved-state checks passed 229/230.
+
+The first row was not evaluated because of an audit-tool error and was not retried. These checks do not show complete native configuration, iteration-history, F2, or experimental accuracy qualification.
+
+At that historical check, source GUI evidence covered 2D/3D display and export.
+Further visible checks awaited an unlocked Mac. They included cancellation, recomputation, menu save/reload, restart restoration, and outer iteration counts.
+This paragraph records the 2026-10-05 status, not the desktop acceptance state of a later version. Merged PR #136 baseline `298761d2` passed macOS/Windows native CI. See the [CI record](https://github.com/alexlu997/SJTU-TPMSHX-TM1/actions/runs/37713153292). Earlier numerical failures stay attached to their original versions.
+
+Engineering comparison, strict local regression, experimental accuracy, complete performance, and visible desktop acceptance keep separate thresholds. Folder startup and limited regression passes do not show full native qualification.

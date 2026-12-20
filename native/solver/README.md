@@ -1,101 +1,101 @@
-# 从哪里读求解器
+# Where to start in the solver
 
-[English](README.en.md)
+[中文](README.md)
 
-| 要读的计算 | 先看绑定里的调用 | 再看 C++ 如何推进 |
+| Calculation | Start with the caller | Follow the C++ solution |
 | --- | --- | --- |
-| 完整二维 | [二维阶段绑定](../../python/cpp_interface/full_2d_stage.py) | [Full2DRun::advance_impl](full_2d.cpp#L1095) 按外迭代、流动、热学三个边界推进。改速度或压力迭代，从 [simple_2d.cpp](simple_2d.cpp) 读起。 |
-| 完整三维 | [三维阶段绑定](../../python/cpp_interface/full_3d_stage.py#L288) | [Full3DRun::advance_step](full_3d.cpp#L1505) 先求两侧初始流场，再推进热学和流场更新。三维 SIMPLE 在 [simple_3d.cpp](simple_3d.cpp)。 |
-| 快速设计（Quick） | [Quick Design 绑定](../../python/cpp_interface/quick_design.py) | [solve_quick_design](quick_design_driver.cpp#L129) 按候选工况更新两侧物性，并在平面交叉流中调用[联立温度求解器](quick_coupled_temperature.hpp)。 |
+| Full 2D | [2D stage binding](../../python/cpp_interface/full_2d_stage.py) | [Full2DRun::advance_impl](full_2d.cpp#L1095) advances through the outer, flow and thermal iteration boundaries. Start in [simple_2d.cpp](simple_2d.cpp) for changes to the velocity or pressure iterations. |
+| Full 3D | [3D stage binding](../../python/cpp_interface/full_3d_stage.py#L288) | [Full3DRun::advance_step](full_3d.cpp#L1505) solves the initial flow on both sides, then updates temperature and flow. See [simple_3d.cpp](simple_3d.cpp) for 3D SIMPLE. |
+| Quick Design | [Quick Design binding](../../python/cpp_interface/quick_design.py) | [solve_quick_design](quick_design_driver.cpp#L129) updates fluid properties on both sides and selects the [coupled temperature solver](quick_coupled_temperature.hpp) for plane crossflow. |
 
-**把二维工况读完整。** 从[前处理](../preprocess/preparation_case.cpp#L1021)看两侧端口和阻力如何落到网格上，从[几何计算](../geometry/geometry.cpp#L182)看孔隙率和水力直径。接着读表中的二维求解。最后进入[后处理](../postprocess/result_stage.cpp#L1164)，查看[换热量等指标](../postprocess/result_metrics.cpp)及[质量与能量收支](../postprocess/result_balance.cpp)。
+**Follow a complete 2D case.** Start in [preparation](../preprocess/preparation_case.cpp#L1021) for ports and drag on the grid. See [geometry](../geometry/geometry.cpp#L182) for porosity and hydraulic diameter. Follow the 2D solver above. Then open [evaluation](../postprocess/result_stage.cpp#L1164) for [heat duty and other metrics](../postprocess/result_metrics.cpp) and [mass and energy balances](../postprocess/result_balance.cpp).
 
-## 按维护任务展开目录树
+## File tree by maintenance task
 
-下面按阅读顺序分组。组内文件都在同一层 `native/solver/` 目录。
+Each group gives a reading order. All files in the tree are directly under `native/solver/`.
 
 <details>
-<summary>改模型或求解流程</summary>
+<summary>Change a model or the solution procedure</summary>
 
-局部 Re 和 Nu 取用的速度见[二维](full_2d.cpp#L539)和[三维](full_3d.cpp#L877)实现。改 Nu 关联式时，读共用的 [nu_point](../numerics/fluid_properties.cpp#L301)。
+For the velocity used in local Re and Nu, see the [2D](full_2d.cpp#L539) and [3D](full_3d.cpp#L877) implementations. For changes to a Nu correlation, read the common [nu_point](../numerics/fluid_properties.cpp#L301) function.
 
-- 完整求解的迭代顺序
+- Iteration order for full runs
   - [full_2d.cpp](full_2d.cpp) · [full_3d.cpp](full_3d.cpp)
-- Quick 单候选的物性更新与热求解
+- Property updates and thermal solution for one Quick candidate
   - [quick_design_driver.cpp](quick_design_driver.cpp)
-- 速度与压力的 SIMPLE 迭代
+- SIMPLE velocity and pressure iterations
   - [simple_2d.cpp](simple_2d.cpp) · [simple_3d.cpp](simple_3d.cpp)
-- 压力修正、候选解与收敛判据
+- Pressure correction, candidate selection and convergence
   - [simple_pressure.cpp](simple_pressure.cpp) · [pressure_candidate.cpp](pressure_candidate.cpp) · [simple_convergence.cpp](simple_convergence.cpp)
-- model-h 热方程
+- Model-h thermal equations
   - [model_h_2d.cpp](model_h_2d.cpp) · [model_h_3d.cpp](model_h_3d.cpp) · [model_h_coupled_gmres.hpp](model_h_coupled_gmres.hpp) · [model_h_common.hpp](model_h_common.hpp)
-- 焓方程、状态方程和扫掠
+- Enthalpy driver, equation of state and sweeps
   - [enthalpy_driver.cpp](enthalpy_driver.cpp) · [enthalpy_eos.cpp](enthalpy_eos.cpp) · [enthalpy_sweeps.cpp](enthalpy_sweeps.cpp)
-- 温度方程与交错网格离散
+- Temperature equations and staggered discretization
   - [temperature_driver.cpp](temperature_driver.cpp) · [temperature_staggered.cpp](temperature_staggered.cpp) · [temperature_faces.hpp](temperature_faces.hpp) · [temperature_active_line.hpp](temperature_active_line.hpp)
-- 守恒能量方程的有限体积离散
+- Finite-volume discretization for conservative energy
   - [conservative_energy.cpp](conservative_energy.cpp) · [energy_fv_rows.hpp](energy_fv_rows.hpp)
-- true-h 输入检查
+- Input checks for true-h
   - [true_h_preparation.cpp](true_h_preparation.cpp) · [true_h_preparation.hpp](true_h_preparation.hpp)
-- 二维细化与三维场辅助函数
+- 2D refinement and 3D field operations
   - [refinement_2d.cpp](refinement_2d.cpp) · [full_3d_fields.hpp](full_3d_fields.hpp)
-- 迭代加速与线性求解器（改数值方法时展开读）
+- Iteration acceleration and linear solvers
   - [anderson.hpp](anderson.hpp) · [anderson_lapack.hpp](anderson_lapack.hpp) · [classical_amg.cpp](classical_amg.cpp) · [classical_amg.hpp](classical_amg.hpp) · [classical_amg_kernels.hpp](classical_amg_kernels.hpp) · [classical_amg_svd_lp64.cpp](classical_amg_svd_lp64.cpp) · [classical_amg_svd_lp64.hpp](classical_amg_svd_lp64.hpp) · [superlu_solve.c](superlu_solve.c) · [superlu_hooks.h](superlu_hooks.h)
 
 </details>
 
 <details>
-<summary>查调用接口</summary>
+<summary>Trace a caller into the solver</summary>
 
-Python 绑定 [python/cpp_interface/](../../python/cpp_interface/) 调用下列阶段入口。
+The Python bindings in [python/cpp_interface/](../../python/cpp_interface/) call these stage entries.
 
-- 阶段入口，依次为二维、三维和 Quick
+- Stage entries for 2D, 3D and Quick, respectively
   - [stage_run.cpp](stage_run.cpp) · [stage_run_3d.cpp](stage_run_3d.cpp) · [quick_design_run.cpp](quick_design_run.cpp)
-- 准备好的网格与保存的模型参数
+- Prepared meshes and saved model parameters
   - [prepared_mesh.cpp](prepared_mesh.cpp) · [stage_saved_models.hpp](stage_saved_models.hpp)
-- 阶段内部的完整求解入口与视图
+- Full-run stage adapters and internal views
   - [full_2d_stage.cpp](full_2d_stage.cpp) · [full_3d_stage.cpp](full_3d_stage.cpp) · [saved_plane.hpp](saved_plane.hpp) · [saved_volume.hpp](saved_volume.hpp)
-- 算法标识与默认值
+- Recipe identity and defaults
   - [stage_algorithms.cpp](stage_algorithms.cpp) · [stage_algorithms.hpp](stage_algorithms.hpp)
-- Quick Design 阶段接口与求解
+- Quick Design stage interface and solve
   - [quick_design_stage.hpp](quick_design_stage.hpp) · [quick_design_solve.cpp](quick_design_solve.cpp)
 
 </details>
 
 <details>
-<summary>查返回的场、求解记录和诊断</summary>
+<summary>Find returned fields, run records and diagnostics</summary>
 
-要改换热量的定义，直接看[后处理指标公式](../postprocess/result_metrics.cpp)。
+For the definition of heat duty, see the [metric functions](../postprocess/result_metrics.cpp).
 
-- 二维和三维场结果的采集
+- Capture of 2D and 3D field results
   - [stage_capture_2d.cpp](stage_capture_2d.cpp) · [stage_capture_2d.hpp](stage_capture_2d.hpp) · [stage_capture_3d.cpp](stage_capture_3d.cpp) · [stage_capture_3d.hpp](stage_capture_3d.hpp)
-- 执行报告与阶段记录
+- Execution reports and stage records
   - [execution_report.cpp](execution_report.cpp) · [execution_report.hpp](execution_report.hpp) · [stage_records.hpp](stage_records.hpp)
-- 闭合关系的适用范围、物性采样与物理收支
+- Closure ranges, property samples and physical balances
   - [closure_ranges.hpp](closure_ranges.hpp) · [closure_evidence_c_views.hpp](closure_evidence_c_views.hpp) · [property_sampling_c_views.hpp](property_sampling_c_views.hpp) · [physical_ledger_c_views.hpp](physical_ledger_c_views.hpp)
-- 完整结果中的流动和热学数据视图
+- Flow and thermal data views in full results
   - [simple_2d_c_views.hpp](simple_2d_c_views.hpp) · [simple_3d_c_views.hpp](simple_3d_c_views.hpp) · [model_h_c_views.hpp](model_h_c_views.hpp) · [enthalpy_c_views.hpp](enthalpy_c_views.hpp) · [temperature_c_views.hpp](temperature_c_views.hpp)
 
 </details>
 
 <details>
-<summary>查暂停、检查点和续算</summary>
+<summary>Trace a pause, checkpoint or resume</summary>
 
-从[二维快照](full_2d.cpp#L1320)或[三维快照](full_3d.cpp#L1767)看要保存哪些迭代量。桌面应用从 [resume_loaded_run](../../python/applications/execution/recovery.py#L78) 恢复磁盘上的记录。
+See the [2D snapshot](full_2d.cpp#L1320) or [3D snapshot](full_3d.cpp#L1767) for the iteration state. The desktop application calls [resume_loaded_run](../../python/applications/execution/recovery.py#L78) to resume from disk.
 
-- 完整求解状态的编码与解码
+- Encoding and decoding of full run state
   - [full_run_state.cpp](full_run_state.cpp)
-- 温度迭代状态的校验
+- Validation of saved temperature state
   - [temperature_run_state.hpp](temperature_run_state.hpp)
-- 生成状态格式使用的构建标识
+- Build identifier for saved state
   - [write_state_build_id.cmake](write_state_build_id.cmake)
 
 </details>
 
 <details>
-<summary>查构建与导出</summary>
+<summary>Find build and export settings</summary>
 
-- 求解库构建、SuperLU 配置和导出符号
+- Solver build, SuperLU configuration and exported symbols
   - [CMakeLists.txt](CMakeLists.txt) · [superlu-lu-only.cmake](superlu-lu-only.cmake) · [solver.exports](../bindings/solver.exports)
 
 </details>

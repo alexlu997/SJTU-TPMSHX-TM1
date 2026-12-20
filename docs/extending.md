@@ -1,10 +1,8 @@
 # Contributor extension guide
 
-[中文](extending.zh-CN.md) | [English](extending.md)
-
 Use this guide to find where an extension starts, which interfaces it changes, and which checks apply.
 It maps the code on `main` across C++ numerical owners, Python bindings, saved data, and the GUI.
-See [architecture](architecture.md) for the three-stage flow and physical invariants, and [verification](verification.en.md) for local and CI commands.
+See [architecture](architecture.md) for the three-stage flow and physical invariants, and [verification](verification.md) for local and CI commands.
 
 ## Quick route index
 
@@ -85,9 +83,9 @@ Items marked **(new fluid)** apply only when you add a new working fluid.
 
 - A new fluid or Nu closure needs physical evidence from CFD or experiments before production use.
 - Keep raw datasets in local `data/raw_data/` without committing them.
-  Record provenance and bounds in [model resources](model-resources.en.md) and the [data catalog](data-catalog.en.md).
+  Record provenance and bounds in [model resources](model-resources.md) and the [data catalog](data-catalog.md).
 - Define temperature, pressure, `Re`, and `Pr` limits for `evaluate_applicability` and `evaluate_qualification` in [python/postprocess/api.py](../python/postprocess/api.py) (backed by [native/postprocess/result_stage.cpp](../native/postprocess/result_stage.cpp)).
-- Update [capabilities](capabilities.en.md) to state what the new fluid or law supports and what stays out of scope.
+- Update [capabilities](capabilities.md) to state what the new fluid or law supports and what stays out of scope.
 - **Physical acceptance is the user's decision.** Passing unit tests, native smoke tests, or CI does not approve a physical model for design use.
 
 <a id="new-gui-panel-or-dialog"></a>
@@ -143,9 +141,9 @@ Use the table below to find each GUI and controller file that can change.
 
 - **Application layer calls**: Call public application or postprocessing entries ([python/compute.py](../python/compute.py), [python/applications/design/](../python/applications/design/), [python/applications/optimization/](../python/applications/optimization/), [python/postprocess/result_display.py](../python/postprocess/result_display.py)), not `python/cpp_interface/` directly.
 - **OpenSpec UI requirements**: Do a check against the nine active `ui-*` specifications under [openspec/specs/](../openspec/specs/):
-  - [ui-result-workbench](../openspec/specs/ui-result-workbench/spec.en.md) and [ui-layout-hygiene](../openspec/specs/ui-layout-hygiene/spec.en.md) (workbench cards, no horizontal scroll, `ResultCache` ownership).
-  - [ui-cta-and-shortcuts](../openspec/specs/ui-cta-and-shortcuts/spec.en.md), [ui-workflow-ia](../openspec/specs/ui-workflow-ia/spec.en.md), and [ui-optimize-wizard](../openspec/specs/ui-optimize-wizard/spec.en.md) (primary actions, navigation, wizard states).
-  - [ui-chinese-chrome](../openspec/specs/ui-chinese-chrome/spec.en.md), [ui-design-tokens](../openspec/specs/ui-design-tokens/spec.en.md), [ui-group-badges](../openspec/specs/ui-group-badges/spec.en.md), and [ui-results-quickswitch](../openspec/specs/ui-results-quickswitch/spec.en.md) (labels, theme tokens, badges, result switching).
+  - [ui-result-workbench](../openspec/specs/ui-result-workbench/spec.md) and [ui-layout-hygiene](../openspec/specs/ui-layout-hygiene/spec.md) (workbench cards, no horizontal scroll, `ResultCache` ownership).
+  - [ui-cta-and-shortcuts](../openspec/specs/ui-cta-and-shortcuts/spec.md), [ui-workflow-ia](../openspec/specs/ui-workflow-ia/spec.md), and [ui-optimize-wizard](../openspec/specs/ui-optimize-wizard/spec.md) (primary actions, navigation, wizard states).
+  - [ui-chinese-chrome](../openspec/specs/ui-chinese-chrome/spec.md), [ui-design-tokens](../openspec/specs/ui-design-tokens/spec.md), [ui-group-badges](../openspec/specs/ui-group-badges/spec.md), and [ui-results-quickswitch](../openspec/specs/ui-results-quickswitch/spec.md) (labels, theme tokens, badges, result switching).
 
 ### 4. Existing tests to extend
 
@@ -158,9 +156,9 @@ Use the table below to find each GUI and controller file that can change.
 
 ### 5. Validation and data
 
-- Run offscreen GUI tests, layout hygiene checks, and import-graph checks from the [verification guide](verification.en.md).
-- Update both `spec.md` and `spec.en.md` in any affected `openspec/specs/ui-*/` folder when UI behavior changes.
-- Headless CI does not replace real desktop visual or OpenGL 3D checks on macOS and Windows. See [Qt rendering](verification.en.md#qt-rendering).
+- Run offscreen GUI tests, layout hygiene checks, and import-graph checks from the [verification guide](verification.md).
+- Update both `spec.md` and `spec.md` in any affected `openspec/specs/ui-*/` folder when UI behavior changes.
+- Headless CI does not replace real desktop visual or OpenGL 3D checks on macOS and Windows. See [Qt rendering](verification.md#qt-rendering).
 - Get user approval for undecided user-facing workflows or layout contracts before you merge them.
 
 <a id="third-tpms-topology"></a>
@@ -213,5 +211,5 @@ Use the table below to find each core dispatch, model resource, GUI, and Quick D
 ### 5. Validation and data
 
 - A third TPMS topology needs physical calibration data: level-set wall fit, solid tortuosity (`chi`), per-fluid Nu fits, and fixed D-F CFD tables.
-- Record data sources, bounds, and unsupported combinations in [model resources](model-resources.en.md), the [data catalog](data-catalog.en.md), and [capabilities](capabilities.en.md).
+- Record data sources, bounds, and unsupported combinations in [model resources](model-resources.md), the [data catalog](data-catalog.md), and [capabilities](capabilities.md).
 - **Physical acceptance is the user's decision.**

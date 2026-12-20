@@ -1,115 +1,124 @@
-# 仓库目录与文档导航
+# Repository and document index
 
-[中文](README.md) | [English](README.en.md)
+The C++ stages are in [native](../native/). The Python applications are in [python](../python/).
+Start with the [module map](../python/README.md) to read the code.
+Use the [first run instructions](first-run.md) to run the application.
 
-C++ 数值实现按计算阶段放在 [native/](../native/)，Python 应用集中在 [python/](../python/)。
-读代码从[模块地图](../python/README.md)开始，运行程序从
-[首次运行说明](first-run.md)开始。
+## Current documents
 
-## 当前文档
-
-| 内容 | 入口 |
+| Subject | Entry |
 | --- | --- |
-| 运行桌面界面、快速设计与优化 | [界面操作指南](gui-guide.md) |
-| 本地检查、CI 与验收记录 | [验证指南](verification.md) |
-| 新增流体、Nu 闭合、GUI 面板与拓扑的扩展路线 | [贡献者扩展指南](extending.zh-CN.md) |
-| 系统地图、包名映射与跨目录 C++ 依赖边 | [架构说明](architecture.zh-CN.md) |
-| 详细数值、运行、界面与物理契约 | [数值与运行契约](numerical-contracts.zh-CN.md) |
-| C++ 数值后端、原生 ABI 与构建 | [C++ 接入说明](cpp-migration.zh-CN.md) |
-| Python 适配层调用的原生阶段扩展接口 | [原生阶段接口](native-stages.zh-CN.md) |
-| 已授权的稳态单相求解器设计与任务节点 | [统一求解器设计](unified-solver.zh-CN.md) |
-| macOS/Windows 项目文件夹运行与可选打包 | [桌面运行说明](desktop.md) |
-| CaseData、FieldResult、指标与文件交接 | [三模块数据契约](contracts/three_module_v1/README.zh-CN.md) |
-| 已交付能力、M-B 未完成事项与阻塞条件 | [能力范围](capabilities.md) |
-| 离线清洗、sCO2 有效 Nu 与上海空气阻力标定来源 | [模型资源](model-resources.md) |
-| 数据文件名、已结案缺项与水 Nu 选择 | [数据目录](data-catalog.md) |
-| 工程、验证、研究与性能工具的输入输出 | [工具入口](tools.md) |
-| 数值/实验验证工具与方向系数研究边界 | [验证导航](../python/development/validation/README.md) |
-| GUI、孔隙率与 CI 的现行行为要求 | [OpenSpec 规范](../openspec/specs/) |
-| 历史报告、任务图、旧基准与退役工具 | [固定历史索引](history/README.md) |
+| GUI, Quick Design and optimization | [GUI guide](gui-guide.md) |
+| Local checks, CI and acceptance records | [Verification guide](verification.md) |
+| Worked routes to add fluids, Nu closures, GUI panels, or topologies | [Contributor extension guide](extending.md) |
+| System map, package names, and cross-directory C++ edges | [Architecture](architecture.md) |
+| Detailed numerical, runtime, UI, and physical contracts | [Numerical and runtime contracts](numerical-contracts.md) |
+| C++ numerical backend, native ABI and builds | [C++ integration](cpp-migration.md) |
+| Native stage extension interfaces that the Python adapters call | [Native stage interfaces](native-stages.md) |
+| Authorized steady single-phase solver design and task nodes | [Unified solver design](unified-solver.md) |
+| macOS/Windows project folders and optional packaging | [Desktop operation](desktop.md) |
+| CaseData, FieldResult, metrics and file transport | [Public data contract](contracts/three_module_v1/README.md) |
+| Delivered capabilities, unfinished M-B work and blockers | [Capabilities](capabilities.md) |
+| Offline processing, effective sCO2 Nu and Shanghai air calibration | [Model resources](model-resources.md) |
+| Data filenames, closed missing-data items and water Nu selection | [Data catalog](data-catalog.md) |
+| Engineering, validation, research and performance tools | [Tool index](tools.md) |
+| Numerical/experimental checks and directional-factor research limits | [Validation index](../python/development/validation/README.md) |
+| Current GUI, porosity and CI requirements | [OpenSpec specifications](../openspec/specs/) |
+| Historical reports, task graphs, benchmarks and retired tools | [History index](history/README.md) |
 
-## 根目录各自放什么
+## Root directories
 
-| 目录 | 用途 |
+| Directory | Contents |
 | --- | --- |
-| [native/preprocess/](../native/preprocess/)、[native/solver/](../native/solver/)、[native/postprocess/](../native/postprocess/) | C++ 前处理、求解和后处理 |
-| [native/geometry/](../native/geometry/)、[native/numerics/](../native/numerics/)、[native/include/](../native/include/) | 几何、共用数值函数及头文件 |
-| [tests/cpp/](../tests/cpp/) | C++ 调用与内核测试 |
-| [tests/python/](../tests/python/) | Python 自动化测试、原生绑定测试、GUI 测试与独立参考实现 |
-| [python/](../python/) | 四个计算入口、应用、数据类型、文件读写、模型资源与 C++ 调用接口 |
-| [engineering/](../engineering/) | `scripts/` 构建与检查脚本、`packaging/` 打包配置、`requirements/` 精确依赖锁 |
-| [docs/](./) | 当前说明、`contracts/` 公共数据契约与历史资料入口 |
-| [examples/](../examples/) | 公开调用示例和首次运行配置 |
-| [openspec/](../openspec/) | 按功能分开的现行行为规范 |
-| [.github/workflows/](../.github/workflows/) | macOS / Windows CI 与最小后处理环境检查配置 |
+| [preprocess](../native/preprocess/), [solver](../native/solver/), [postprocess](../native/postprocess/) | C++ preparation, solving, and evaluation. |
+| [geometry](../native/geometry/), [numerics](../native/numerics/), [include](../native/include/) | Geometry, common numerical functions, and headers. |
+| [tests/cpp](../tests/cpp/) | C++ tests for callers and numerical functions. |
+| [tests/python](../tests/python/) | Automated Python, native-binding, and GUI tests, plus independent test references. |
+| [python](../python/) | Four computation entries, Python applications, data types, file I/O, model resources and native interfaces. |
+| [engineering](../engineering/) | scripts for builds and checks, packaging configuration and exact requirements locks. |
+| [docs](./) | Current documents, public data contracts under contracts, and historical references. |
+| [examples](../examples/) | Public API examples and first run configurations. |
+| [openspec](../openspec/) | Current requirements grouped by function. |
+| [.github/workflows](../.github/workflows/) | Configuration for macOS/Windows CI and minimal postprocessing checks. |
 
-包内 [development/](../python/development/) 保留 `validation/` 与 `runs/` 两类；自动化测试位于根目录 [tests/python/](../tests/python/)。
-公共数据契约的实现在 [data_types/](../python/data_types/) 和 [file_io/](../python/file_io/)。
+Package-level [development](../python/development/) keeps two groups: validation and runs. Automated Python tests live in [tests/python/](../tests/python/).
+Public data contracts are implemented in [data_types/](../python/data_types/) and [file_io/](../python/file_io/).
 
-`pyproject.toml` 集中定义构建、依赖声明、pytest、mypy 和 lint 配置。
-根目录 `MANIFEST.in` 选择源码发行包文件；wheel 使用 `pyproject.toml` 中显式声明的资源清单。
-`engineering/requirements/` 保存各用途的精确依赖锁；根目录 `requirements.txt` 用于独立开发环境安装。
-`[tool.mypy].files` 声明公共接口与数据契约的显式类型检查范围，执行方式见
-[环境与检查](verification.md)。
-`AGENTS.md` 记录项目协作规则，`LICENSE` 记录许可，`data-revision.txt` 声明配套数据版本。
-原始实验/CFD 数据位于本地 `data/raw_data/`，研究脚本与结果放在忽略的 `.cache/`，
-均不随公共代码仓库提交。旧 `reports/` 输出目录也被忽略，避免旧命令重新提交结果表。
+`pyproject.toml` defines builds, dependency declarations, pytest, mypy, and lint settings.
+Root `MANIFEST.in` selects source-distribution files. The wheel uses the explicit resource list in `pyproject.toml`.
+`engineering/requirements/` holds exact locks for each environment purpose. Root `requirements.txt` installs an isolated development environment.
+`[tool.mypy].files` selects public interfaces and data contracts for type checks. See [environment and checks](verification.md). `AGENTS.md` defines collaboration rules. `LICENSE` states the license.
 
-生产 CFD 系数 CSV 和测试读取的 MMS 数据继续保留；历史 `golden_3d.json`、旧 γ 快照、
-阶段报告与任务过程文件从固定 Git 历史查阅，不再作为当前测试资源或当前精度说明。
+`data-revision.txt` declares the associated data version. Raw experiment and CFD data stay in local `data/raw_data/`. Research scripts and results stay in ignored `.cache/`. Neither location is committed. The previous `reports/` output directory is also ignored.
 
-M-A 三模块主线完成不代表 M-B 扩展功能完成，也不代表实验精度已通过。
-原 B40 失败、冻结参考和历史结论按原状态保留。
+Production CFD coefficient CSVs and MMS data used by tests stay.
+Historical `golden_3d.json`, previous gamma snapshots, stage reports and task records are available through fixed Git history.
+They are not current test resources or evidence of current accuracy.
 
-## 双语文档与术语
+M-A completion does not show M-B completion or experimental accuracy.
+Keep the original B40 failures, frozen references and historical conclusions.
 
-当前使用说明、架构、接口和现行规范提供中英文版本。原路径保留其主语言，
-另一版本使用 `.en.md` 或 `.zh-CN.md`，页首提供语言切换。
-历史正文、外部引文和许可证保留原文；历史索引及当前用途说明提供双语。
-代理指令与协作流程（`AGENTS.md`、`docs/collaboration.md`、`docs/agent-hazards.md`）仅保留英文，无须另建中文副本；现行英文指令的修改仍遵守以下写作规则。
+## Bilingual documents and terminology
 
-英文按 [ASD-STE100 Issue 9](https://www.asd-ste100.org/about_STE.html)的受控英语规则编写。
-范围包括技术文档、代理指令、代码注释、docstring、面向用户的说明、提交说明及 PR 文本。
-新增或修改的注释和 docstring 使用英文。注释保持简短，说明代码本身没有表达的原因。
-新增和修改的文字直接执行这些规则；相关工作触及存量文字时一并修订，其他存量文字
-的集中改写另设任务。
+Current usage, architecture, contract and specification documents have Chinese and English versions.
+The existing path keeps its main language. Its companion uses `.en.md` or `.zh-CN.md`.
+Each page gives language links.
+Historical bodies, external quotations, and license texts keep their original text.
+Historical indexes and current usage explanations have both languages.
+Agent instructions and procedures (`AGENTS.md`, `docs/collaboration.md`, `docs/agent-hazards.md`) have an English version only.
+Changes to current English instructions must follow the writing rules below.
 
-操作步骤每句表达一个动作，操作句不超过 20 词，描述句不超过 25 词。
-代码、字段、模型名称和下列技术名词保持固定写法。语言修订不得改变标识符、命令、
-公式、单位、外部引文和许可证原文。中文与英文保持相同结构、技术含义和术语对应；
-STE 本身是英文规范。
-审查包括词义、词性、句式和技术术语。句长检查辅助语义与技术审读，不代表独立的
-STE 合规认证。
+English text follows the controlled-language rules of [ASD-STE100 Issue 9](https://www.asd-ste100.org/about_STE.html).
+This includes technical documents, agent instructions, code comments, docstrings, user-facing explanations, commit messages, and PR text.
+Write new or changed comments and docstrings in English.
+Keep comments short. Explain reasons that the code does not show.
+Apply these rules to new and changed text.
+Revise existing text when related work touches it.
+A rewrite of other existing text needs a separate task.
 
-| 英文技术名词 | 中文 | 本项目含义 |
+Use one action per procedural sentence.
+Limit procedural sentences to 20 words and descriptive sentences to 25 words.
+Keep fixed spellings for code, fields, model names, and the technical terms below.
+Keep identifiers, commands, formulas, units, external quotations, and license text unchanged during language edits.
+Chinese text keeps the English structure, technical meaning, and terminology.
+STE is an English standard.
+
+Review word meanings, parts of speech, sentences, and technical terms.
+Sentence-length checks support semantic and technical review. They are not independent STE certification.
+
+| English term | Chinese term | Meaning in TM1 |
 | --- | --- | --- |
-| solver backend | 求解后端 | 通过 RunControl 使用的数值实现；0.2 使用 C++ |
-| prepared case | 准备态工况 | 前处理生成的 CaseData，包含实际网格及固定物理输入 |
-| native evidence | 原生证据 | 求解时记录的场、通量、压力与状态 |
-| ABI | 二进制接口 | C 结构布局、符号、版本及内存所有权约定 |
-| metric | 指标 | 带单位、定义版本和可用状态的派生量 |
-| completed | 执行完成 | 执行返回完成状态，不自动表示收敛 |
-| converged | 已收敛 | 对应路线的数值与物理门槛通过 |
-| available | 可用 | 已记录证据足以计算所请求指标，不代表求解已收敛 |
-| engineering parity | 工程一致性 | 相同输入和预算下满足既定工程误差与独立物理门槛 |
-| numerical verification | 数值验证 | 数值公式、离散、求解与守恒检查 |
-| experimental validation | 实验验证 | 在声明适用范围内与实验观测比较 |
-| qualification | 资格检查 | 对明确能力、平台和版本完成规定验收 |
-| replay | 重放 | 从保存的准备态执行，或从保存的结果独立后处理 |
+| solver backend | 求解后端 | The numerical implementation used through RunControl. Version 0.2 uses C++. |
+| prepared case | 准备态工况 | CaseData from preprocessing, with the actual grid and fixed physical inputs. |
+| native evidence | 原生证据 | Fields, fluxes, pressure and status recorded during execution. |
+| ABI | 二进制接口 | C structure layout, symbols, versions and memory ownership. |
+| metric | 指标 | A derived quantity with a unit, definition version and availability status. |
+| completed | 执行完成 | Execution returned a completed state. This does not show convergence. |
+| converged | 已收敛 | The route passed its numerical and physical gates. |
+| available | 可用 | The recorded evidence is sufficient to calculate the requested metric. This status does not show solver convergence. |
+| engineering parity | 工程一致性 | Results meet specified error limits and independent physical gates with matching inputs and budgets. |
+| numerical verification | 数值验证 | Checks of formulas, discretization, execution and conservation. |
+| experimental validation | 实验验证 | Comparison with experimental observations within the declared scope. |
+| qualification | 资格检查 | Required acceptance checks for a specified capability, platform and version. |
+| replay | 重放 | Execution from a saved prepared case, or independent postprocessing from a saved result. |
 
-词汇审读依据[官方 Issue 9 词典](https://www.asd-ste100.org/assets/files/ASD-STE100_ISSUE9.pdf)的词义和词性。
-例如，`check` 用作名词，动作用 `do a check` 表达；一般意义的 `retain` 和 `preserve` 使用 `keep`。
-强制要求使用 `must`。引用的界面标签和代码标识保持原文。
+The vocabulary review uses the word meanings and parts of speech in the
+[official Issue 9 dictionary](https://www.asd-ste100.org/assets/files/ASD-STE100_ISSUE9.pdf).
+For example, use `check` as a noun and `do a check` for the action.
+Use `keep` for the general meanings of `retain` and `preserve`.
+Use `must` for mandatory requirements. Keep quoted interface labels and code identifiers unchanged.
 
-以下技术词保留其数学、物理或软件含义，不能用作已批准一般词汇的任意替代。
+These technical terms keep their mathematical, physical, or software meanings.
+They are not general alternatives to approved dictionary words.
 
-| 领域与词性 | 技术词 | 含义边界 |
+| Subject and word type | Technical terms | Meaning boundary |
 | --- | --- | --- |
-| 数值与物理名词 | residual, accuracy, convergence, conservation, enthalpy, porosity, interpolation, boundary flux, pressure reference, finite-volume row | 架构和模型文档定义的量与方法；accuracy 不表示重复性 |
-| 软件名词 | case, field, state, backend, ABI, callback, archive, metadata, cache, build, worker, trace, result owner, worktree, branch, commit, PR, CI | 公共契约、当前实现及 Git 协作流程定义的对象和过程 |
-| 证据名词 | original budget, native evidence, engineering parity, acceptance gate, qualification, experimental validation | 明确版本和范围下记录的参考、限制与证据 |
-| 数值动词 | solve, converge, discretize, interpolate, integrate, normalize, extrapolate, refine, fit, calibrate, clip, relax | 对应的数值操作，不表示物理结果已通过验收 |
-| 软件动词 | build, compile, run, load, parse, serialize, deserialize, validate, allocate, release, cache, replay, export, import, commit, push, merge, fast-forward | 对应计算机或 Git 操作；例如 build 生成二进制，不表示数值资格已通过 |
+| Numerical and physical nouns | residual, accuracy, convergence, conservation, enthalpy, porosity, interpolation, boundary flux, pressure reference, finite-volume row | The quantities and methods defined in the architecture and model documents. Accuracy does not mean repeatability. |
+| Software nouns | case, field, state, backend, ABI, callback, archive, metadata, cache, build, worker, trace, result owner, worktree, branch, commit, PR, CI | Objects and processes defined by the public contracts, current implementation, and Git workflow. |
+| Evidence nouns | original budget, native evidence, engineering parity, acceptance gate, qualification, experimental validation | The recorded reference, limits, and evidence for a specified version and scope. |
+| Numerical verbs | solve, converge, discretize, interpolate, integrate, normalize, extrapolate, refine, fit, calibrate, clip, relax | The corresponding numerical operation. These terms do not imply that a physical result passed its acceptance gates. |
+| Software verbs | build, compile, run, load, parse, serialize, deserialize, validate, allocate, release, cache, replay, export, import, commit, push, merge, fast-forward | The corresponding computer or Git operation. For example, a build creates a binary. It does not show numerical qualification. |
 
-字段名和代码字面值不翻译。一次修改同步核对两种语言的默认值、单位、限制、
-命令和当前证据；旧链接入口及被引用锚点继续保留。
+Do not translate field names or code literals.
+For each change, compare defaults, units, limits, commands and current evidence in both languages.
+Keep existing link entry points and referenced anchors.

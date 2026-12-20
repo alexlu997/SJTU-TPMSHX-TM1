@@ -1,7 +1,5 @@
 # SJTU-TPMSHX-TM1 architecture
 
-[中文](architecture.zh-CN.md) | [English](architecture.md)
-
 ## System overview and three public stages
 
 Version 0.2 uses C++ as the only numerical backend.
@@ -47,7 +45,7 @@ See [native/include/tpmshx/](../native/include/tpmshx/), [tests/cpp/](../tests/c
 | Application start [main.py](../main.py) | The only entry for source and frozen applications. It selects `gui` (default), the CLI stages, `summary`, `design`, `optimize`, `worker` or source-only `mcp`. Command-line modes write UTF-8 text to standard output and standard error. |
 | Checkout loader [tm1.py](../tm1.py) | Loads `python/__init__.py` as `tm1` when commands run from the repository root. `main.py`, the module commands of the `tm1` tools and pytest use it in a source checkout. |
 | Installed wheel layout `tm1/` | Packs Python modules and declared JSON, CSV, and icon resources from `pyproject.toml`, without native libraries. [check_types.py](../engineering/scripts/check_types.py) builds the same tree through [python_source.py](../engineering/packaging/python_source.py) for `mypy`. |
-| Live library directory `native/lib/<host>/` | Git-ignored path where [build_native_dependencies.py](../engineering/scripts/build_native_dependencies.py) publishes the four images for source runs. `provenance.py` defines `PUBLISHED_LIBRARY_DIR`; `extensions.py` and `module_ports.py` read it. Frozen desktop builds load `native/`. Run `build_native_dependencies.py verify-published` with the `.venv-path` interpreter for the [published native image check](verification.en.md#published-native-images). It compares published exports against the geometry, preparation, solver, and result manifests and prints each build record (`build.json` and `*-build.json`). |
+| Live library directory `native/lib/<host>/` | Git-ignored path where [build_native_dependencies.py](../engineering/scripts/build_native_dependencies.py) publishes the four images for source runs. `provenance.py` defines `PUBLISHED_LIBRARY_DIR`; `extensions.py` and `module_ports.py` read it. Frozen desktop builds load `native/`. Run `build_native_dependencies.py verify-published` with the `.venv-path` interpreter for the [published native image check](verification.md#published-native-images). It compares published exports against the geometry, preparation, solver, and result manifests and prints each build record (`build.json` and `*-build.json`). |
 
 ## Directory owners
 
@@ -114,7 +112,7 @@ The protocol and worker keep model-provider SDKs outside their import boundaries
 | Data, I/O, and controls | [data_types/](../python/data_types/), [file_io/](../python/file_io/), [run_control/](../python/run_control/) | Owns `ComputeConfig`, `CaseData`, `FieldResult`, `PerformanceResult`, `metric_spec`, file I/O, cancellation, and provenance. |
 | Validation and oracles | [development/](../python/development/), [tests/python/](../tests/python/) | Owns validation and run tools. Keeps pure-formula test oracles outside runtime wheels. |
 
-See [kept Python responsibilities](numerical-contracts.md#retained-python-responsibilities) for cache sizes and boundary rules, and [Python source map](../python/README.en.md) for module entry points.
+See [kept Python responsibilities](numerical-contracts.md#retained-python-responsibilities) for cache sizes and boundary rules, and [Python source map](../python/README.md) for module entry points.
 
 ## Cross-directory C++ edges
 
@@ -149,9 +147,9 @@ Detailed numerical, runtime, UI, and physical contracts are in [numerical and ru
 - <a id="native-3d-continuation"></a>**Interfaces, continuation, and optimization**: [persistent interfaces](numerical-contracts.md#persistent-interfaces-and-physical-state) and [2D/3D continuation, cancellation, and BO](numerical-contracts.md#native-3d-continuation).
 - <a id="ui-structure"></a>**Desktop UI and result cache**: [UI structure](numerical-contracts.md#ui-structure) (user storage, preflight, workbench modules, `ResultCache`, exports).
 - <a id="physical-invariants"></a>**Physical constraints and `sF` windows**: [physical invariants](numerical-contracts.md#physical-invariants) (12 core invariants, frozen `sF` constants, and calibration velocity windows).
-- <a id="local-data"></a>**Raw data layout**: [local data](numerical-contracts.md#local-data) and the [data catalog](data-catalog.en.md).
+- <a id="local-data"></a>**Raw data layout**: [local data](numerical-contracts.md#local-data) and the [data catalog](data-catalog.md).
 
-Companion documents: [public data contract](contracts/three_module_v1/README.md), [capabilities](capabilities.en.md), [model resources](model-resources.en.md), and [verification guide](verification.en.md).
+Companion documents: [public data contract](contracts/three_module_v1/README.md), [capabilities](capabilities.md), [model resources](model-resources.md), and [verification guide](verification.md).
 
 <a id="extension-points"></a>
 

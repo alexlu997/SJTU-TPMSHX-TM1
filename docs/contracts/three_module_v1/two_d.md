@@ -1,7 +1,5 @@
 # 2D producer contract — implementation v1
 
-[中文](two_d.zh-CN.md) | [English](two_d.md)
-
 `CaseData.grid` records physical `(x,y)` axes, metre-valued `dx`, `dy`, edge
 arrays and breakpoint coordinates. Shapes are effective cell counts, including
 wall refinement, not requested counts. The solver validates positive finite

@@ -1,7 +1,5 @@
 # 3D producer contract — implementation v1
 
-[中文](three_d.zh-CN.md) | [English](three_d.md)
-
 Preparation emits the actual SI grid: physical `(x,y,z)` cell widths and edges,
 including refinement. `parameters.prepared` contains axis maps, opening
 fractions, geometry and inlet properties. The backend validates these against

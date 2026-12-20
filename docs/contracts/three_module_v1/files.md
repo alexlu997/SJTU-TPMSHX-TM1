@@ -1,7 +1,5 @@
 # File transport v1
 
-[中文](files.zh-CN.md) | [English](files.md)
-
 `case.yaml` is a safe YAML manifest with schema version, record kind, Case ID
 and a sibling `case.h5` filename. The HDF5 file is authoritative prepared data.
 Copy both files together. A direct `.h5` entry is also supported. YAML/JSON

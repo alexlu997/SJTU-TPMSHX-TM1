@@ -1,282 +1,263 @@
-# 图形界面操作
+# Use the graphical interface
 
-[中文](gui-guide.md) · [English](gui-guide.en.md) · [返回首页](../README.md)
+## Load a case, run it and view results
 
-## 载入算例、计算与查看结果
+1. Start the GUI with `python main.py` from the repository root. Select Load in the left navigation rail to choose a preset or file. Press `Ctrl+\` to expand the 232 px navigation rail for workspaces and recent runs. The right push inspector drawer shows Geometry, Boundary, and Solver tabs on the Case page. Toggle it with the header control or `Ctrl+]`; each page remembers its own open state and selected tab.
+   For 3D, each inlet can prescribe velocity or total mass flow in kg/s.
+   In mass-flow mode, velocity is read-only and shows its last resolved value.
+   Auto-fill or the next compute resolves it from current inlet state,
+   porosity, and actual openings. Geometry edits keep the prescribed kg/s.
+   The 2D interface keeps velocity inputs. Imported optimization conditions
+   independently prescribe each condition's total flows.
+   Port coordinates display in mm and inlet pressures display in kPa when unfocused, and show exact m / Pa values while editing; explicit units such as `21 mm` convert to `0.021 m`.
+   An inlet flow accepts `g/s` or `kg/s`. Solid conductivity accepts `W/(m·K)`.
+   Press Enter to convert an input to the field unit.
+2. Select Start Compute in the header, or press `Ctrl+R`. The status card below the canvas shows elapsed time. Expand Details for actual solver iterations and notices. Its separate Cancel control stays available when the inspector is closed.
 
-1. 在仓库根目录运行 `python main.py` 启动 GUI，在左侧导航栏点击“载入”选择预设或配置文件；按 `Ctrl+\`
-   展开 232 px 导航栏可切换工作区与最近运行。右侧推入式检查器在“算例计算”页分为
-   “几何／边界／求解”三页，分别填写结构与维度、流体入口与开口、网格与求解选项；
-   点击页首“检查器”或按 `Ctrl+]` 收起或展开检查器，各页独立记住开合与页签。
-   三维每侧入口可独立选择速度或总质量流量 kg/s。质量模式的速度只读，显示上次解析值；
-   “自动填充”或下一次计算按当前温压、孔隙率和真实开口积分重新解析。改变几何仍保留
-   输入的 kg/s。二维界面继续使用速度输入；优化工况表独立规定每个工况的总流量。
-   端口的两个横向坐标在未聚焦时按 mm 显示，入口绝压按 kPa 显示；聚焦编辑时恢复为
-   m / Pa 原始精度，也可直接带单位输入（例如输入 `21 mm` 得到 `0.021 m`）。
-   入口流量可用 `g/s` 或 `kg/s`，固体导热系数可用 `W/(m·K)`。按回车将输入换算为字段单位。
-2. 点击页首“开始计算”（`Ctrl+R`）。画布下方的计算状态卡显示耗时，
-   展开“详情”查看求解器实际发布的迭代和提示；卡片提供独立取消入口，
-   收起检查器后仍可取消。取消请求会等待当前计算步结束，三维粗网格初始化也会
-   响应取消。取消等待当前原生计算步返回，不强制终止线程，也不保证固定取消时限。
-   状态卡不预测剩余时间；
-   主界面不再显示实时残差曲线或无数据占位；收敛与守恒检查仍由求解器执行并记录在诊断中。
-   结束后保留“已收敛／完成 · 有提示／未收敛／失败／已取消”等状态；已捕获的完整日志
-   此时才可通过“计算日志”打开。未收敛和三维视图不可用不会显示为正常成功。
-3. 完成后进入“计算结果”（`Ctrl+2`），在顶栏选择
-   温度、速度或压力，流体 A/B/固体/全部，以及“色阶”配色。三维场图可移动
-   z 切片滑块；“场图 / 三维”（`Ctrl+4`）只切换显示方式，计算维度由算例参数决定；
-   `Ctrl+5` 切换到“快速设计”。
-   首次三维显示会在界面继续响应时准备所需模块，计算结果与优化预览共用这次准备。
-   计算保持忙碌直到显示步骤结束；关闭窗口会等待准备结束。首次使用时的字体设置、
-   控件创建和绘图仍可能造成短暂等待。
-   画布底部读数条显示换热量、两侧压降、出口温度与外推提示；“摘要”可收起读数条，
-   右侧“结果”抽屉展示状态、核查、点击二维场图添加的定点三相读数与画布动作，
-   点击页首运行状态徽标或左侧“设置 → 诊断详情”均可打开诊断。点击“专注”或按 `F` 收起检查器与底部读数条，扩大当前
-   画布；再次切换恢复原来的展开状态。编辑下一次配置不会改变当前结果的来源和单位，底部读数条会标出“输入已修改”。
-   数值可显示不等于验收通过。
-4. 在左侧导航栏点击“保存”保存配置，或在“结果”页点击“导出”保存结果或当前图像。
-   二维结果保存 CSV，三维结果保存 CSV 与伴随的字段 NPZ。
-   相位和切片选择只改变显示及图像导出。三维 NPZ 保存可用的完整 XYZ 温度场、
-   A/B 侧三分量速度和速度模（m/s）、显示压力 `P_fA/P_fB`（Pa）、
-   `L_mm/t_mm`（mm）及 `dx/dy/dz` 网格宽度（m）；保留 A 侧旧键 `vmag/P_kPa`。
-   显示压力沿用当前结果的参考值；完整原生热状态和通量证据保存在 `results.h5`。
-   GUI 会话保留界面状态；正式模块交接
-   使用 `case.yaml` 与伴随 HDF5、`results.h5`，两者用途不同。
-   命令面板的“Copy inputs as Python code”使用同一完整工况快照，包含温标、流体/边界、
-   分区及模型参数；在已有窗口对象 `window` 的 Python 会话中执行即可恢复输入。
-   这个片段不启动求解，也不是命令行 `ComputeConfig` 配置文件。
+Cancellation waits for the current native computation step. 3D coarse-grid initialization also responds.
+There is no forced thread termination or fixed cancellation delay. The card does not predict remaining time.
 
-已有会话会恢复自定义流体、流动方向、网格和端口，不再被上海默认工况覆盖。
-仅首次启动、没有保存会话的工作区，或明确重置／载入上海预设时使用上海默认值。
-各工作区独立保存分区轴、分区表格和连续场控制点；旧会话缺少这些数据时清空并
-禁用分区，若原文件启用了分区则提示重新设置，避免误用其他工作区的分区。
-启动时温度输入统一显示为 K，通过单位换算保留原物理温度。
+   The main window shows neither live residual curves nor empty placeholders. Solvers still execute and record convergence/conservation checks. Terminal states distinguish completion, notices, nonconvergence, failure, and cancellation. Captured complete logs become available through Computation Log afterward. Nonconvergence or an unavailable 3D view is not styled as normal success.
+3. Open Results (`Ctrl+2`) after computation. Select temperature, velocity, or pressure, choose Fluid A, Fluid B, Solid, or All, and adjust colormaps from Colormap. Move the z-slice slider for 3D fields.
 
-上海预设使用 4 月 1 日 Gyroid 第 8 工况的实测流量和完整温压记录。
-三维预设直接输入总质量流量，前处理按实际入口孔隙面积换算速度；二维预设
-使用同一工况在 42 mm 厚度下的对应速度。温标切换不再将输入截成两位小数。
-来源、换算和材料假设见[预设输入核对表](data-catalog.md#shanghai-case8-recorded-inputs)。
-旧会话保留原输入；需要新基准时，请明确载入上海预设。没有对应实验记录的
-Diamond 上海预设已移除，Diamond 手动建模和已有保存配置仍可使用。
+   Field/3D (`Ctrl+4`) changes display mode only. Case parameters determine computation dimension. Press `Ctrl+5` to open Quick Design.
 
-参数页切换、参数栏展开和计算详情展开使用约 200 ms 的轻淡入过渡，
-文字全程保持清晰；连续点击会替换旧动效，期间仍可编辑输入。
-窗口首次出现时也使用一次参数区淡入，提前完成效果初始化，减少首次切页的等待。
-界面动效与三维预设视角使用独立的精确定时推进，支持高刷新率交互；
-发生慢帧时按实际经过时间推进，不积压动画帧。三维实际帧率还取决于渲染负载。
-三维旋转和视角过渡允许自适应降低体渲染采样精细度，停止后恢复原静态画质；
-这只影响交互时的显示，计算场和完整结果导出不变。
-开启已保存的 `reduced_motion` 偏好或设置环境变量 `QT_REDUCED_MOTION=1` 可关闭这些过渡及三维视角动画。
+   The first 3D view prepares its modules while the interface remains responsive. Result display and optimization previews share this preparation.
+   Compute controls stay locked until result display finishes. Closing waits for preparation to finish.
+   Font setup, widget creation, and drawing can still cause a short pause on first use.
 
-计算完成后优先绘制当前场图；其他场图首次打开或导出时生成并缓存。
-切换流体或截面会更新可见图，新结果会清除旧图缓存。三维高清体渲染也按字段
-首次生成，保留原始计算场、静止画质及共享色标。普通求解提示保留在状态卡和
-“诊断详情”，不再通过同步弹窗阻塞结果显示。
-“诊断详情”列出准备、求解、后处理和显示耗时；成功计算的总耗时为后台流程加
-结果显示时间。比较终端与 GUI 速度时，应使用相同配置、线程数和缓存状态，
-并区分原生构建、物性表初始化和后续计算。日常运行不重新编译求解器。
+   The bottom readout strip shows duty, both pressure drops, outlet temperatures, and extrapolation notices. Summary toggles the strip. The Result drawer shows status, checks, click-sampled per-point three-phase readouts, and canvas actions. Open diagnostics from the header run-info badge, the Result drawer, or rail Settings → Diagnostics. Focus or `F` hides the inspector and bottom strip to enlarge the current canvas. Toggle again to restore previous states.
 
-“更多”中可切换深色／浅色主题（重启生效）和 K／°C。界面与屏幕图表使用系统无衬线字体：
-macOS 为系统西文字体与苹方，Windows 为 Segoe UI 与微软雅黑，Linux 使用可用的
-Noto Sans / 系统回退。正文与数值输入使用常规字重，标题和主操作强调层次。
-导出图像（PNG / SVG / PDF）在导出时自动切换为 Times New Roman 英文/数字/数学符号与
-Microsoft YaHei / 苹方中文回退，并保持色阶和布局一致；
-macOS 可使用已安装 Office 内的对应字体，只在当前进程注册，不复制或分发。
-缺少导出字体时记录提示并使用可用字体，不影响界面系统字体。
+   Editing the next configuration keeps current-result provenance and units, and flags the bottom strip with an edited-inputs badge. Displayable values do not show acceptance.
+4. Select Save in the left rail to store configuration. Select Export to store results or the current image. 2D results use CSV. 3D results use CSV plus field NPZ. Phase/slice choices affect display and image export only.
+
+   The 3D NPZ stores available complete XYZ temperatures. It also stores both sides' three velocity components and magnitudes in m/s, and display `P_fA/P_fB` in Pa. Other arrays are `L_mm/t_mm` in mm and `dx/dy/dz` in m. Previous A-side `vmag/P_kPa` keys stay. Display pressure uses the current result's reference.
+
+   `results.h5` keeps complete native thermal states and flux evidence. GUI sessions keep interface state. Formal module handoff uses `case.yaml` with HDF5 and `results.h5`. These serve different purposes. The command palette's Copy Inputs as Python Code uses the same complete case snapshot. It includes temperature scale, fluids/boundaries, zones, and model parameters.
+
+   Execute it in a Python session with an existing `window` to restore inputs. The snippet neither starts a solve nor acts as a CLI ComputeConfig file.
+
+Existing sessions restore custom fluids, directions, grids, and ports without Shanghai defaults overwriting them. Shanghai defaults apply only at first startup, in workspaces without saved sessions, or after explicit reset/preset loading. Each workspace saves its own zone axis, zone table, and continuous controls. Previous sessions without this data clear and disable zones. If the original enabled zones, a notice requests reconfiguration to prevent reuse of another workspace's zones.
+
+Shanghai presets use the recorded flows and full temperature/pressure values of April 1 Gyroid case 8.
+The 3D preset specifies total mass flow. Preparation calculates speed from the actual inlet pore area.
+The 2D preset uses the corresponding speed at the 42 mm specimen depth.
+Temperature-unit changes do not round inputs to two decimal places.
+See the [preset input table](data-catalog.md#shanghai-case8-recorded-inputs) for sources, conversions and material assumptions.
+Saved sessions keep their inputs. Load the Shanghai preset explicitly to use the corrected baseline.
+The Diamond Shanghai preset had no corresponding experimental record and was removed. Manual Diamond models and saved configurations remain supported.
+
+Startup displays all temperature inputs in K. The conversion keeps their physical temperatures.
+
+Parameter-page changes, rail expansion, and computation-detail expansion use an approximately 200 ms fade. Text stays clear. Repeated actions replace previous animation, and inputs stay editable. First window display also fades the parameter area one time. Effects are initialized beforehand to reduce first-navigation delay.
+
+UI animation and preset 3D views use independent precise timers for high-refresh interaction. Slow frames advance by actual elapsed time without a backlog. Actual 3D frame rate also depends on rendering load. Rotation and view transitions can reduce volume sampling detail adaptively. Static quality returns after motion.
+
+This affects interactive display only. Computation fields and complete exports stay unchanged. Set the saved `reduced_motion` preference or `QT_REDUCED_MOTION=1` to disable these transitions and 3D view animations.
+
+After computation, the visible field is drawn first. Other plots are generated and cached on first display or export. Phase/slice changes update the visible plot. New results clear previous plot caches. High-resolution 3D volumes are likewise generated per field on demand.
+
+Original fields, static quality, and shared color scales stay. Ordinary solve notices stay in the status card and Diagnostics Details, without synchronous dialogs blocking results.
+
+Diagnostics Details reports preparation, solve, postprocessing, and display times. Successful total time includes background work and result display. Compare terminal and GUI speed with matched configuration, threads, and cache state. Separate native builds and property-table initialization from later runs. Daily execution does not compile the solver.
+
+More selects dark/light themes, effective after restart, and K/°C. The interface and on-screen charts use system sans-serif fonts: macOS system Latin/PingFang, Windows Segoe UI/Microsoft YaHei, and available Linux Noto Sans/system fallbacks. Body text and inputs use regular weight. Headings and primary actions use emphasis. Exported figures (PNG, SVG, and PDF) apply Times New Roman for Latin text, math, and ticks with Microsoft YaHei / PingFang Chinese fallback at export time, while keeping the color scales and layout consistent. macOS can register matching installed Office fonts in the current process without copying or distributing them.
+
+Missing export fonts produce a notice and use available fonts. Interface and on-screen chart fonts are unaffected.
 
 <a id="settings"></a>
 
-## 网格、流体和求解设置
+## Grid, fluid and solver settings
 
-日常计算在“求解 → 计算资源”中调整线程数，网格设置中选择常规或端口与壁面加密方案；
-后者的输入格数包含全部加密单元。修改网格方案后需结合实际网格与收敛结果判断精度。
-网格数对应各物理坐标轴。平均格距为 `Lx/Nx`、`Ly/Ny` 和 `Lz/Nz`。
-只将 x 方向长度加倍时，可先将 Nx 加倍，保持 Ny、Nz，再检查加密后的结果。
-例如，已检查的 16×16×16 网格可作为相应 32×16×16 长方体网格的起点；这不是通用精度保证。
-端口与壁面加密使用非均匀格距，还需检查实际单元宽度、端口位置和两侧流向。
-三维几何计算按尺寸、水力直径、端口和总格数上限给出起始建议，并保留手动网格设置。
-总格数上限用于控制计算资源。检查新几何时，比较 Q、两侧压降、出口温度和固体最高温度，
-并保留原有收敛及物理检查。优先检查发生变化的方向；单次算例的结论只适用于已检查的范围。
-桌面端二维和三维完整求解的外迭代温差容限均默认为 0.01 K。
-外迭代次数上限默认为二维 15 次、三维 12 次。
-GUI 统一采用开口内均匀入口、开启局部密度热输运，不再提供历史入口平滑及局部密度开关。
-三维额外六壁面加层已从 GUI 和脚本入口退役，端口与壁面加密继续保留。
-旧配置的关闭值可以导入；开启值须先显式选择当前网格方案及总格数。
-已有准备态按保存网格重放和续算，历史结果继续可读，见[退役记录](history/README.md#six-wall-grid-retirement)。
-局部密度也参与限定空气/水工况的输运路径选择，并非 sCO₂
-变物性的总开关。载入使用不同历史设置的 GUI 配置时会提示更新，随后保存当前设置。
-允许入口 Nu 超范围仍只改变入口 Re 预检的拒绝/告警策略，不放宽物性或几何适用范围。
-“计算线程数”随下一次计算传递，控制 C++ 逐点物性工作线程和二维双侧流场计算。完整三维求解在线程上限至少为 2 时可同时计算两个活动流体侧。桌面单次计算每 60 秒检查是否保存，同一阶段先报告 A 侧各步，再报告 B 侧各步。在 B 侧前几步暂停时，求解器可能重算这些步以保存准确状态。上限为 1 时串行执行。
-小网格可使用更少线程；此值不限制整个应用或外部数学库的 CPU 占用，也不控制优化任务数量。
-CLI 使用 `--cpu-threads N`，API 使用 `RunControl(cpu_threads=N)`；两者均要求正整数。
-未指定时，C++ 库最多使用本机的 8 个逻辑 CPU。
-线程数不写入 `CaseData`，也不改变物理模型、迭代预算或停止条件。
-同一原生构建的续算可更换线程数。旧续算目录保留的库继续使用原入口；
-若旧库不支持线程预算，则须省略该参数，GUI 中选“自动”。显式预算不会被静默忽略。
+For ordinary computation, set threads under Solver → Compute Resources. Grid settings select regular or port/wall refinement. Refined input counts include all refined cells. Assess accuracy against the actual grid and convergence after changing the scheme. Grid counts follow the physical coordinate axes. Mean cell widths are `Lx/Nx`, `Ly/Ny` and `Lz/Nz`.
+If only the x length doubles, start with twice Nx and keep Ny and Nz. Then compare refined results.
+For example, a checked 16×16×16 grid can suggest a 32×16×16 starting grid for the longer domain.
+This rule does not guarantee accuracy. Port/wall refinement uses nonuniform widths. Check actual widths, port positions and both flow directions.
+The 3D geometry calculation suggests counts from dimensions, hydraulic diameter, ports and a total cell limit. It keeps manual grid settings.
+The cell limit controls resource use. For new geometry, compare Q, both pressure drops, outlet temperatures and peak solid temperature.
+Keep the original convergence and physical checks. Check changed directions first. A case result applies only to its checked range.
 
-流体卡片优先显示入口条件；“自动填充”后展开物性预览，折叠不改变参数。
-sCO₂ 传热选项随流体选择显示；已选择的实验模式会保留可见，便于核对或切回。
-“使用现行有效系数”显式载入版本 `sco2-effective-nu-20260920-v1`；也可导入带
-来源、版本和适用范围的自定义或历史参数。现行 `alpha_D=4.1064`、
-`alpha_G=2.4824` 是各拓扑的总 Nu 幅度，只应用一次，不再叠加旧倍率。
-通用 `cfd_smooth` 默认模式不变，打开旧保存输入也不会静默替换其中的参数。
-选择方法、Gyroid 标定及 Diamond 迁移限制见[模型资源](model-resources.md#sco2-有效-nu-系数)。
+The desktop uses a default outer temperature tolerance of 0.01 K for full 2D and 3D solves.
+The default limit is 15 outer iterations in 2D and 12 in 3D.
+The GUI uses uniform velocity inside openings and enables local-density thermal transport.
 
-流体列表另有独立的 CO₂ 单相模型，可用于 A/B 侧的二维、三维均匀或连续场完整计算。
-它使用 HEOS 物性和所给 CO₂ CFD 几何/Nu 资源，固定采用 `K=K0/2.5`、
-`cF=2.5cF0`、`Nu=1.28Nu_base`。两个倍率在闭合中各应用一次，仅作用于 CO₂ 侧，
-不随全局 D-F 模式切换；混合算例共用 CO₂ 对称几何。结果记录模型版本和实际倍率。
-这是指定经验参数的应用，不是新的实验拟合结论。CO₂ 与 sCO₂ 不随温压自动互换；
-单相状态、Nu/Re/Pr 和几何范围分别检查，不自动开启外推。两相、临界点、离散分区、
-非零等值面偏移和 CO₂ 快速设计不在这条新增路径内。
+It no longer offers historical inlet smoothing or a local-density switch.
+Extra 3D six-wall layers are retired from GUI and script inputs. Port/wall refinement stays supported.
+Config import accepts an old disabled value. An enabled value requires an explicit choice of the current mesh scheme and total counts.
+Prepared cases replay and resume on their saved grids. Historical results remain readable; see the [retirement record](history/README.md#six-wall-grid-retirement).
+Local density also affects transport-route selection for limited air/water cases. It is not a general sCO₂ variable-property switch. Loading GUI configurations with different previous settings reports the update. Subsequent saves use current settings. Allowing inlet Nu extrapolation changes only inlet-Re rejection/warning behavior.
 
-“优化”页支持参数优化（3D）与连续场（D1）两种模式；原离散分区表仍用于单点计算。
+It does not relax property or geometry limits. The next calculation receives the thread setting.
+C++ limits its pointwise property workers and paired 2D flow calls. In a full 3D solve, a limit of at least two lets the two active flow sides run at the same time. A desktop single run checks for a save every 60 seconds. It reports each A step before the B steps for the same stage. A pause during the first B steps can repeat those steps to save the exact state. A limit of one selects serial execution.
+Small grids can use fewer threads. This setting does not limit the application, external math libraries, or the number of optimization tasks.
+The CLI accepts `--cpu-threads N`. The API accepts `RunControl(cpu_threads=N)`. Both require a positive integer.
+Without a setting, C++ uses at most eight logical CPUs on the host.
+The thread count is not part of `CaseData`. It does not change physical models, iteration budgets, or stop conditions.
+Resume can use a different thread count with the same native build.
+Libraries retained by old runs keep their existing entries. Omit the thread setting if that library lacks a thread limit.
+Select Auto in the GUI. An explicit limit is never silently ignored.
 
-内置上海预设默认选择 D-F“实验标定”。Gyroid 7/0.6 mm 空气侧采用
-4 月 1 日直通实验的局部物性三维标定 `sF=2.849716742132993`，水侧采用 4 月 7 日直通水局部物性三维标定 `4.143566571631879`。求解器计算芯体压降。外管测得的压降还包含芯体以外的损失。
-保存的完整配置保留所选模式，旧会话或预设未记录阻力模式时仍使用光滑 CFD；通用 API/CLI
-默认值不变。实验修正有几何、工况和标定范围限制，不代表所有压降误差已消除。
-现行系数与低流量外推规则见[模型资源](model-resources.md)。
-两批接法的历史二维/三维验证保留在[历史索引](history/README.md)中。
+Fluid cards emphasize inlet conditions. Autofill expands the property preview. Collapsing it keeps values. sCO₂ heat-transfer options follow fluid selection. A selected experimental mode stays visible for review or switching. Use Current Effective Coefficients explicitly loads `sco2-effective-nu-20260920-v1`.
+
+The separate single-phase CO₂ model supports either side of full 2D/3D uniform
+and continuous-field calculations. It uses HEOS properties and the supplied CO₂
+CFD geometry and Nu resource. Fixed factors give `K=K0/2.5`, `cF=2.5cF0`, and
+`Nu=1.28Nu_base`. Each factor applies once within its closure, only on CO₂ sides,
+independently of the global D-F mode. Both streams use the common symmetric CO₂
+geometry. Results record the model versions and factors. These are specified
+empirical inputs, not a new experimental fit. CO₂ and sCO₂ remain separate model
+selections. State, Nu/Re/Pr, and geometry checks remain active. Extrapolation is
+not enabled automatically. Two-phase states, the critical point, discrete zones,
+nonzero level-set offset, and CO₂ Quick Design are outside this added path.
+
+Custom or historical parameters can be imported with provenance, version, and applicability. Current `alpha_D=4.1064` and `alpha_G=2.4824` are total Nu amplitudes, applied one time without another historical multiplier. Generic `cfd_smooth` stays the default. Loading saved inputs does not silently replace their parameters. See [model resources](model-resources.md#sco2-有效-nu-系数) for selection, Gyroid calibration, and Diamond transfer limits.
+
+The Optimization page supports Parametric (3D) and Continuous-Field (D1) modes. The original discrete zone table stays for single-case computation.
+
+The built-in Shanghai preset selects experimental D-F calibration by default. For Gyroid 7/0.6 mm, the 3D local-property straight-air fit gives `sF=2.849716742132993`. The 3D local-property straight-water fit gives `4.143566571631879`. The solver calculates the core pressure drop. The taps on the external pipes also measure losses outside the core. Complete saved configurations keep the selected mode. Older sessions or presets without a resistance mode still use smooth CFD. Generic API/CLI defaults are unchanged.
+
+Experimental corrections have geometry, operating, and calibration limits. They do not remove each pressure-drop error. [Model resources](model-resources.md) records coefficients and low-flow extrapolation rules. [History](history/README.md) keeps 2D/3D validation of both channel arrangements.
 
 <a id="quick-design"></a>
 
-## 快速设计
+## Quick Design
 
-快速设计是主窗口中的一个页面。切换页面后，任务继续运行。完成或中止后，结果保留本次运行的算例编号、两侧压降上限和耗时。主画布默认以全宽显示 13 列可行设计表，并可切换至“体积–压降”按排名点图比较体积与压损；右侧检查器（“输入”与“所选设计”）默认收起，抽屉收起时图区左下角显示所选方案的快速预览卡，点击“详情”展开“所选设计”。底部读数条显示可行数、最小体积、最轻质量与用时。
+Quick Design opens in the main window. You can change pages while it runs. Complete and partial results record the case IDs, both pressure-drop limits and the elapsed time for this job. The canvas defaults to a full-width 13-column feasible-design table and switches to a ranked volume-versus-pressure-drop dot plot. The right inspector drawer (Input and Selected Design) stays closed by default; when closed, a floating peek card at the bottom left of the chart summarizes the selected design and opens Selected Design on click. The bottom readout strip shows feasible count, minimum volume, lightest mass, and elapsed time.
 
-“快速设计”从给定流体工况、换热需求与压损约束筛选尺寸，使用规定速度的近似模型。
-界面的“自动搜索 / 固定胞元”“交叉流 / 逆流”分别对应原有 `auto/fixed`、
-`cross/counter` 模式。算例文件使用 K、绝压 kPa、kg/s、kW；压降上限按比例填写
-（例如 5% 填 `0.05`）。
+Quick Design screens dimensions against fluid conditions, heat duty, and pressure-drop constraints using a prescribed-velocity approximation. Automatic Search / Fixed Cell map to `auto/fixed`. Crossflow / Counterflow map to `cross/counter`. Case tables use K, absolute kPa, kg/s, and kW. Pressure limits are fractions: enter `0.05` for 5%.
 
-自 2026-11-25 起，GUI 与 CLI（`python main.py design`）统一采用相同默认设置：`cross` 交叉流、`mean` 均温物性和方形迎风（不启用固定高度）。省略这些选项时，CLI 与 GUI 的默认计算结果会发生变化。2026-11-25 起，CLI 默认物性模型由 `const` 改为 `mean`（流动布置保持 `cross`）；GUI 默认流动布置由逆流（`counter`）改为交叉流（`cross`），物性模型保持 `mean`。如需复现旧版 CLI 默认结果，请传入 `--prop-model const`；如需复现旧版 GUI 默认结果，请在界面选择“逆流”。两种流动布置与两种物性模型在两个入口中均继续可选（CLI 可传 `--arrangement counter`，GUI 可选“入口定物性”）。如需在 CLI 固定矩形迎风高度，请传入有限正数 `--height`（单位 mm）；如需在 GUI 固定矩形迎风高度，请勾选“固定迎风高度 H”。
+Since 2026-11-25, the GUI and the CLI (`python main.py design`) use the same defaults: `cross` flow, `mean` properties, and a square face. Default CLI and GUI results change when you omit these options. On 2026-11-25, the CLI default changed from `prop_model` `const` to `mean` (arrangement stays `cross`). The GUI default changed from Counterflow (`counter`) to Crossflow (`cross`), and its property model stays `mean`. To get the previous CLI default result, pass `--prop-model const`. To get the previous GUI default result, select Counterflow (`逆流`). Both flow and property options stay available in both interfaces (`--arrangement counter` on the CLI, and `const` in the GUI). To set a fixed rectangular face on the CLI, pass a positive finite `--height` value in mm. To set a fixed rectangular face in the GUI, select the fixed-height option.
 
-在“材料与迎风面”中填写宽度和流向长度上限，单位为 mm。例如，2 m 填 2000，留空采用框内显示的默认值。“从当前算例导入工况”按入口温度确定热侧，保留两侧总质量流量。速度入口按当前开口和流体物性换算总流量。填写热侧放热量或温降目标，以及两侧允许压损（%）。二维算例还需填写实际深度。导入后，算例文件框显示保存该工况的 CSV。
+Set the maximum width and flow length in mm under **材料与迎风面**. For example, enter 2000 for a 2 m limit. Empty fields use the displayed defaults. To use the current case, select **从当前算例导入工况**. Enter the required hot-side heat duty or temperature drop and each pressure-drop limit in percent. For a 2D case, enter its physical depth. The import identifies the hot side by inlet temperature and preserves each total mass flow. For a velocity inlet it uses the current opening and fluid properties to obtain the total flow. The case file shown in the drawer contains this operating point.
 
-在“模式与物性”中搜索前选择阻力模型（“CFD 光滑壁面”或“实验标定”）。更改阻力模型后须重新运行初筛，确保初筛与三维复核使用同一阻力口径。
+Select the drag model (**CFD 光滑壁面** or **实验标定**) under **模式与物性** before screening. Run screening again after you change the drag model so screening and 3D verification share one basis.
 
-完成搜索后，打开“所选设计”，查看只读显示的本次初筛阻力口径，选择按体积复核的候选数与端口，点击“一键 3D 复核”。后台从初筛记录读取输入并沿用初筛实际阻力口径。选择工况可并列查看快算、3D 粗网、3D 细网及细网约束余量。关闭“细网终验”时显示“待核”。正式推荐须通过严格设计资格与细网终验。探索推荐使用醒目的标签，并列出采用的研究例外。若采用低 Re 死角例外，抽屉还会显示热侧和冷侧各自在全部工况中的最大热量占比。逐侧精度说明给出实验范围，水侧换热量尚无 10% 实物验证。
+Open **所选设计** after a completed search. The verification panel displays the screening drag basis as read-only text. Select the number of feasible candidates in order of increasing volume and the port layout. Select **一键 3D 复核**. The worker reads the saved screening inputs and verifies in that same drag basis. For each condition, the drawer compares the quick estimate, the coarse and fine 3D values, and the fine-grid constraint margins. With **细网终验** off the status is **待核**. A formal recommendation requires strict qualification and the fine check. An exploration recommendation has a highlighted label and lists the research exceptions used. For the low-Reynolds-number exception, the drawer shows the maximum heat share for each side across all conditions. The accuracy notes give each side's validation scope. Water-side heat duty has no 10% physical validation.
 
-选择已复核的候选和工况，点击“载入到三维算例”即可查看对应场图。完成细网计算时载入细网输入和场，仅完成粗网计算时载入粗网。回到快速设计页，点击“导出 xlsx”可将“3D 复核对照”表随搜索报告一起保存。
+Select a verified candidate and condition, then **载入到三维算例** to load its inputs and field. The page uses the fine grid when the check produced a fine result. A coarse-only result opens its coarse field. Return to Quick Design and select **导出 xlsx** to save the comparison sheet with the search report.
 
-结果表将体积放在前列，便于比较候选尺寸。
-选型或精修报错时立即停止，保留此前已完成候选；并行仅保证此前完整批次。
-界面及 Excel 区分“失败中止”和“已取消”，最优标签仅针对已完成集合。
-快速设计 CLI 在有已完成候选时将部分报告保存到指定 `--out`，随后仍抛出原错误、
-以非零状态退出；首个候选失败时不覆盖旧报告。
+Result tables place volume near the front for comparison. Selection/refinement errors stop immediately and keep completed candidates. Parallel execution keeps only complete preceding batches. GUI and Excel distinguish failure from cancellation. Best labels apply only to the completed set.
+
+If candidates exist, Quick Design CLI saves a partial report to `--out`, then raises the original error and exits nonzero. Failure of the first candidate does not overwrite a previous report.
 
 <a id="optimization"></a>
 
-## 贝叶斯优化
+## Bayesian optimization
 
-“优化”页支持空气 A / 水 B，以及含 CO₂ 或 sCO₂ 的双流体组合，按当前维度进行连续场多工况搜索：二维为 L(x,y)/t(x,y)，
-三维为 L(x,y,z)/t(x,y,z)。默认模式比较换热百分比改善与两侧等权相对压降；芯体减重模式使用逐工况绝对性能限值。
-换热目标始终是 B 侧吸热 `-Q_B`，基准必须为正；不同工况保持相同 A/B 流体模型。
-保留 Pareto 方案的完整控制场。默认模式可选择 Sobol、qLogNEHVI 或 qLogNParEGO；芯体减重模式使用 qLogNEI 或 Sobol。
-BO 需另配对应锁定环境。优化页画布顶部的视图切换条可在“Pareto 前沿”“尺寸 / 壁厚场”和“三维场”之间切换；
-Pareto 图用基准 #0 十字线标出更优象限并绘制前沿阶梯线。点击 Pareto 方案仅选中并在右侧“所选方案”检查器与场图预览该设计，
-不改动当前算例；只有点击“载入”才会将该方案应用到当前算例。若均匀基准未通过，画布居中卡片会列出已记录的失败工况、失败阶段与原因，
-并保持“搜索配置”检查器可见以便修改。二维优化的总流量深度可在研究中独立设置。优化场图可单独复制或导出。
-优化页右侧检查器包含“搜索配置”和“所选方案”两页，集中显示公共几何、流体、网格、目标（当前工况／N 工况均值／逐项达标）、变量数和求解次数，
-并提供“编辑”跳转回算例计算页。页首工具栏始终保留“继续已有任务…”与“启动搜索”入口。
-普通计算仍在运行时，其进度与取消入口保持可见。
-运行页显示当前阶段、工况、已评估与数值合格候选数，以及失败原因，
-并区分模型拟合、候选选择、前处理、原生求解和保存。
-结果页在搜索期间更新 Pareto 图；搜索停止后可选择设计方案。
-剩余时间根据已完成的工况批次和提案耗时估算，首次 BO 提案完成前显示“采样中”。
-后续候选的实际耗时可能不同。取消请求持续显示，直到工作线程到达安全停止点并保存记录。
-运行页的“暂停并保存”等待活动工况保存原生检查点，再保存搜索状态。
-关闭程序后，可在配置页选择“继续已有任务…”并打开 `optimization.json`。
-续算使用保存的工况、设计空间、预算、方法和种子，在新目录中保留完整证据；
-完成的候选不重复求解，失败候选仍占用原预算，已保存的提案按原顺序继续。
-未完成工况从原生检查点继续；只有准备态时，从该准备态重新求解。
-原任务目录保持不变。暂停请求仍在等待时，可以取消任务。
-续算要求配套的 `optimization-input.json` 和相同搜索依赖版本；
-旧记录仍可读取和导出，但缺少该固定输入文件时不能继续搜索。
-搜索空间可分别设置 X/Y/Z 控制点，默认每轴 3 点；1 点表示该轴恒定，2 点采用线性插值。
-界面显示实际变量数，超过 Sobol 初始化支持的 21201 个变量时拒绝启动。
-结果页的“导出 Pareto 数据”保存 CSV 或 XLSX，包含有效点、原设计编号、前沿标记和运行状态。
-选择前沿方案后，点击“导出所选方案建模坐标”。在 nTop 的 **Import Scalar Point Map** 中，
-导入 `Lfield.csv` 得到胞元尺寸，导入 `tfield.csv` 得到壁厚。点坐标单位选 mm。
-两份文件从首行起就是数据，每行四个逗号分隔的数值（`X,Y,Z,S`），坐标和标量值均以 mm 计。
-二维研究的 Z 为 0 mm，三维研究使用实际采样的 Z 坐标。[nTop 点图导入说明](https://support.ntop.com/hc/en-us/articles/1500008558501-How-to-import-and-use-a-Point-Map)
+Optimization supports air A / water B and two-fluid pairs with a CO₂ or sCO₂ side. It searches continuous fields in the active dimension: L(x,y)/t(x,y) for 2D and L(x,y,z)/t(x,y,z) for 3D. The default objectives compare B-side heat-uptake improvement and equally weighted two-side relative pressure drop. Core-mass mode uses absolute per-condition limits instead. The heat metric stays `-Q_B`; the baseline must be positive. All conditions keep the same A/B fluid models. Pareto designs keep complete controls. The default mode supports Sobol, qLogNEHVI, and qLogNParEGO. Core-mass mode supports qLogNEI and Sobol. BO requires its separate locked environment.
 
-`geometry.csv` 同时列出两个采样场，`controls.csv` 列出原始控制点，两表均有列名。
-`provenance.json` 记录方案来源。数据行按 x 最快、随后 y、最后 z 排列。界面采样包含域边界，
-只有一个采样点的轴取中面，最多 100 万个采样点。导出使用方案的归档配置，API 默认取单元中心。
-用二维场构造三维实体时需另行指定实体的实际深度。
-参数场并未定义完整 TPMS 实体，还需确定胞元相位、壁厚含义、外形裁切和选择性端口封堵。
-须对构造出的实体检查固体连通性、两套流道和实际壁厚。
-三维视图底部提供统一的浮动工具栏（不含剖切视图）。简化几何模式下默认显示“外表面”，
-可切换至“截面”（按物理单元中心吸附的 x/y/z 三正交截面）或“体渲染”（带不透明度滑块），
-并支持 `xy / xz / yz / 等轴` 预设视角（与界面共用 `reduced_motion` / `QT_REDUCED_MOTION=1` 减动效决策）。
-视口悬浮显示 ISO 80000-1 色标卡与随视角投影的端口标签（`A 入口/出口`、`B 入口/出口`）。
-“导出”菜单中的复制图像与保存 PNG 共用同一份场景与悬浮叠加层合成捕获。
+The Optimization view switch selects between the Pareto Front, Size / Wall Field, and 3D Field views. The Pareto plot shows the uniform baseline #0 crosshair, the better quadrant, and the attainment step front. Clicking a Pareto point selects and previews that design in the Selected Design drawer without changing the active case; only Load applies it to the case. If the uniform baseline fails, a centered card shows the recorded failed condition, stage, and reason while Search Setup stays visible in the inspector drawer. Set the 2D total-flow depth in the study. Optimization plots support separate copy and export.
 
-“几何”切换“简化”与“晶格”。“晶格”按水平集方程绘制当前字段所在相的封闭 TPMS 域，
-使用结果记录的拓扑、胞元尺寸 *L*、壁厚 *t* 和水平集偏移 *δ*。
-顶部“相”选择流体 A 域（*φ* < *δ* − *C*）、流体 B 域（*φ* > *δ* + *C*）或固体域（|*φ* − *δ*| ≤ *C*）；
-设计场 *L* 和 *t* 显示在固体域上。
-“细节”`低 / 中 / 高` 对应每个胞元长度 4.5、8 或 12 个采样点，默认为“中”。
-网格在后台线程中构建，构建期间保留原场景。进度卡显示域与阶段，例如 `流体 A 域 · 壁面 2/5`。
-点击进度卡上的“取消”停止构建并保留当前场景。
-构建完成后，域信息卡显示相规则、三角面数；网格保留在缓存中时显示“已缓存”。
-缓存上限为 512 MB；物理内存不超过 8 GiB 时为 256 MB。
-梯度 *L* 时“晶格”不可选，提示说明梯度 *L* 的相规则尚未确定。
-优化预览只显示简化几何；载入新结果时回到简化几何。
-CO₂ 结果同样提供晶格；运行信息注明几何参数来自 CO₂ CFD 表。
-导出图像不包含进度卡和域信息卡。
+The right inspector drawer contains Search Setup and Selected Design tabs. Search Setup shows common geometry, fluids, grid, objective mode (current condition, N-condition mean, or per-condition limits), variable count, and solve count, with an Edit action that returns to the Case page. The header keeps Resume Existing Task and Start Search visible, including at 1280x720.
+An active ordinary calculation keeps its progress and Cancel control visible.
 
-在三维视图的“色阶”弹窗中，可通过“范围”选择 `全场 / 截面 / 自定义`（仅在“自定义”时显示带当前显示单位的上下限输入）；“恢复默认色阶”同时将范围重置为 `全场`。
-按字段保存的三维色标范围随工作区会话恢复，同时作用于三维场景、色标卡及导出图片，不改变原始数据；
-Max 必须大于 Min，且两者有限。
-三维设计还可切换到“三维尺寸 / 壁厚场”，在外表面、三正交截面或可调不透明度的体渲染下旋转和缩放完整 XYZ 参数场。
-视图按连续设计场采样显示，不需要重新求解；它表示晶胞尺寸和壁厚的空间分布，不是 TPMS 实体曲面的 CAD 预览。
-温度场默认使用 `coolwarm`，速度与压力场默认使用 `viridis`，尺寸/壁厚与敏感性热图默认使用 `turbo`；按物理量选择的色阶（`coolwarm`、`turbo`、`viridis`、`cividis`）随外观设置保存。
-速度按每侧流体的完整场定标；压力默认共用 A/B 范围。
-取消“压力共用色阶”可分别定标；这些范围在切换截面时保持固定。
-勾选温度共用色阶后，三相使用相同的完整场范围、等值级别和刻度；K/°C 切换只改变温度单位。
-场图使用原始单元值，局部开口不再触发高斯滤波。
-悬停与坐标检查器显示原始单元值；等值图颜色在单元中心之间插值。
-三维视图在均匀和非均匀网格上均使用真实单元中心；外侧半单元保持最近中心值。
-每个场的显示数据在首次选择时加载。
-三维正交截面各轴坐标均吸附到最近的物理单元中心。
-旧文件中的显示数组保持原样；当前 GUI 读取原始温度、速度和报告压力场。
-二维与三维视图使用相同的按物理量活动色图，并均以 kPa 显示绝对压力场；压降（ΔP）、原始压力数组及 CSV/NPZ 数据导出仍保持 Pa（并保留既有 `P_kPa` 键）。
-计算完成后先显示所选场图，首次选择“三维”时才加载体视图。
-几何预览支持在整个画布内左键拖动旋转、滚轮缩放。
-计算线程数可选“自动”或显式上限，macOS 和 Windows 均支持。
-设计资格未通过时，摘要显示具体原因，诊断详情列出已记录的适用范围证据。
-允许入口 Nu 超范围不会改变设计资格判定。
-默认16个初始设计、8轮每轮1个新设计；一个设计在多个工况下评价后才形成一条聚合样本。
-导入的工况 JSON 包含 `conditions` 列表，每行含
-`condition_id` 与 A/B 各自的 `T_in_A_K`、`P_in_A_Pa`、`mass_flow_A_kg_s`
-（B 侧将 A 换为 B）；未导入时明确使用当前单工况。二维需填写实际换算厚度。
+The Run page shows the current stage, condition, evaluated candidates, usable candidates, and failures.
+It separates model fitting, candidate selection, preparation, native solving, and saving.
+The Results page updates its Pareto plot during the search. Design selection becomes available when the search stops.
+The remaining time estimate uses observed batch and proposal durations.
+The first BO proposal must finish before an estimate is available. Later candidates can take a different time.
+Cancel keeps its pending state until the worker reaches a safe stop point and saves the record.
+Select Pause and Save on the Run page to save active native checkpoints and the search state.
+After a program restart, select Continue Existing Task on the configuration page and open `optimization.json`.
+Recovery uses the saved conditions, design space, budget, method, and seed. It keeps the complete evidence in a new directory.
+Completed candidates do not run again. Failed candidates keep their used budget. Saved proposals continue in their original order.
+An unfinished condition continues from its native checkpoint. A condition with only prepared input starts again from that input.
+The source directory stays unchanged. Cancel remains available while a pause request is pending.
+Recovery requires the associated `optimization-input.json` and the same search dependency versions.
+Older reports remain readable and exportable. A report without that fixed input cannot continue the search.
+
+Set X/Y/Z control counts in the search space. Each axis defaults to 3 controls.
+One control makes that axis constant; two controls use linear interpolation.
+The interface shows the decision count. Sobol initialization rejects more than 21201 variables.
+Export Pareto Data writes CSV or XLSX with usable points, original design IDs,
+front membership, and run status. Select a front point to export modeling coordinates.
+In nTop, open **Import Scalar Point Map** and select `Lfield.csv` for cell size or
+`tfield.csv` for wall thickness. Set the point units to mm. Each file starts with
+data and contains four comma-separated numbers per row (`X,Y,Z,S`). The coordinates
+and the scalar value are in mm. XY studies use Z = 0 mm. XYZ studies use the sampled
+Z coordinate. [nTop point map instructions](https://support.ntop.com/hc/en-us/articles/1500008558501-How-to-import-and-use-a-Point-Map)
+
+`geometry.csv` contains both sampled fields. `controls.csv` contains the original
+control points. Both tables have column headers. `provenance.json` records the source.
+Rows vary x first, then y and z. The GUI samples the domain boundaries and uses
+the midplane for an axis with one sample. The limit is one million sample points.
+Export uses the archived design configuration. The API samples cell centers by default.
+When you use an XY field to construct a 3D body, specify its physical depth.
+The fields do not define a complete TPMS body. Specify the cell-map phase, thickness meaning, outer trim, and selective port seals.
+Check solid connectivity, both fluid networks, and actual wall thickness on the constructed body.
+
+The 3D viewport uses one unified floating bottom toolbar (with no cut-away view).
+In simplified geometry mode, Outer Surface (`外表面`) is the default view.
+Switch to Slices (`截面`) to inspect three orthogonal x/y/z planes snapped to physical cell centres,
+or Volume (`体渲染`) for ray-cast volume rendering with an opacity slider.
+Camera presets (`xy`, `xz`, `yz`, `等轴`) obey the shared reduced-motion preference (`reduced_motion` or `QT_REDUCED_MOTION=1`).
+Floating Qt overlays show the ISO 80000-1 colorbar card and camera-projected port chips (`A 入口/出口`, `B 入口/出口`).
+Copy and Save PNG in Export use one composited capture of the 3D scene and its visible overlays.
+
+Geometry (`几何`) selects Simplified (`简化`) or Lattice (`晶格`).
+Lattice draws the closed TPMS phase domain of the active field from the level-set equation.
+It uses the recorded topology, cell size *L*, wall thickness *t* and level-set offset *δ*.
+The phase selector (`相`) selects fluid A (*φ* < *δ* − *C*), fluid B (*φ* > *δ* + *C*) or the solid wall (|*φ* − *δ*| ≤ *C*).
+The design fields *L* and *t* use the solid wall.
+Detail (`细节` `低` / `中` / `高`) sets 4.5, 8 or 12 samples for each cell length. The default is `中`.
+A worker thread builds the mesh. The previous scene stays on the screen during the build.
+A progress card shows the domain and the stage, for example `流体 A 域 · 壁面 2/5`.
+Click `取消` on the card to stop the build and keep the current scene.
+After the build, a domain card shows the phase rule, the triangle count and `已缓存` if the cache keeps the mesh.
+The cache holds a maximum of 512 MB, or 256 MB on a computer with 8 GiB of memory or less.
+Graded *L* disables `晶格` with a tooltip, because the phase rule for graded *L* is not defined.
+The optimization preview shows only the simplified geometry. A new result opens in simplified geometry.
+CO₂ results also show the lattice. Run information gives the CO₂ CFD table as the source of the geometry parameters.
+Exported images do not include the progress card or the domain card.
+
+In a 3D view, the Colormap (`色阶`) popover shows the row `范围` (`全场` / `截面` / `自定义`). The Min/Max inputs show only for `自定义`. They use the displayed unit. `恢复默认色阶` also sets the range to `全场`.
+Saved per-field 3D color ranges persist with the workspace session and apply to the 3D scene,
+colorbar card, and exported PNG images without changing field data.
+Both limits must be finite and Max must exceed Min.
+
+For 3D designs, the 3D Size / Wall Thickness Field tab shows the full XYZ parameter field. Rotate, zoom, inspect `L`/`t` on outer surfaces, three orthogonal slices, or ray-cast volume with adjustable opacity. This samples the continuous design without another solve. It displays spatial cell size and wall thickness, not a CAD preview of the TPMS surface. Temperature maps default to `coolwarm`, speed and pressure maps default to `viridis`, and design size/wall and sensitivity maps default to `turbo`; per-quantity colormap choices (`coolwarm`, `turbo`, `viridis`, `cividis`) persist with appearance settings.
+Speed uses each fluid's complete field range. Pressure shares the A/B range by default.
+Clear the pressure shared-scale checkbox to use each fluid's range. These ranges stay fixed between slices.
+With the temperature shared-scale checkbox selected, all three phases use the same complete field range, contour levels, and ticks.
+The K/°C selector changes temperature units only.
+Field plots use original cell values, with no Gaussian filter at partial ports.
+Hover and Coordinate Inspector show original cell values. Contour colors interpolate between cell centres.
+The 3D view uses the physical cell centres on both uniform and nonuniform grids.
+Exterior half cells keep the nearest centre value. Each field's display data loads on first selection.
+3D orthogonal slices snap each coordinate to the nearest physical cell centre.
+Historical display arrays stay unchanged in saved files. The current GUI reads the original temperature, velocity, and report pressure fields.
+Both 2D and 3D views use the active per-quantity colormaps and show absolute pressure fields in kPa, while pressure drops (ΔP), raw pressure arrays, and CSV/NPZ exports keep Pa (with the existing `P_kPa` key in kPa).
+After a solve, the selected field appears first. The volume loads when you first select 3D.
+Drag with the left mouse button anywhere on the geometry canvas to rotate it. Use the wheel to zoom.
+The thread control accepts Auto or an explicit limit on macOS and Windows.
+A rejected design shows its reason in the summary. Diagnostics show the recorded range evidence.
+Permission to exceed inlet Nu limits does not change the design verdict.
+
+Defaults are 16 initial designs and 8 rounds of 1 new design. Each design is evaluated across all conditions before forming one aggregate sample. Imported JSON contains a `conditions` list. Each row has `condition_id` and side-specific `T_in_A_K`, `P_in_A_Pa`, `mass_flow_A_kg_s`. Replace A with B for side B. Without import, the interface explicitly uses the current single condition.
 
 <a id="parametric-optimization"></a>
 
-### 参数优化（三维均匀胞元）
+### Parametric optimization (3D uniform cell)
 
-在“优化”页右侧“搜索配置”抽屉顶部可将优化模式切换为**参数优化 (3D)**（`optimization_parametric_v1`）；原有的**连续场 (D1)** 路径保持不变。参数优化面向三维均匀胞元几何（要求三维模式且关闭连续场／离散分区），支持 2–8 个决策变量与 1–4 个工况：
+Open the **Search Setup** drawer on the Optimization page. Select **参数优化 (3D)** (`optimization_parametric_v1`) from the mode switch at the top. The continuous-field (**D1**) mode stays unchanged. Parametric optimization targets 3D uniform-cell geometry with zones disabled, 2 to 8 active variables, and 1 to 4 operating conditions:
 
-- **目标与材料**：支持三种目标模式——**Pareto 换热-压降**（`pareto_q_dp`，qLogNEHVI 或 Sobol）、**最小质量**（`min_mass`，qLogNEI 或 Sobol）与**最小体积**（`min_volume`，qLogNEI 或 Sobol）。多工况并填写 `Q_min` 时可选择按最弱工况 `Q/Q_min` 或多工况均值汇总；实体密度默认 `7900 kg/m³`（304 不锈钢参考值，按研究可编辑），可选质量上限 `M_max` 与体积上限 `V_max`。
-- **工况与限值 (1–4)**：点击“使用当前”前先校验算例页输入（速度入口按当前均匀几何一次性换算总质量流量），复制失败时保留原行；复制后生成带算例快照签名的工况行，不再被动随动，若后续修改算例页公共输入，启动前会按行提示重新点“使用当前”。“添加”、“导入 JSON…”及快速设计转入生成无快照签名的手填工况行，同样不随算例页修改而自动更新。“添加”生成压降上限留空的新行；“导入 JSON…”先完成全部校验再替换当前表，并拒绝界面不可编辑的后端字段。两侧压降上限 `dP_A_max_Pa`／`dP_B_max_Pa` 须显式填写；`Q_min_W` 须全有或全无（最小质量／体积必填）；空气入口绝压须低于 10 MPa。
-- **搜索空间与外推**：默认采用**固定外形**（优化胞元 `L_cell`、壁厚 `t_wall` 及端口比例），**可变外形**（加入 `L_dom`、`H_dom`、`Lz`）作为高级选项；最小体积目标至少激活 1 个外形尺寸变量。端口模板支持全开口、上海错列（锁定交叉流）与自定义模板；胞元与壁厚边界读自后端标定域。外推开关包含低 Re 死角（参数路径暂取消 5% 单侧热量占比上限，属临时 Nu 假设；界面仍显示记录中各侧的热量占比）、速度准备窗（1c-A）与标定迁移（1a / 1b-C）；**高 Re 主流外推**锁定禁用（`allow_nu_re_extrapolation=false`）。
-- **运行、失败点与细网终验**：运行中显示可用率、阶段（含 `细网终验`）、第 1 层解析预筛排除率、第 2 层失败模型状态及失败分类计数。结果图按单／多工况与目标模式自动切换坐标轴；失败候选不编造图坐标，集中在右侧可折叠“失败候选”列表中查看。无可用点时区分失败中止与暂停／取消。“暂停并保存”与“继续已有任务…”同样支持参数优化检查点，并在新目录继续运行。
-- **推荐轨道与按需单点细网复核**：界面按后端 `recommended_indices` 与 `recommendation_track` 显示**正式推荐**、加粗**探索推荐**、`待核`、`已核（未入选推荐）`、`细网翻转`与`细网求解失败`，细网复核容差（默认 `Q`／出口温度 ≤ 1%、压降 ≤ 2%）与逐侧精度说明均读自记录或后端。同一研究目录一次仅允许运行一个任务；已完成研究中的 `待核` 方案可在抽屉点击**单点细网复核**。单点细网复核仅支持**取消**（隐藏“暂停并保存”），提交当前 `recommendation_revision`，若磁盘出现更新版本则不覆盖当前文件并自动重载最新记录。
-- **载入三维算例与审计导出**：在“所选方案”抽屉先选择工况，再选择网格（仅当该方案所选工况的细网计算已完成时可选“细网”，否则仅提供“粗网”），点击**载入三维算例**即可写入三维单次计算页（含 `fixed_port_x_cells` 分段网格）、清除旧单次结果并跳转至“算例计算”。“导出 Pareto 数据”先校验磁盘原始 `optimization.json` 的版本并与当前归档目录一起审计导出 `.xlsx`／`.csv`；若磁盘版本已更新，本次导出中止且不写文件，界面自动重载最新记录，重载后须再次点击“导出 Pareto 数据”。
-- **快速设计转入参数优化**：在“快速设计 → 所选设计”抽屉点击**转入参数优化**，先核对快速设计热／冷侧流体类型与算例页 A／B 侧流体一致，并通过后端工况、标定域及当前端口模板与网格兼容性校验；仅传递初值（`initial_candidates`）与显示搜索范围、保留既有端口模板与质量／体积上限，并生成无快照签名的手填工况行（不随算例页自动更新）。压降上限按同一工况同侧入口绝压换算（`dPlim × P_in`）并同时展示百分比与 Pa，不将快速设计热侧温降 `dT_h_K` 或热侧放热量 `Q_kW` 自动转为冷侧 `Q_min_W`。
+- **Objectives and material**: Select **Pareto 换热-压降** (`pareto_q_dp`, qLogNEHVI or Sobol), **最小质量** (`min_mass`, qLogNEI or Sobol), or **最小体积** (`min_volume`, qLogNEI or Sobol). For multi-condition studies with `Q_min`, select worst-condition `Q/Q_min` or mean `Q/Q_min`. Solid density defaults to `7900 kg/m³` (304 stainless steel) and accepts any positive finite value. Leave `M_max` and `V_max` empty when unused.
+- **Conditions and limits (1–4)**: **使用当前** validates Case inputs before it replaces the table. It converts a velocity inlet to mass flow once and stores a case snapshot signature. Snapshot rows do not auto-follow later Case edits; if Case inputs change, submission stops and asks you to update the row. Manual rows from **添加**, **导入 JSON…**, or Quick Design carry no snapshot signature and do not auto-follow Case edits. **添加** appends a row with empty pressure-drop limits. **导入 JSON…** validates all conditions and limits before replacement and rejects non-editable backend fields. Both pressure-drop limits (`dP_A_max_Pa`, `dP_B_max_Pa`) are required. Set `Q_min_W` on all rows or on none (required for `min_mass` and `min_volume`). Air inlet pressure must be below 10 MPa.
+- **Search space and extrapolation**: Fixed envelope is the default mode (`L_cell_mm`, `t_wall_mm`, and optional port ratios). Variable envelope (`L_dom_m`, `H_dom_m`, `Lz_m`) is an advanced option; `min_volume` requires at least one macro dimension. Port templates support full open, Shanghai staggered (crossflow only), and partial template. Cell and wall bounds come from backend calibration limits. Extrapolation toggles cover low-Re corners, DF speed admission (1c-A), and calibration transfer (1a / 1b-C). Parametric low-Re corners lift the 5% cap as a temporary Nu assumption. The GUI displays the recorded heat share for each side. High-Re main-flow extrapolation stays off (`allow_nu_re_extrapolation=false`).
+- **Progress, failures, and fine checks**: Live updates show usable fraction, the `fine_check` stage, Layer 1 prescreen exclusion ratio, Layer 2 failure-model status, and failure counts. Axes switch automatically for single-condition, multi-condition, mass, and volume modes. Failed candidates get no synthetic coordinates; inspect them in the collapsible **失败候选** list. Zero-usable runs separate failure stops from pause and cancel states. Pause/save and **继续已有任务…** support parametric checkpoints in a new output directory.
+- **Recommendations and on-demand fine check**: Badges follow backend `recommended_indices` and `recommendation_track` (**正式推荐**, bold **探索推荐**, **待核**, **已核（未入选推荐）**, **细网翻转**, **细网求解失败**). Fine-check tolerances (default 1% for Q/T_out and 2% for dP) and per-side accuracy notes come from the record or backend policy. Only one job runs per study directory at a time. Select a `pending_fine_check` row in a completed study. Click **单点细网复核**. On-demand fine check supports **取消** only (hides **暂停并保存**) and sends `expected_revision`. On a stale revision (`optimization.stale_recommendation`), the GUI reloads the latest record without overwriting disk files.
+- **3D single-run load and audited export**: Select a condition in **所选方案**. Select the grid. The fine grid is available only if the fine calculation for that condition is complete. Otherwise, only the coarse grid is available. Click **载入三维算例** to populate the 3D Case page (including `fixed_port_x_cells`), clear stale single-run results, and open **算例计算**. **导出 Pareto 数据** reads raw on-disk `optimization.json`, verifies matching `recommendation_revision`, and exports `.xlsx` or `.csv` with `study_dir`. If the on-disk revision changed, export stops without writing a file and reloads the latest record. Click **导出 Pareto 数据** again after reload.
+- **Quick Design to parametric BO**: Open **快速设计 → 所选设计**. Click **转入参数优化**. Before changing widgets, the GUI verifies fluid match (hot/cold to Case A/B), conditions, cell bounds, and port-template grid compatibility through backend validators. It passes initial values only (`initial_candidates`) with displayed bounds, keeps the current port template and `M_max`/`V_max`, and creates manual rows. Per-side `dPlim` fractions convert with same-side inlet pressure (`dPlim × P_in`) and display both `%` and `Pa`. Cold-side `Q_min_W` stays empty without converting `dT_h_K` or hot `Q_kW`.
 
 <a id="mass"></a>
 
-## 带工况约束的芯体减重
+## Core mass with operating constraints
 
-芯体减重模式以最小芯体质量为单一目标，每个工况同时满足换热下限和 A/B 两侧压降上限。
-在工况 JSON 中增加 `mass_requirements`，导入后使用 qLogNEI；也可选择 Sobol。
-`solid_density_kg_m3` 必须给出材料密度，`conditions` 按工况 ID 指定三个正限值。
-每个工况还可给出 A/B 出口温度或绝对压力的下限、上限或两者。
-下面是输入格式示例，数值不是水空气试验的验收门槛：
+Core-mass optimization minimizes one objective. Every condition must meet its minimum heat duty and both pressure-drop limits.
+Add `mass_requirements` to the condition JSON. Import selects qLogNEI; Sobol is also available.
+Supply the material density as `solid_density_kg_m3`. Give three positive limits for each condition ID in `conditions`.
+Each condition can also specify lower or upper outlet temperature and absolute-pressure limits for either side.
+This example shows the input format. Its values are not acceptance limits for the water-air experiment:
 
 ```json
 {
@@ -291,55 +272,48 @@ Max 必须大于 Min，且两者有限。
 }
 ```
 
-可选温度字段为 `T_out_A_min_K`、`T_out_A_max_K`，B 侧将 A 换为 B。
-可选绝对压力字段为 `P_out_A_min_Pa`、`P_out_A_max_Pa`，B 侧同理。
-限值必须有限且为正，下限不能高于上限；未填写的限值不参与约束。
-若目标带有允许偏差，请把目标及允许偏差写成明确的上下限。
-这些是对计算结果的验收要求，不改变入口状态、固定质量流量或求解边界。
-出口温度使用原生流出质量通量加权值；出口压力使用物理出口面的开口面积加权绝压。
+Optional temperature fields are `T_out_A_min_K` and `T_out_A_max_K`. Replace A with B for side B.
+Optional absolute-pressure fields are `P_out_A_min_Pa` and `P_out_A_max_Pa`. The same rule applies to side B.
+Limits must be finite and positive. A lower limit must not exceed its upper limit. Omitted limits do not apply.
+For a target with an allowed deviation, supply the resulting lower and upper limits.
+These limits check results. They do not change inlet states, fixed mass flows or solver boundaries.
+Outlet temperature uses positive outward native mass flux as weights. Outlet absolute pressure uses physical opening areas as weights.
 
-质量复用完整求解结果中的孔隙率与网格积分，只计 TPMS 芯体实体，不计壳体和集流腔。
-二维热量和质量乘以明确的物理厚度，转换为 W 和 kg；压降单位为 Pa。
-任一工况超限即不满足约束，不能用工况平均值或另一侧压降抵消。
-数值有效但超限的候选参与搜索模型；只有全部达标的最轻候选可选择并导出建模坐标。
-结果图显示芯体质量和最差相对约束残差，残差不大于零才满足要求。
-没有达标方案时明确显示零个，搜索预算用完不代表找到可行解。
-会话、搜索恢复及结果导出保留密度、逐工况要求和检查结果。
-默认要求每个工况通过严格模型范围检查。
-只有在研究明确允许 Nu-Re 外推时，才将 `mass_requirements.allow_nu_re_extrapolation` 设为 `true`。
-此设置只接受空气/水的 Gyroid 或 Diamond Nu 关联式中有限、非负 Re 的超范围记录，其他必要检查保持有效。
-界面显示这一选择，保存结果及导出保留严格判定和每项接受的范围观察。
-此设置不代表实验精度已经验证；恢复任务沿用保存的选择。
-对于连续场（`optimization_v1`）研究，协议路由 `optimization.study` 也支持三维研究参数 `allow_low_re_corners`，默认关闭。其独立参数 `max_low_re_heat_share` 默认为每侧 0.05。批次保留严格资格和低 Re 单元的研究判定。结果指标、Pareto 图标题和终态标签显示已启用的研究策略。Excel 元数据包含归档中的开关和热量占比上限。详见[数值契约](numerical-contracts.zh-CN.md)。
+Mass uses the porosity and grid integral from the full result. It includes TPMS core solid only, without the casing or manifolds.
+Multiply 2D heat and mass by the specified physical depth to obtain W and kg. Pressure drop uses Pa.
+A failure at one condition cannot be offset by another condition or the other pressure drop.
+Numerically valid candidates that exceed limits train the search model. Only the lightest feasible candidates can be selected for geometry export.
+The plot shows core mass and the worst relative constraint residual. A residual at or below zero meets the limits.
+Zero feasible candidates remains an explicit result. Completion of the search budget does not guarantee a feasible design.
+Sessions, search recovery, and exports retain density, per-condition requirements, and checks.
+By default, every condition must pass the strict model-range checks.
+Set `mass_requirements.allow_nu_re_extrapolation` to `true` only for a study that permits Nu Re extrapolation.
+This accepts finite, nonnegative Re outside the air/water Gyroid or Diamond Nu range. All other required checks remain active.
+The interface labels this choice. Saved results and exports retain the strict verdict and each accepted range observation.
+This setting does not establish experimental accuracy. Recovery keeps the saved choice.
 
-API 使用同一 `mass_requirements` 对象；`method='qlognei'` 或 `'sobol'`。
-把 L 上下界都设为 7 mm，可在固定胞元尺寸下只优化壁厚；会话保存保留这些边界。
-纯 Diamond 与纯 Gyroid 应分别搜索，用相同工况、性能限值、材料和闭合设置比较。
-模型适用域、数值门槛及最终实体连通性、壁厚和流道隔离检查仍须分别通过。
+For continuous-field (`optimization_v1`) studies, the `optimization.study` route also accepts `allow_low_re_corners` for 3D research. The default is false. Its independent `max_low_re_heat_share` limit defaults to 0.05 per side. The batch retains the strict verdict and the low-Re decision. The KPI caption, Pareto title and final status show the active study policy. Excel metadata includes the saved switch and heat-share limit. See the [numerical contract](numerical-contracts.md#multi-condition-batches-and-bayesian-optimization).
 
-Shanghai Gyroid 7/.6 的冻结整机修正可用于显式连续场趋势探索，
-搜索结果仍需全工况和网格复核，不等同于渐变结构的实验验证。
-命令面板中的 `Sensitivity sweep` 是 A 侧两个参数的局部趋势热图，仅在 A 侧选择空气时运行，
-使用固定 40 K 温差估算和未加实验修正的 CFD 压降基线；B 侧流体不参与该估算。
-它不是当前完整工况的重新求解，也不替代最终计算。用于本估算的固定温度、压力及未扫描参数必须有效；
-A 侧压力留空时与计算页一致使用 101325 Pa，非空非法值会拒绝运行。
-固定输入改变后需重新扫描，旧热图不能回填。
+The API accepts the same `mass_requirements` object with `method='qlognei'` or `'sobol'`.
+Set both L bounds to 7 mm to optimize only wall thickness at a fixed cell size. Saved sessions retain these bounds.
+Search pure Diamond and pure Gyroid separately. Compare them with the same conditions, limits, material, and closure settings.
+Model limits, numerical gates, and final solid connectivity, wall thickness, and fluid separation require separate checks.
+
+2D requires an actual conversion depth. Frozen Shanghai Gyroid 7/.6 exchanger corrections can support explicit continuous-field trend exploration. Search results still require all-condition and mesh review. This is not experimental validation of graded structures.
+
+Command-palette `Sensitivity sweep` is a local trend map for two A-side parameters, available only when A is air. It uses a fixed 40 K temperature difference and uncorrected CFD pressure-drop baseline. Fluid B does not enter this estimate. It neither resolves the complete current case nor replaces final computation. Fixed temperature, pressure, and unscanned inputs must be valid.
+
+Empty A-side pressure uses 101325 Pa, matching the compute page. Invalid nonempty pressure blocks the sweep. Changed fixed inputs require another sweep. A previous map cannot be applied.
 
 <a id="import"></a>
 
-## 导入配置与会话
+## Import configurations and sessions
 
-输入文件分三类：CLI 配置（`air_2d.json` / `air_3d.json`）、GUI 会话/预设、
-快速设计的 `DesignCase`。字段与单位不同，不能互相当作输入；
-最小 DesignCase 和扩展示例见[工具说明](tools.md#公开模块扩展示例)。
+There are three input families: CLI configurations such as `air_2d.json`/`air_3d.json`, GUI sessions/presets, and Quick Design `DesignCase`. Their fields and units differ. They are not interchangeable. See [tool examples](tools.md#公开模块扩展示例) for a minimal DesignCase and extensions.
 
-GUI 格式 1 保存算例时省略固体密度。载入旧 GUI 算例时忽略 `le_rho_s`，旧平铺文件中的对应键为 `rho_s`。
-快速设计与芯体减重优化各自读取所需的密度。
+GUI format 1 saves the case without a solid-density input. Loading an older GUI case discards `le_rho_s` or its flat-file key `rho_s`.
+Quick Design and core-mass optimization use their own density inputs.
 
-GUI 导入没有 `config_format` 包装的 `line_edits` JSON 或旧式平铺参数文件时，
-只更新文件提供的字段。未提供的温标、阻力模式、网格、模型参数、连续场及优化工况保持当前值。
-文件明确切换 K/°C 时，未提供的新温度值会按当前物理温度换算显示；不会把原文本改贴单位。
-正式完整配置、预设库及启动会话仍按各自的恢复规则处理。
+When the GUI imports `line_edits` JSON without `config_format` wrapping, only supplied fields change. The same rule applies to previous flat parameter files. Omitted temperature scale, resistance mode, grid, model parameters, continuous field, and optimization conditions keep current values. An explicit K/°C change converts omitted temperatures from their current physical values. It does not merely relabel unchanged text. Formal complete configurations, preset libraries, and startup sessions keep their own restoration rules.
 
-旧式平铺文件中的 `u_A`、`u_B` 明确表示入口速度。提供某一侧的速度时，
-该侧会选择速度输入模式；没有提供速度的侧保留当前输入模式。
+In a previous flat file, `u_A` and `u_B` specify inlet velocity. Each supplied velocity selects that side's velocity input mode. A side without a supplied velocity keeps its current input mode.
