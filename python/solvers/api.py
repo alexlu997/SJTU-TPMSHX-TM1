@@ -24,9 +24,7 @@ def run_case(case: CaseData, control: RunControl = RunControl(), *,
     settings = (case.parameters.get('run_settings', {}).get('solver', {})
                 if dimension == 2 else case.parameters)
     _validate_solver_controls(settings, dimension, mode)
-    from tm1.run_control.run_environment import reject_retired_kernel
     from tm1.run_control.module_ports import resolve_control
-    reject_retired_kernel(case.parameters)
     control = resolve_control(control)
     run: Callable[..., FieldResult]
     if mode == 'quick_design':

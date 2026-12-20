@@ -34,7 +34,7 @@ def public_inputs(root):
 
 def hostile_settings(directory):
     fake = str(directory / MARKER)
-    return {'TPMSHX_CHI_S': '99', 'TPMSHX_DF_METHOD': MARKER,
+    return {'TPMSHX_CHI_S': '99',
             **{f'TPMSHX_{s}_EXTENSION': fake for s in ('GEOMETRY', 'PREPARATION', 'SOLVER', 'RESULT')},
             'TPMSHX_NATIVE_SOLVER_EXTENSION': fake, 'XDG_CACHE_HOME': fake, 'MPLCONFIGDIR': fake,
             'OTEL_EXPORTER_OTLP_ENDPOINT': fake}

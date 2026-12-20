@@ -43,11 +43,10 @@ def test_saved_request_preserves_presence_and_environment_precedence(monkeypatch
     solver = SolverConfig()
     cfg = dict(compute_cfg=dict(solver=solver), _environment={})
     monkeypatch.setenv('TPMSHX_P_IN_SHOOT', '0')
-    monkeypatch.setenv('TPMSHX_CONV_MODE', 'legacy')
     default = request(cfg)
     assert not {'convergence_mode', 'envelope_mode', 'pressure_shooting', 'mass_local_tol'}.intersection(default)
-    cfg.update(_environment={'TPMSHX_P_IN_SHOOT': 'true', 'TPMSHX_CONV_MODE': 'f2'},
-               mom_tol=0., mass_local_tol=0.03, convergence_mode='legacy')
+    cfg.update(_environment={'TPMSHX_P_IN_SHOOT': 'true'},
+               mom_tol=0., mass_local_tol=0.03, convergence_mode='f2')
     solver.mass_local_tol = 0.02
     solver.ltne_enthalpy_nsweep = 0
     explicit = request(cfg)
@@ -56,6 +55,10 @@ def test_saved_request_preserves_presence_and_environment_precedence(monkeypatch
     assert explicit['mass_local_tol'] == 0.02
     assert explicit['pressure_shooting'] is False
     assert explicit['ltne_enthalpy_nsweep'] == 0
+    cfg['convergence_mode'] = 'legacy'
+    with pytest.raises(ValueError, match="convergence_mode must be 'f2'"):
+        request(cfg)
+    cfg['convergence_mode'] = 'f2'
     cfg['p_in_shooting'] = True
     assert request(cfg)['pressure_shooting'] is True
     cfg['p_in_shooting'] = 2**32 + 1

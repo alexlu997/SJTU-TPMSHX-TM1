@@ -40,10 +40,13 @@ def test_scalar_vec_parity():
 def test_retired_or_unknown_method_rejected(method, monkeypatch):
     with pytest.raises(ValueError, match='unknown DF method'):
         P.predict_K_cF('Gyroid', 7.0, 0.6, .36, method=method)
+    # Retired TPMSHX_DF_METHOD env override is ignored; default stays fixed.
     monkeypatch.setenv('TPMSHX_DF_METHOD', method)
-    with pytest.raises(ValueError, match='unknown DF method'):
-        P.predict_K_cF_vec('Gyroid', np.array([7.0]), .6, .36)
-    assert P.predict_K_cF('Gyroid', 7.0, .6, .36, method=P.SCO2_DF_METHOD) == _GOLDEN[('Gyroid', P.SCO2_DF_METHOD)]
+    Kv, cv = P.predict_K_cF_vec('Gyroid', np.array([7.0]), .6, _EF['Gyroid'])
+    K_ref, cF_ref = _GOLDEN[('Gyroid', P.SCO2_DF_METHOD)]
+    np.testing.assert_allclose(Kv[0], K_ref, rtol=1e-12, atol=0.0)
+    np.testing.assert_allclose(cv[0], cF_ref, rtol=1e-12, atol=0.0)
+    assert P.predict_K_cF('Gyroid', 7.0, .6, _EF['Gyroid'], method=P.SCO2_DF_METHOD) == _GOLDEN[('Gyroid', P.SCO2_DF_METHOD)]
 
 
 def test_supported_method_surface():

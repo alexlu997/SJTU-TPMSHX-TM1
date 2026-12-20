@@ -10,7 +10,7 @@ from typing import Literal, Optional, get_args
 
 from tm1.data_types.compute_config import (
     ComputeConfig, ExtrapPolicy, FeatureFlags, FluidConfig, FluidType,
-    GeometryConfig, OptimizerConfig, PartialBCConfig, Sco2NuConfig, SolverConfig, TPMSType,
+    GeometryConfig, PartialBCConfig, Sco2NuConfig, SolverConfig, TPMSType,
     ZoneAxis, ZoneInputConfig,
 )
 from tm1.data_types.validator import parse_unit_decimal, parse_unit_value
@@ -83,7 +83,7 @@ class FieldSpec:
     label: str = ''
     required_order: int = 0  # Order of errors on strict capture.
     when: Literal['always', '3d', 'velocity', 'mass_flow'] = 'always'
-    disposition: Literal['edited', 'derived', 'api-only', 'archive'] = 'edited'
+    disposition: Literal['edited', 'derived', 'api-only'] = 'edited'
     positive: bool = True  # Immediate sign check in the numeric editor.
 
     @property
@@ -91,9 +91,7 @@ class FieldSpec:
         section, _, name = self.path.rpartition('.')
         owner = ComputeConfig
         if section:
-            # The optional optimizer archive has no default factory.
-            owner = (OptimizerConfig if section == 'optimizer'
-                     else ComputeConfig.__dataclass_fields__[section].default_factory)
+            owner = ComputeConfig.__dataclass_fields__[section].default_factory
         return owner.__dataclass_fields__[name]
 
     @property
@@ -175,8 +173,6 @@ CONFIG_FIELDS = (
         'ltne_enthalpy_nsweep', 'ltne_enthalpy_omega', 'ltne_enthalpy_tol',
         'ltne_enthalpy_coupled_energy_tol', 'ltne_enthalpy_equation_energy_tol',
         'require_enthalpy_update_on_temperature')),
-    *(FieldSpec(f'optimizer.{name}', disposition='archive') for name in (
-        'max_outer_ltne', 'outer_tol_K', 'max_iter_simple', 'alpha_T')),
 )
 LINE_EDITS = {spec.widget: spec for spec in CONFIG_FIELDS if spec.family}
 _BY_PATH = {spec.path: spec for spec in CONFIG_FIELDS}

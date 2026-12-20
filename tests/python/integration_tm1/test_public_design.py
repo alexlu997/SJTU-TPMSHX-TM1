@@ -55,8 +55,7 @@ for prefix in (('tm1.solvers', 'numba', 'PySide6') if stage == 'prepare' else
     assert not any(n == prefix or n.startswith(prefix + '.') for n in sys.modules), prefix
 raise SystemExit(status)
 '''
-    env = dict(os.environ, TPMSHX_DF_METHOD='cfd_full_core_3cell_fixed_v2',
-               TPMSHX_DF_OVERRIDES='1', TPMSHX_DF_RESIDUAL_CORR='0')
+    env = dict(os.environ, TPMSHX_DF_OVERRIDES='1', TPMSHX_DF_RESIDUAL_CORR='0')
     key = arrangement + '-' + model
     evidence = Path('.cache/tm1-quick-design') / key
     evidence.mkdir(parents=True, exist_ok=True)
@@ -64,7 +63,7 @@ raise SystemExit(status)
     exits = []
     for index, stage in enumerate(('prepare', 'solve', 'postprocess')):
         if stage != 'prepare':
-            env.update(TPMSHX_DF_METHOD='rbf', TPMSHX_DF_OVERRIDES='0', TPMSHX_DF_RESIDUAL_CORR='1')
+            env.update(TPMSHX_DF_OVERRIDES='0', TPMSHX_DF_RESIDUAL_CORR='1')
         run = subprocess.run([sys.executable, '-c', launcher, stage, str(paths[index]), str(paths[index + 1])],
                              env=env, capture_output=True, text=True, timeout=240)
         (evidence / (stage + '.log')).write_text(run.stdout + run.stderr)

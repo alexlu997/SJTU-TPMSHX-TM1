@@ -23,7 +23,6 @@ are not reference values for the current T4 case.
 """
 from __future__ import annotations
 import argparse
-import os
 import sys
 import time
 import warnings
@@ -167,55 +166,30 @@ def run_c1(case_id, grids=(12, 16, 20, 30), out_csv=None):
     return rows, gci
 
 
-import contextlib
-
-
-@contextlib.contextmanager
-def _patched_env(name: str, value: str):
-    """Temporarily override an environment variable, restore on exit.
-
-    Restores the original value (or absence) even if the body raises —
-    safer than the previous unconditional del at end-of-function (which
-    could leak the patched value across runs if exception occurred mid-sweep).
-
-    Audit 2026-05-28 L3 fix.
-    """
-    old = os.environ.get(name)
-    os.environ[name] = value
-    try:
-        yield
-    finally:
-        if old is None:
-            os.environ.pop(name, None)
-        else:
-            os.environ[name] = old
-
-
 def run_c3_tol(case_id='T2', grid=20, tols=(1e-3, 1e-5, 1e-7)):
     """Sweep the current momentum gate; the old mass-only CSV is in Git history."""
     print(f"\n--- C.3 tol sweep: case={case_id}, grid={grid} ---")
     rows = []
     for tol in tols:
-        with _patched_env('TPMSHX_CONV_MODE', 'f2'):
-            cfg = CASES_C[case_id](grid)
-            cfg = replace(cfg, solver=replace(cfg.solver, convergence_mode='f2', mom_tol=tol))
-            t0 = time.time()
-            try:
-                res = run_case(prepare_case(cfg, case_id=case_id))
-                diag = res.metadata['diagnostics']
-            except Exception as exc:
-                rows.append(dict(case=case_id, grid=grid, tol=tol, Q_enth_A=float('nan'),
-                                 T_A_out=float('nan'), elapsed=time.time() - t0,
-                                 converged=False, error=f'{type(exc).__name__}: {exc}'))
-                print(f'  tol={tol:.0e}: FAILED ({type(exc).__name__}: {exc})')
-                continue
-            dt = time.time() - t0
-            Q = float(diag.get('Q_enthalpy_A', float('nan')))
-            T_A_out = float(diag.get('T_A_out', float('nan')))
-            rows.append(dict(case=case_id, grid=grid, tol=tol,
-                             Q_enth_A=Q, T_A_out=T_A_out, elapsed=dt,
-                             converged=bool(res.run_status['converged'])))
-            print(f"  tol={tol:.0e}: Q={Q:.4f}W  T_A_out={T_A_out:.4f}K  [{dt:.0f}s]")
+        cfg = CASES_C[case_id](grid)
+        cfg = replace(cfg, solver=replace(cfg.solver, convergence_mode='f2', mom_tol=tol))
+        t0 = time.time()
+        try:
+            res = run_case(prepare_case(cfg, case_id=case_id))
+            diag = res.metadata['diagnostics']
+        except Exception as exc:
+            rows.append(dict(case=case_id, grid=grid, tol=tol, Q_enth_A=float('nan'),
+                             T_A_out=float('nan'), elapsed=time.time() - t0,
+                             converged=False, error=f'{type(exc).__name__}: {exc}'))
+            print(f'  tol={tol:.0e}: FAILED ({type(exc).__name__}: {exc})')
+            continue
+        dt = time.time() - t0
+        Q = float(diag.get('Q_enthalpy_A', float('nan')))
+        T_A_out = float(diag.get('T_A_out', float('nan')))
+        rows.append(dict(case=case_id, grid=grid, tol=tol,
+                         Q_enth_A=Q, T_A_out=T_A_out, elapsed=dt,
+                         converged=bool(res.run_status['converged'])))
+        print(f"  tol={tol:.0e}: Q={Q:.4f}W  T_A_out={T_A_out:.4f}K  [{dt:.0f}s]")
     return rows
 
 

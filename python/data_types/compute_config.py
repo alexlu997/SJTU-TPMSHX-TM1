@@ -43,15 +43,11 @@ follow the read timing stated below.
   ``cpp_interface/full_3d_stage.py`` reads it for each native call.
 - ``TPMSHX_PHASE_A/C`` (1/0) — adaptive AMG / coarse bootstrap.
   Captured by ``preprocess/three_d/preparation.py`` (cfg keys win).
-  Phase B / inner SIMPLE Anderson is retired; explicit enablement raises.
 - ``TPMSHX_PREINIT_3D`` (0) — prewarm 3D panel at startup; ``applications/gui/ui/main_window.py``.
 - ``TPMSHX_VAR_RHOCP`` (unset) — overrides the 3D local-density thermal
   transport setting; defaults ON. The desktop fixes its config ON, while
   an explicit captured environment override still takes precedence.
 
-- ``TPMSHX_DF_METHOD`` — explicit method for direct ``df_surrogate.predict``
-  calls. Only ``cfd_full_core_3cell_fixed_v2`` is supported; retired method
-  names fail. Production 2D/3D compute paths pin this fixed table.
 - ``TPMSHX_ASYM_KAPPA`` (0) — research-only asym per-side κ correction
   after ``ingest_cfd_kappa``; production 2D/3D compute paths do not apply it.
   Read in ``development/runs/cfd_asym/kappa_asym.py``.
@@ -214,8 +210,8 @@ class SolverConfig:
     F2 CONVERGENCE GATES (both dimensions)
     ------------------------------------------------------------------------
     - ``convergence_mode``: ``None`` or ``'f2'`` in every compute mode and
-      raw solver. Captured ``TPMSHX_CONV_MODE`` overrides config. The old
-      mass/velocity exit and ``'legacy'`` selector are retired.
+      raw solver. The old mass/velocity exit and ``'legacy'`` selector are
+      retired.
     - ``mom_tol`` / ``mass_local_tol`` / ``mass_global_tol``: independent
       momentum / solved-cell continuity / boundary mass gates, confirmed
       consecutively, with a separate outlet-backflow gate.
@@ -233,7 +229,7 @@ class SolverConfig:
     Nz: int = field(default=1, metadata=_quantity('N_z', '1'))
     T_s_init_K: Optional[float] = field(
         default=None, metadata=_quantity('T_s,0', 'K', 'native/solver/full_2d.cpp:validate (2D)'))
-    convergence_mode: Optional[str] = None      # None -> pipelines resolve 'f2' (env wins)
+    convergence_mode: Optional[str] = None      # None -> pipelines resolve 'f2'
     mom_tol: Optional[float] = None
     mass_local_tol: Optional[float] = None
     mass_global_tol: Optional[float] = None
@@ -255,19 +251,6 @@ class SolverConfig:
     ltne_enthalpy_coupled_energy_tol: Optional[float] = None
     ltne_enthalpy_equation_energy_tol: Optional[float] = None
     require_enthalpy_update_on_temperature: bool = False
-
-
-@dataclass
-class OptimizerConfig:
-    """Retired screening settings retained for existing configuration files.
-
-    Current full solves and multi-condition optimization use SolverConfig.
-    These archived values are preserved on load/save and are not executed.
-    """
-    max_outer_ltne: int = 4
-    outer_tol_K: float = 0.5
-    max_iter_simple: int = 800
-    alpha_T: float = 0.7
 
 
 @dataclass
@@ -673,8 +656,6 @@ class ComputeConfig:
     fluid_B: FluidConfig = field(default_factory=FluidConfig)
     geometry: GeometryConfig = field(default_factory=GeometryConfig)
     solver: SolverConfig = field(default_factory=SolverConfig)
-    # Preserve the retired screening block in existing configuration archives.
-    optimizer: Optional[OptimizerConfig] = None
     # ── audit C4 additions: cover the non-le_* window state that the
     # ── pipeline needs but C3 deliberately punted on.
     bc_A: PartialBCConfig = field(default_factory=PartialBCConfig)
@@ -720,10 +701,8 @@ class ComputeConfig:
         return cls.from_dict(read_json(path))
 
     def to_dict(self) -> dict[str, Any]:
-        """Return a detached archive, omitting unused retired settings."""
+        """Return a detached archive, omitting default-off optional flags."""
         data = asdict(self)
-        if self.optimizer is None:
-            data.pop('optimizer')
         if self.flags.fixed_port_x_cells is None:
             data['flags'].pop('fixed_port_x_cells')
         else:
@@ -1268,14 +1247,8 @@ def _decode_canonical_settings(cls, data, *, prepared_grid):
         warnings.warn(
             f"solver config keys {_dropped} are retired and were ignored; "
             "F2 uses mom_tol, mass_local_tol and mass_global_tol. "
-            "Full-compute and multi-condition solve budgets use 'solver'; "
-            "'optimizer' is archive-only.", stacklevel=3)
-    op_d = dict(data.get('optimizer', {}) or {})
-    if 'tol_simple' in op_d:
-        del op_d['tol_simple']
-        warnings.warn(
-            "optimizer.tol_simple is retired and was ignored; "
-            "it did not control F2 convergence.", stacklevel=3)
+            "Full-compute and multi-condition solve budgets use 'solver'.",
+            stacklevel=3)
     # audit C4 additions — all optional, default-constructed
     # when absent so old JSON files keep round-tripping.
     bcA_d = data.get('bc_A', {}) or {}
@@ -1298,8 +1271,6 @@ def _decode_canonical_settings(cls, data, *, prepared_grid):
         fluid_B=FluidConfig(**fB_d) if fB_d else FluidConfig(),
         geometry=GeometryConfig(**ge_d) if ge_d else GeometryConfig(),
         solver=SolverConfig(**so_d) if so_d else SolverConfig(),
-        optimizer=(OptimizerConfig(**op_d)
-                   if data.get('optimizer') is not None else None),
         bc_A=PartialBCConfig(**bcA_d) if bcA_d else PartialBCConfig(),
         bc_B=PartialBCConfig(**bcB_d) if bcB_d else PartialBCConfig(),
         zones=ZoneInputConfig(**zn_d) if zn_d else ZoneInputConfig(),
@@ -1322,7 +1293,7 @@ def _checked_saved_2d_settings(data, *, port_windows_fit=None):
 
 __all__ = [
     'FluidType', 'DFMode', 'TPMSType', 'ZoneAxis',
-    'FluidConfig', 'GeometryConfig', 'SolverConfig', 'OptimizerConfig',
+    'FluidConfig', 'GeometryConfig', 'SolverConfig',
     'PartialBCConfig', 'ZoneInputConfig',
     'ExtrapPolicy', 'FeatureFlags',
     'ComputeConfig', 'Sco2NuConfig',

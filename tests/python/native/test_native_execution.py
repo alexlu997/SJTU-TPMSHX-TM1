@@ -52,7 +52,7 @@ def test_native_case_handoff_and_physical_evidence(monkeypatch, tmp_path, native
     save_case(case, tmp_path/'case.h5')
     reference = run_case(case, control(native_path))
     # A saved environment owns the execution; receiving-host overrides do not.
-    monkeypatch.setenv('TPMSHX_TRUE_H_KERNEL', 'invalid-receiver-override')
+    monkeypatch.setenv('TPMSHX_VAR_RHOCP', '0')
     monkeypatch.setenv('TPMSHX_THERMAL_LIBRARY', '/missing-receiver-library')
     result = run_case(load_case(tmp_path/'case.h5'), control(native_path))
     assert result.backend_id == reference.backend_id == 'cpp'
@@ -83,21 +83,3 @@ def test_native_cancellation_never_finalizes(monkeypatch, native_path, dimension
     with pytest.raises(CancelledError, match='cancel'):
         compute_result(_config(dimension), control=control(native_path, cancel_check=cancelled))
     assert len(calls) == 1 if before else len(calls) >= 100
-
-
-@pytest.mark.parametrize('dimension', [2, 3])
-@pytest.mark.parametrize('selection', ['cpp_sweeps_v1', 'unknown_kernel', 'numba'])
-def test_retired_kernel_requests_fail_before_library_load(monkeypatch, tmp_path, dimension, selection):
-    monkeypatch.setenv('TPMSHX_TRUE_H_KERNEL', selection)
-    case = prepare_case(_config(dimension, air_sco2=True), case_id='retired-kernel')
-    path = save_case(case, tmp_path/'retired-case.h5')
-    monkeypatch.delenv('TPMSHX_TRUE_H_KERNEL')
-    saved_case = load_case(path)
-
-    def forbidden(library, *args, **kwargs):
-        pytest.fail(f'Retired kernel request reached the {dimension}D solver library {library}.')
-
-    loader = 'full_2d_stage.StageDriver' if dimension == 2 else 'full_3d_stage.StageDriver'
-    monkeypatch.setattr(f'tm1.cpp_interface.{loader}', forbidden)
-    with pytest.raises(ValueError, match='TPMSHX_TRUE_H_KERNEL has been retired'):
-        run_case(saved_case)

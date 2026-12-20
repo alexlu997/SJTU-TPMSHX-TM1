@@ -54,7 +54,7 @@ CFD 设计矩阵、工况表、nTop 表达式、几何诊断和原始数据继�
 | 筛选专用测试及 CI 清单条目 | 完整求解、共享内核、连续场和新优化测试保留；跨模块回调、来源记录及孔隙率接线覆盖迁到完整求解路径 |
 
 历史 case/result、CSV、失败状态、原始实验和 CFD 数据不删除或改写。
-`ComputeConfig.optimizer` 仅用于旧配置加载与保存；现行优化使用 `solver` 设置。
+原曾保留用于旧配置加载与保存的 `ComputeConfig.optimizer`（`OptimizerConfig`）现亦已彻底移除；现行优化使用 `solver` 设置。
 历史 Pareto CSV 按原配置恢复几何并保留失败标记，不重新运行退役模型。
 参数扫描与有效导热场示例改用公开完整求解 API。
 

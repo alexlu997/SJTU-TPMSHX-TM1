@@ -163,8 +163,7 @@ def admit_options(cfg):
         value = cfg.get(source)
         if value is not None:
             options[target] = number(value)
-    options['convergence_mode'] = require_f2_mode(
-        cfg.get('convergence_mode') or run_environment(cfg, 'TPMSHX_CONV_MODE', 'f2'))
+    options['convergence_mode'] = require_f2_mode(cfg.get('convergence_mode') or 'f2')
     options['use_anderson'] = bool(cfg.get('use_anderson', False))
     return options
 

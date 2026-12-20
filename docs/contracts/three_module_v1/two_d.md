@@ -78,7 +78,7 @@ plus an independent multiplier. The same one-application rule holds in 3D.
 Replaying this prepared Case does not reload the current parameter resource.
 
 The saved 2D request keeps absent tolerances distinct from explicit zero. The native solver supplies the defaults and rejects a zero F2 tolerance.
-The saved convergence environment overrides the configured mode. An explicit pressure-shooting flag overrides the saved environment switch.
+Explicit `convergence_mode` supports only `'f2'`; an absent value uses the native F2 default. An explicit pressure-shooting flag overrides the saved environment switch.
 Only the string `1` enables shooting through that switch. With both inputs absent, the native default enables shooting.
 
 Native capture records coupling, final SIMPLE and Richardson findings in that order. Each SIMPLE finding identifies its physical side and final flow state.

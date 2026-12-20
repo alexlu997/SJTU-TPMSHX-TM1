@@ -262,7 +262,6 @@ def test_prepared_recipe_and_detached_evidence_save_replay(completed, native_pat
     assert_preserved(restored_case.parameters, prepared.parameters)
     assert_preserved(restored_case.config_snapshot, prepared.config_snapshot)
     monkeypatch.setenv('TPMSHX_VAR_RHOCP', '0')
-    monkeypatch.setenv('TPMSHX_TRUE_H_KERNEL', 'invalid-receiver-option')
     replay = run_case(restored_case, control(native_path))
     for name in ('fields', 'boundary_fluxes', 'run_status'):
         assert_preserved(getattr(replay, name), getattr(result, name))

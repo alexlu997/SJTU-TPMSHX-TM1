@@ -25,4 +25,4 @@ python main.py run config.json output-directory --case-id example
 
 `results.vtk` 是传统 ASCII 直角坐标网格。物理坐标单位为 m，单元数据保留原生顺序；嵌入的 UTF-8 JSON field-data 数组记录单位、轴、状态和运行状态。二维使用单一 z 坐标，不虚构拉伸深度。ASCII VTK 要求场值有限；NaN/Inf 诊断场保留在 HDF5 中。场与指标通过 HDF5、VTK 和 JSON 交换；可视化读取已记录的场及其物理轴。
 
-准备态 `_environment` 记录活动的 SIMPLE 收敛模式、压力射击、可变 rho-cp、sCO2 可压缩性、加速标志和固体曲折度覆盖来源。运行时读取冻结的覆盖值，不使用接收方环境替换。准备好的固体导热率拥有其实际数值。性能分析和 CPU 调度设置属于执行层。
+准备态 `_environment` 记录活动的压力射击、可变 rho-cp、sCO2 可压缩性、加速标志（`TPMSHX_PHASE_A`、`TPMSHX_PHASE_C`）和固体曲折度覆盖来源。运行时读取冻结的覆盖值，不使用接收方环境替换。准备好的固体导热率拥有其实际数值。性能分析和 CPU 调度设置属于执行层。
