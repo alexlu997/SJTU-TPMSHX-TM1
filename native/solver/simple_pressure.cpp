@@ -1,7 +1,6 @@
 #include "tpmshx/simple_pressure.hpp"
 
 #include <algorithm>
-#include <array>
 #include <cmath>
 #include <limits>
 #include <stdexcept>
@@ -80,36 +79,6 @@ std::size_t yface(const GridView& g, std::size_t i, std::size_t j, std::size_t k
 }
 std::size_t zface(const GridView& g, std::size_t i, std::size_t j, std::size_t k) {
     return (i * g.ny + j) * (g.nz + 1) + k;
-}
-
-// E,W,N,S,T,B; the same arithmetic face interpolation as both Python owners.
-std::array<double, 6> densities(const GridView& g, ArrayView<const double> rho_eps,
-                                std::size_t i, std::size_t j, std::size_t k) {
-    const auto p = cell(g, i, j, k), sx = g.ny * g.nz, sy = g.nz;
-    const double center = rho_eps[p];
-    return {i + 1 < g.nx ? .5 * (center + rho_eps[p + sx]) : center,
-            i > 0 ? .5 * (rho_eps[p - sx] + center) : center,
-            j + 1 < g.ny ? .5 * (center + rho_eps[p + sy]) : center,
-            j > 0 ? .5 * (rho_eps[p - sy] + center) : center,
-            k + 1 < g.nz ? .5 * (center + rho_eps[p + 1]) : center,
-            k > 0 ? .5 * (rho_eps[p - 1] + center) : center};
-}
-
-std::array<double, 6> face_fluxes(int dimension, const GridView& g,
-                                 SimpleFacesView<const double> v,
-                                 ArrayView<const double> rho_eps,
-                                 std::size_t i, std::size_t j, std::size_t k) {
-    const auto rho = densities(g, rho_eps, i, j, k);
-    const auto px = cell(g, i, j, k), py = yface(g, i, j, k), pz = zface(g, i, j, k);
-    const auto sx = g.ny * g.nz;
-    const double ae = g.dy[j] * g.dz[k], an = g.dx[i] * g.dz[k], at = g.dx[i] * g.dy[j];
-    std::array<double, 6> flux{
-        rho[0] * v.u[px + sx] * ae, rho[1] * v.u[px] * ae,
-        rho[2] * v.v[py + g.nz] * an, rho[3] * v.v[py] * an,
-        dimension == 3 ? rho[4] * v.w[pz + 1] * at : 0.,
-        dimension == 3 ? rho[5] * v.w[pz] * at : 0.};
-    for (double value : flux) finite(value);
-    return flux;
 }
 
 void close_outlet_unchecked(int dimension, const GridView& g,
