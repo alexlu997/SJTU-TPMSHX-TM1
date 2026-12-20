@@ -59,8 +59,8 @@ Keep
 NaN/Inf diagnostic fields in HDF5. Field and metric interchange uses HDF5, VTK and
 JSON. Visualization reads the recorded fields and their physical axes.
 
-Prepared `_environment` records the active SIMPLE convergence mode,
-pressure shooting, variable rho-cp, sCO2 compressibility, acceleration flags
+Prepared `_environment` records the active pressure shooting, variable rho-cp,
+sCO2 compressibility, acceleration flags (`TPMSHX_PHASE_A`, `TPMSHX_PHASE_C`)
 and solid-tortuosity override provenance. Runtime reads frozen overrides rather
 than the receiver's environment. The prepared solid conductivity owns its
 actual values. Profiling/CPU scheduling settings are execution concerns.
