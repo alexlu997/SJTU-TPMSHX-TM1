@@ -1,7 +1,7 @@
 # SJTU-TPMSHX agent instructions
 
 Develop TM1 as a stable engineering design tool with complete changes, clear decisions, and tested results.
-Codex, Claude, and Antigravity use these rules.
+Codex and Antigravity use these rules.
 The [collaboration guide](docs/collaboration.md) has the procedures.
 
 ## 1. Task scope and authority

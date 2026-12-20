@@ -1,4 +1,4 @@
-"""Check repository document links, commands, CLAUDE.md, hazard IDs, and bilingual sync."""
+"""Check repository document links, commands, AGENTS.md, hazard IDs, and bilingual sync."""
 import argparse
 import difflib
 import re
@@ -24,11 +24,10 @@ HAZARDS, HAZARD_ROWS = 'docs/agent-hazards.md', 15
 _HAZARD_ROW_ID = re.compile(r'^\s*\|\s*(H\d+)\s*\|', re.MULTILINE)
 _RETIRED_IDS_COMMENT = re.compile(r'<!--\s*retired-ids:\s*([^>]+?)\s*-->')
 _HAZARD_TOKEN = re.compile(r'^H\d+$')
-CLAUDE_MD, CLAUDE_MD_EXPECTED = 'CLAUDE.md', '@AGENTS.md'
+AGENTS_MD = 'AGENTS.md'
 # English-only agent instructions exempt from bilingual companion pairing.
 ENGLISH_ONLY_AGENT_DOCS = frozenset({
-    'AGENTS.md',
-    'CLAUDE.md',
+    AGENTS_MD,
     'docs/agent-hazards.md',
     'docs/collaboration.md',
 })
@@ -268,14 +267,10 @@ def check(root, paths, *, require_repo_files=False):
                 failures.append(f'{name}: missing module command {module}')
             commands += 1
     if require_repo_files:
-        if CLAUDE_MD not in path_set or not (root / CLAUDE_MD).is_file():
-            failures.append(f'{CLAUDE_MD}: required file is missing or untracked')
+        if AGENTS_MD not in path_set or not (root / AGENTS_MD).is_file():
+            failures.append(f'{AGENTS_MD}: required file is missing or untracked')
         if HAZARDS not in path_set or not (root / HAZARDS).is_file():
             failures.append(f'{HAZARDS}: required file is missing or untracked')
-    if (CLAUDE_MD in path_set or (root / CLAUDE_MD).is_file()) and (root / CLAUDE_MD).is_file():
-        claude_text = (root / CLAUDE_MD).read_text(encoding='utf-8').strip()
-        if claude_text != CLAUDE_MD_EXPECTED:
-            failures.append(f'{CLAUDE_MD}: must contain only {CLAUDE_MD_EXPECTED!r} (got {claude_text!r})')
     if HAZARDS in path_set and (root / HAZARDS).is_file():
         text = (root / HAZARDS).read_text(encoding='utf-8')
         active_ids, retired_ids, parse_errors = parse_hazard_ids(text)
@@ -335,7 +330,7 @@ def check_diff(root, base, head='HEAD'):
     failures, warnings = [], []
 
     # 0. Required repository files must not be deleted.
-    for required in (CLAUDE_MD, HAZARDS):
+    for required in (AGENTS_MD, HAZARDS):
         if required in base_files and required not in head_files:
             failures.append(f'{required}: required file was deleted')
 

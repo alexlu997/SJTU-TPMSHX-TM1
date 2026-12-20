@@ -2,7 +2,7 @@
 
 This agent procedure has no Chinese companion.
 
-Codex, Claude, and Antigravity use the same [project rules](../AGENTS.md),
+Codex and Antigravity use the same [project rules](../AGENTS.md),
 [setup instructions](../README.en.md), and [architecture](architecture.md).
 Keep task decisions in a handoff record. A chat's private context is not a
 handoff record. Existing authorization and open acceptance conditions stay
@@ -26,7 +26,7 @@ including retirement and necessary validation, without approval at each step.
    Fast-forward a clean `main` to `origin/main`. Record the base commit.
    Keep local changes or diverged history for inspection before you select an integration action.
 3. Start the task branch from that commit. Use a branch name that shows the agent,
-   for example `claude/<task>` or `neon/<task>`. The user or the coordinator can name another branch.
+   for example `astra/<task>` or `neon/<task>`. The user or the coordinator can name another branch.
    Record the worktree and branch in the [task status](#task-status) file.
 4. Select the interpreter through the task's ignored `.venv-path`. Shared
    environments contain dependencies only and stay outside task worktrees.
@@ -367,9 +367,10 @@ Select the reviewer as follows:
 - For other work, use the independent reviewer with the shorter queue.
   This reviewer can use the same model as the author in a fresh context.
 - Use two reviewers of different models for architecture plans and agent-rule changes.
+  For two reviewers with Codex and Antigravity, use one Astra reviewer and one Neon reviewer, each in a fresh context.
 - When a reviewer of a different model is necessary, use this default pairing:
-  Neon reviews Astra, Astra reviews Neon, and Astra or Neon reviews Opus.
-  Astra is a Codex model. Neon is an Antigravity Gemini model. Opus is a Claude model.
+  Neon reviews Astra and Astra reviews Neon.
+  Astra is a Codex model. Neon is an Antigravity Gemini model.
   If the default model is not available, record the reason.
   Then use another independent model that differs from the author's model and covers the same scope.
 
@@ -499,16 +500,10 @@ Then measure their combined allocation, even if no files were removed.
 
 ## Tool instruction entry points
 
-Codex, Claude, and Antigravity use the project rules in `AGENTS.md`.
+Codex and Antigravity use the project rules in `AGENTS.md`.
 [Codex](https://learn.chatgpt.com/docs/agent-configuration/agents-md) and Antigravity
 read the `AGENTS.md` at the worktree root directly. Antigravity reads the local rules in
 `.agents/rules/` only when it runs in the primary checkout. Linked worktrees do not have
 these ignored files. In a linked worktree, find the local data rule as `AGENTS.md` section 2 tells.
-[Claude Code](https://code.claude.com/docs/en/memory#agents-md) reads the tracked root
-`CLAUDE.md`, which imports the rules with `@AGENTS.md`. Do not depend on the direct
-AGENTS support of Claude Code. In its default mode, it skips `AGENTS.md` when it finds
-a project or ancestor `CLAUDE.md`. This occurs for a checkout under the home directory
-when `~/.claude/CLAUDE.md` exists and `CLAUDE_CONFIG_DIR` points to another directory,
-for example an Orca profile. Claude then finds `~/.claude/CLAUDE.md` as an ancestor file.
 Do a check of the loaded project instructions in the actual client at onboarding.
-Keep the rules in `AGENTS.md`. Do not copy them into `CLAUDE.md` or into a second rule set.
+Keep the rules in `AGENTS.md`. Do not copy them into a second rule set.

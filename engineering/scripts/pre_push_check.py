@@ -61,8 +61,6 @@ CONSUMERS = (
       'python/model_configs/diagnostic_codes_v1.json'),
      ('tests/python/native_adapters/test_native_run_ownership.py::test_saved_error_uses_operation_registry',
       'tests/python/native_adapters/test_native_run_ownership.py::test_native_experiment_cause_chain_survives_pickle')),
-    (('CLAUDE.md',),
-     ('tests/python/engineering_tm1/test_repository_files.py::test_claude_md_imports_agents_only',)),
     (('tests/python/conftest.py', 'python/applications/gui/controllers/user_storage.py'),
      ('tests/python/test_user_storage.py',)),
     (('engineering/scripts/check_docs.py',),
@@ -99,9 +97,9 @@ EXPVAL_PREFIXES = (
     'python/model_configs/',
 )
 EXPVAL_HINT = 'EXPVAL pending (if behavior changes): Shanghai 2D 16/16, Shanghai 3D 16/16, water Nu'
+# Two-model review pairs one Astra reviewer and one Neon reviewer, each in a fresh context.
 DUAL_CROSS_MODEL_PATHS = frozenset({
     'AGENTS.md',
-    'CLAUDE.md',
     'docs/collaboration.md',
     'docs/agent-hazards.md',
     'engineering/scripts/ci_scope.py',
