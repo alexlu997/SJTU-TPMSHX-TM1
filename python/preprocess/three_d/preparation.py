@@ -89,9 +89,10 @@ def _parameters(config, uniform, context):
         params['study_reference_geometry_mm'] = [float(geometry.L_cell_mm), float(geometry.t_wall_mm)]
     if solver.require_enthalpy_update_on_temperature:
         params['require_enthalpy_update_on_temperature'] = True
+    cells = int(solver.Nx) * int(solver.Ny) * int(solver.Nz)
     for name, variable, default, selected in (
             ('use_adaptive_amg_tol', 'TPMSHX_PHASE_A', '1', '1'),
-            ('use_coarse_bootstrap', 'TPMSHX_PHASE_C', '0', '1')):
+            ('use_coarse_bootstrap', 'TPMSHX_PHASE_C', '1' if cells >= 32768 else '0', '1')):
         current = params['_environment'][variable] or default
         params[name] = current != '0' if name == 'use_adaptive_amg_tol' else current == selected
     return params

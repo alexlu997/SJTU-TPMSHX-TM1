@@ -1,4 +1,5 @@
 #include "tpmshx/conservative_energy.hpp"
+#include "tpmshx/thread_pool.hpp"
 #include "energy_fv_rows.hpp"
 
 #include <algorithm>
@@ -18,16 +19,40 @@ std::size_t product(std::size_t a, std::size_t b) {
 }
 
 template <typename T>
-void check_array(ArrayView<T> a, std::size_t size) {
+void check_array(ArrayView<T> a, std::size_t size, ThreadPool* pool = nullptr) {
     if (!a.data || a.size != size)
         throw std::invalid_argument("array length does not match grid");
+    if (pool && pool->thread_count() > 1 && size >= 16384) {
+        const int ok = pool->parallel_reduce(
+            0, size, 8192, 1,
+            [&](std::size_t lo, std::size_t hi) -> int {
+                for (std::size_t i = lo; i < hi; ++i)
+                    if (!std::isfinite(a[i])) return 0;
+                return 1;
+            },
+            [](int u, int v) { return u && v ? 1 : 0; });
+        if (!ok) throw std::invalid_argument("nonfinite array value");
+        return;
+    }
     for (std::size_t i = 0; i < size; ++i)
         if (!std::isfinite(a[i]))
             throw std::invalid_argument("nonfinite array value");
 }
 
-void check_coefficient(ArrayView<const double> a, std::size_t size, bool positive) {
-    check_array(a, size);
+void check_coefficient(ArrayView<const double> a, std::size_t size, bool positive, ThreadPool* pool = nullptr) {
+    check_array(a, size, pool);
+    if (pool && pool->thread_count() > 1 && size >= 16384) {
+        const int ok = pool->parallel_reduce(
+            0, size, 8192, 1,
+            [&](std::size_t lo, std::size_t hi) -> int {
+                for (std::size_t i = lo; i < hi; ++i)
+                    if (positive ? a[i] <= 0.0 : a[i] < 0.0) return 0;
+                return 1;
+            },
+            [](int u, int v) { return u && v ? 1 : 0; });
+        if (!ok) throw std::invalid_argument("invalid physical coefficient");
+        return;
+    }
     for (std::size_t i = 0; i < size; ++i)
         if (positive ? a[i] <= 0.0 : a[i] < 0.0)
             throw std::invalid_argument("invalid physical coefficient");
@@ -46,10 +71,10 @@ std::size_t check_grid(const GridView& g) {
 }
 
 void check_faces(const std::array<ArrayView<const double>, 3>& mass,
-                const GridView& g) {
-    check_array(mass[0], product(product(g.nx + 1, g.ny), g.nz));
-    check_array(mass[1], product(product(g.nx, g.ny + 1), g.nz));
-    check_array(mass[2], product(product(g.nx, g.ny), g.nz + 1));
+                const GridView& g, ThreadPool* pool = nullptr) {
+    check_array(mass[0], product(product(g.nx + 1, g.ny), g.nz), pool);
+    check_array(mass[1], product(product(g.nx, g.ny + 1), g.nz), pool);
+    check_array(mass[2], product(product(g.nx, g.ny), g.nz + 1), pool);
 }
 
 void check_fluid(const FluidView& f, const GridView& g, std::size_t cells) {
@@ -327,18 +352,18 @@ EnergyAudit thermal_energy_audit_sou(
 
 namespace {
 
-void check_energy_fields(const EnergyPhase& f,const GridView& g,std::size_t n) {
-    check_coefficient(f.K,n,false);check_coefficient(f.hv,n,false);
-    check_faces(f.faces.capacity,g);
+void check_energy_fields(const EnergyPhase& f,const GridView& g,std::size_t n,ThreadPool* pool=nullptr) {
+    check_coefficient(f.K,n,false,pool);check_coefficient(f.hv,n,false,pool);
+    check_faces(f.faces.capacity,g,pool);
     for(std::size_t axis=0;axis<3;++axis)
-        if(f.faces.offset[axis].size) check_array(f.faces.offset[axis],f.faces.capacity[axis].size);
+        if(f.faces.offset[axis].size) check_array(f.faces.offset[axis],f.faces.capacity[axis].size,pool);
 }
-void check_energy_fields(const FrozenEnergyPhase& f,const GridView& g,std::size_t n) {
+void check_energy_fields(const FrozenEnergyPhase& f,const GridView& g,std::size_t n,ThreadPool* =nullptr) {
     check_fluid(f.fluid,g,n);
 }
-void check_energy_fields(const PhysicalEnergyPhase& f,const GridView& g,std::size_t n) {
-    check_coefficient(f.K,n,false);check_coefficient(f.hv,n,false);
-    check_faces(f.signed_transport,g);check_faces(f.power,g);
+void check_energy_fields(const PhysicalEnergyPhase& f,const GridView& g,std::size_t n,ThreadPool* pool=nullptr) {
+    check_coefficient(f.K,n,false,pool);check_coefficient(f.hv,n,false,pool);
+    check_faces(f.signed_transport,g,pool);check_faces(f.power,g,pool);
 }
 void check_inlet_h(const EnergyPhase&,std::size_t) {}
 void check_inlet_h(const PhysicalEnergyPhase&,std::size_t) {}
@@ -347,9 +372,9 @@ void check_inlet_h(const FrozenEnergyPhase& f,std::size_t n) {
 }
 
 template<class Phase>
-bool check_energy_phase(const Phase& f,const GridView& g,std::size_t n,bool solved) {
-    check_energy_fields(f,g,n);
-    if(f.source_W_m3.size) check_array(f.source_W_m3,n);
+bool check_energy_phase(const Phase& f,const GridView& g,std::size_t n,bool solved,ThreadPool* pool=nullptr) {
+    check_energy_fields(f,g,n,pool);
+    if(f.source_W_m3.size) check_array(f.source_W_m3,n,pool);
     const auto& inlet=f.inlet;
     if(inlet.direction<0||inlet.direction>5||!std::isfinite(inlet.inlet_temperature))
         throw std::invalid_argument("invalid physical inlet identity");
@@ -366,13 +391,19 @@ bool check_energy_phase(const Phase& f,const GridView& g,std::size_t n,bool solv
         throw std::invalid_argument("prepare signed-axis energy faces before component call");
     check_inlet_h(f,plane);
     if(!solved) return true;
+    // Check only the 6 exterior faces directly instead of scanning all interior cells.
     bool complete=true;
-    for(std::size_t p=0;p<n;++p) {
-        const auto c=mesh.coord(p);
-        for(std::size_t axis=0;axis<3;++axis) for(int sign:{-1,1}) {
-            if(mesh.inside(c,axis,sign)) continue;
-            if(sign*detail::transport(f,axis,mesh.face(axis,p,sign))>=0.) continue;
-            if(!detail::known_inlet(mesh,inlet,c,axis,sign)) complete=false;
+    for(std::size_t axis=0;axis<3 && complete;++axis) {
+        const auto lines=mesh.line_count(axis);
+        for(int sign:{-1,1}) {
+            const auto offset=sign>0 ? (mesh.count[axis]-1)*mesh.stride[axis] : 0;
+            for(std::size_t patch=0;patch<lines;++patch) {
+                const auto p=mesh.line_start(axis,patch)+offset;
+                if(sign*detail::transport(f,axis,mesh.face(axis,p,sign))>=0.) continue;
+                const auto c=mesh.coord(p);
+                if(!detail::known_inlet(mesh,inlet,c,axis,sign)) { complete=false; break; }
+            }
+            if(!complete) break;
         }
     }
     return complete;
@@ -381,13 +412,13 @@ bool check_energy_phase(const Phase& f,const GridView& g,std::size_t n,bool solv
 template<class Phase>
 bool check_component(const GridView& g,const Phase& a,const Phase& b,
     ArrayView<const double> ks,TemperatureStateView state,
-    ArrayView<const double> ss,ArrayView<const double> prescribed) {
+    ArrayView<const double> ss,ArrayView<const double> prescribed,ThreadPool* pool=nullptr) {
     const auto n=check_grid(g);
-    const bool ac=check_energy_phase(a,g,n,true),bc=check_energy_phase(b,g,n,!prescribed.size);
-    check_coefficient(ks,n,false);
-    for(const auto t:{state.a,state.b,state.solid}) check_array(t,n);
-    if(ss.size) check_array(ss,n);
-    if(prescribed.size) check_array(prescribed,n);
+    const bool ac=check_energy_phase(a,g,n,true,pool),bc=check_energy_phase(b,g,n,!prescribed.size,pool);
+    check_coefficient(ks,n,false,pool);
+    for(const auto t:{state.a,state.b,state.solid}) check_array(t,n,pool);
+    if(ss.size) check_array(ss,n,pool);
+    if(prescribed.size) check_array(prescribed,n,pool);
     return ac&&bc;
 }
 
@@ -501,12 +532,14 @@ ReducedAuditScalars component_reduced_audit(const GridView& g,const Phase& a,con
 template<class Phase>
 PhysicalHeatLedger component_audit(const GridView& g,const Phase& a,const Phase& b,
     ArrayView<const double> ks,TemperatureStateView state,
-    ArrayView<const double> ss,ArrayView<const double> prescribed) {
-    const bool complete=check_component(g,a,b,ks,state,ss,prescribed);
+    ArrayView<const double> ss,ArrayView<const double> prescribed,ThreadPool* pool=nullptr) {
+    const bool complete=check_component(g,a,b,ks,state,ss,prescribed,pool);
     if(prescribed.size)
         for(std::size_t p=0;p<prescribed.size;++p)
             if(state.b[p]!=prescribed[p]) throw std::invalid_argument("prescribed B is not applied");
     const detail::EnergyMesh mesh(g);
+    const std::size_t cells=mesh.cells();
+    const bool use_pool=pool && pool->thread_count()>1 && cells>=8192;
     PhysicalHeatLedger result;result.solved[1]=!prescribed.size;result.boundary_complete=complete;
     const ArrayView<const double> t[]{ {state.a.data,state.a.size},
         {state.b.data,state.b.size},{state.solid.data,state.solid.size} };
@@ -516,35 +549,71 @@ PhysicalHeatLedger component_audit(const GridView& g,const Phase& a,const Phase&
             result.source_integral[side]=std::numeric_limits<double>::quiet_NaN();
             continue;
         }
-        result.residual[side].resize(mesh.cells());
+        result.residual[side].resize(cells);
         for(std::size_t face=0;face<6;++face) {
-            result.advective_out[side][face].assign(mesh.cells()/mesh.count[face/2],0.);
-            result.diffusive_out[side][face].assign(mesh.cells()/mesh.count[face/2],0.);
+            result.advective_out[side][face].assign(cells/mesh.count[face/2],0.);
+            result.diffusive_out[side][face].assign(cells/mesh.count[face/2],0.);
         }
-        for(std::size_t p=0;p<mesh.cells();++p) {
-            const auto c=mesh.coord(p);
-            // Evaluate the physical difference directly: subtracting two
-            // absolute C*T row totals loses low-order balance at large capacity.
-            const auto row=side<2 ? detail::fluid_energy_defect_row(mesh,*phases[side],t[side],t[2],p)
-                : detail::solid_energy_defect_row(mesh,ks,detail::exchange(a),detail::exchange(b),t[0],t[1],t[2],ss,p);
-            result.residual[side][p]=row.rhs;
-            result.source_integral[side]+=detail::optional(side<2 ? phases[side]->source_W_m3:ss,p)*mesh.volume(c);
-            if(side==2) continue; // all exterior solid Fourier faces are adiabatic
+        auto eval_cells=[&](std::size_t lo,std::size_t hi) -> double {
+            double src=0.;
+            const auto src_view=side<2 ? phases[side]->source_W_m3 : ss;
+            const bool has_src=src_view.size!=0;
+            for(std::size_t p=lo;p<hi;++p) {
+                const auto row=side<2 ? detail::fluid_energy_defect_row(mesh,*phases[side],t[side],t[2],p)
+                    : detail::solid_energy_defect_row(mesh,ks,detail::exchange(a),detail::exchange(b),t[0],t[1],t[2],ss,p);
+                result.residual[side][p]=row.rhs;
+                if(has_src) src+=src_view[p]*mesh.volume(mesh.coord(p));
+            }
+            return src;
+        };
+        if(use_pool) {
+            result.source_integral[side]=pool->parallel_reduce(
+                0,cells,4096,0.,eval_cells,[](double u,double v){return u+v;});
+        } else {
+            result.source_integral[side]=eval_cells(0,cells);
+        }
+        if(side<2) {
+            // Compute exterior boundary powers on the 6 faces directly (solid faces are adiabatic).
             const auto& f=*phases[side];
-            for(std::size_t axis=0;axis<3;++axis) for(int sign:{-1,1}) {
-                if(mesh.inside(c,axis,sign)) continue;
-                const auto slot=2*axis+(sign>0),patch=mesh.patch(axis,c);
-                result.advective_out[side][slot][patch]=boundary_power<false>(mesh,f,t[side],p,axis,sign);
-                result.diffusive_out[side][slot][patch]=boundary_power<true>(mesh,f,t[side],p,axis,sign);
+            for(std::size_t axis=0;axis<3;++axis) {
+                const auto lines=mesh.line_count(axis);
+                for(int sign:{-1,1}) {
+                    const auto slot=2*axis+(sign>0);
+                    const auto offset=sign>0 ? (mesh.count[axis]-1)*mesh.stride[axis] : 0;
+                    for(std::size_t patch=0;patch<lines;++patch) {
+                        const auto p=mesh.line_start(axis,patch)+offset;
+                        result.advective_out[side][slot][patch]=boundary_power<false>(mesh,f,t[side],p,axis,sign);
+                        result.diffusive_out[side][slot][patch]=boundary_power<true>(mesh,f,t[side],p,axis,sign);
+                    }
+                }
             }
         }
     }
-    if(prescribed.size)
-        for(std::size_t p=0;p<mesh.cells();++p)
-            result.prescribed_b_power+=detail::exchange(b)[p]*mesh.volume(mesh.coord(p))*(t[1][p]-t[2][p]);
+    if(prescribed.size) {
+        auto eval_res=[&](std::size_t lo,std::size_t hi) -> double {
+            double s=0.;
+            for(std::size_t p=lo;p<hi;++p)
+                s+=detail::exchange(b)[p]*mesh.volume(mesh.coord(p))*(t[1][p]-t[2][p]);
+            return s;
+        };
+        result.prescribed_b_power=use_pool
+            ? pool->parallel_reduce(0,cells,4096,0.,eval_res,[](double u,double v){return u+v;})
+            : eval_res(0,cells);
+    }
     for(std::size_t side=0;side<3;++side) if(result.solved[side]) {
         if(!std::isfinite(result.source_integral[side])) throw std::domain_error("nonfinite physical source integral");
-        for(double x:result.residual[side]) if(!std::isfinite(x)) throw std::domain_error("nonfinite physical residual");
+        if(use_pool) {
+            const int ok=pool->parallel_reduce(
+                0,cells,8192,1,
+                [&](std::size_t lo,std::size_t hi) -> int {
+                    for(std::size_t p=lo;p<hi;++p) if(!std::isfinite(result.residual[side][p])) return 0;
+                    return 1;
+                },
+                [](int u,int v){return u&&v?1:0;});
+            if(!ok) throw std::domain_error("nonfinite physical residual");
+        } else {
+            for(double x:result.residual[side]) if(!std::isfinite(x)) throw std::domain_error("nonfinite physical residual");
+        }
         for(std::size_t face=0;face<6;++face)
             for(const auto* plane:{&result.advective_out[side][face],&result.diffusive_out[side][face]})
                 for(double x:*plane) if(!std::isfinite(x)) throw std::domain_error("nonfinite physical boundary power");
@@ -591,7 +660,7 @@ PhysicalHeatLedger energy_physical_audit(const GridView& g,const FrozenEnergyPha
 
 PhysicalHeatLedger energy_physical_audit(const GridView& g,const PhysicalEnergyPhase& a,const PhysicalEnergyPhase& b,
     ArrayView<const double> ks,TemperatureStateView state,ArrayView<const double> ss,
-    ArrayView<const double> prescribed) { return component_audit(g,a,b,ks,state,ss,prescribed); }
+    ArrayView<const double> prescribed,ThreadPool* pool) { return component_audit(g,a,b,ks,state,ss,prescribed,pool); }
 
 }  // namespace tpmshx
 

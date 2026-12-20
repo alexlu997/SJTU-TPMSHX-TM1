@@ -26,6 +26,9 @@ struct PressureControl {
     // The SIMPLE caller passes its existing 100-iteration cadence here.
     bool force_rebuild = false;
     double diagonal_drift_threshold = .05;  // zero disables drift rebuilding
+    // Optional structured 3D grid shape and thread budget for parallel GMG-PCG.
+    std::size_t nx = 0, ny = 0, nz = 0;
+    std::size_t cpu_threads = 1;
 };
 
 struct PressureResult {

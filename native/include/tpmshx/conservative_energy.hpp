@@ -6,6 +6,7 @@
 #include <vector>
 
 namespace tpmshx {
+class ThreadPool;
 
 // Prepared positive-axis energy flux F=C*T_up+B. C is W/K, B is W;
 // these are capacity/power arrays, never aliases labelled as mass flow.
@@ -96,7 +97,7 @@ PhysicalHeatLedger energy_physical_audit(
 PhysicalHeatLedger energy_physical_audit(
     const GridView&, const PhysicalEnergyPhase&, const PhysicalEnergyPhase&, ArrayView<const double> k_ss,
     TemperatureStateView, ArrayView<const double> source_s_W_m3 = {},
-    ArrayView<const double> prescribed_b = {});
+    ArrayView<const double> prescribed_b = {}, ThreadPool* pool = nullptr);
 
 // For FrozenEnergyPhase auditing, caller supplies actual h*/T*/cp at the
 // audited T (no EOS is evaluated here). The prepared EnergyPhase offsets may

@@ -1,6 +1,8 @@
 #include "tpmshx/pressure_candidate.hpp"
 #include "tpmshx/superlu_solve.h"
+#include "tpmshx/thread_pool.hpp"
 #include "classical_amg.hpp"
+#include "structured_pressure_gmg.hpp"
 
 #include <Eigen/SparseCholesky>
 #include <Eigen/SparseCore>
@@ -95,22 +97,59 @@ std::vector<double> validate(const PressureSystem& a, const PressureControl& con
     return diagonal;
 }
 
-void audit(const PressureSystem& a, const std::vector<double>& x, PressureResult& result) {
+void audit(const PressureSystem& a, const std::vector<double>& x, PressureResult& result,
+           ThreadPool* pool = nullptr) {
     const std::size_t n = a.rhs.size();
     result.pin_max_abs = 0.;
     double res_sq = 0., rhs_sq = 0.;
-    for (std::size_t row = 0; row < n; ++row) {
-        const double xr = x[row];
-        if (!std::isfinite(xr)) throw std::domain_error("nonfinite pressure solution");
-        double product = 0.;
-        const int begin = a.row_offsets[row], end = a.row_offsets[row + 1];
-        for (int k = begin; k < end; ++k)
-            product += a.values[k] * x[a.columns[k]];
-        const double b = a.rhs[row];
-        const double r = product - b;
-        res_sq += r * r;
-        rhs_sq += b * b;
-        if (a.pin_mask[row]) result.pin_max_abs = std::max(result.pin_max_abs, std::abs(xr));
+    if (pool && pool->thread_count() > 1 && n >= 8192) {
+        struct Acc { double res_sq = 0., rhs_sq = 0., pin_max = 0.; int nonfinite = 0; };
+        const Acc tot = pool->parallel_reduce(
+            0, n, 4096, Acc{},
+            [&](std::size_t lo, std::size_t hi) {
+                Acc loc;
+                const int* roff = a.row_offsets.data();
+                const int* cols = a.columns.data();
+                const double* vals = a.values.data();
+                const double* rhs = a.rhs.data();
+                const double* xp = x.data();
+                const unsigned char* pin = a.pin_mask.data();
+                for (std::size_t row = lo; row < hi; ++row) {
+                    const double xr = xp[row];
+                    if (!std::isfinite(xr)) { loc.nonfinite = 1; return loc; }
+                    double product = 0.;
+                    const int begin = roff[row], end = roff[row + 1];
+                    for (int k = begin; k < end; ++k) product += vals[k] * xp[cols[k]];
+                    const double b = rhs[row];
+                    const double r = product - b;
+                    loc.res_sq += r * r;
+                    loc.rhs_sq += b * b;
+                    if (pin[row]) loc.pin_max = std::max(loc.pin_max, std::abs(xr));
+                }
+                return loc;
+            },
+            [](const Acc& u, const Acc& v) {
+                return Acc{u.res_sq + v.res_sq, u.rhs_sq + v.rhs_sq,
+                           std::max(u.pin_max, v.pin_max), u.nonfinite | v.nonfinite};
+            });
+        if (tot.nonfinite) throw std::domain_error("nonfinite pressure solution");
+        res_sq = tot.res_sq;
+        rhs_sq = tot.rhs_sq;
+        result.pin_max_abs = tot.pin_max;
+    } else {
+        for (std::size_t row = 0; row < n; ++row) {
+            const double xr = x[row];
+            if (!std::isfinite(xr)) throw std::domain_error("nonfinite pressure solution");
+            double product = 0.;
+            const int begin = a.row_offsets[row], end = a.row_offsets[row + 1];
+            for (int k = begin; k < end; ++k)
+                product += a.values[k] * x[a.columns[k]];
+            const double b = a.rhs[row];
+            const double r = product - b;
+            res_sq += r * r;
+            rhs_sq += b * b;
+            if (a.pin_mask[row]) result.pin_max_abs = std::max(result.pin_max_abs, std::abs(xr));
+        }
     }
     if (std::isfinite(res_sq) && std::isfinite(rhs_sq) && (res_sq > 0. || rhs_sq > 0.)) {
         result.absolute_residual = std::sqrt(res_sq);
@@ -334,6 +373,9 @@ struct PressureCandidate::Impl {
     DirectOrdering direct_order;
     SymmetricDirectCache sym_direct;
     std::unique_ptr<classical_detail::ClassicalAmg> hierarchy;
+    pressure_gmg::StructuredPressureGmg gmg;
+    std::optional<PressureSystem> gmg_construction;
+    ThreadPool pool{1};
     std::vector<int> row_offsets, columns;
     std::vector<unsigned char> pins;
     std::vector<double> diagonal;
@@ -341,6 +383,8 @@ struct PressureCandidate::Impl {
     std::vector<int> validated_row_offsets, validated_columns;
     std::vector<unsigned char> validated_pins;
     std::vector<int> validated_diag_pos;
+    std::vector<int> validated_free_rows;
+    bool validated_matches_gmg = false;
     std::size_t rebuild_count = 0;
 };
 
@@ -358,6 +402,7 @@ void PressureCandidate::copy_live_from(const PressureCandidate& other) {
     copy->rebuild_count = source.rebuild_count;
     if (source.hierarchy)
         copy->hierarchy = std::make_unique<classical_detail::ClassicalAmg>(*source.hierarchy);
+    copy->gmg_construction = source.gmg_construction;
     impl_ = std::move(copy);
 }
 
@@ -367,6 +412,8 @@ PressureState PressureCandidate::snapshot() const {
     if (impl_->hierarchy) {
         state.construction=impl_->hierarchy->construction_system();
         state.construction->pin_mask=impl_->pins;
+    } else if (impl_->gmg_construction) {
+        state.construction=*impl_->gmg_construction;
     }
     return state;
 }
@@ -394,13 +441,37 @@ void PressureCandidate::restore(const PressureState& state) {
 
 PressureResult PressureCandidate::solve(const PressureSystem& a, const PressureControl& control) {
     const auto n = a.rhs.size();
+    if (control.dimension == 3 && n >= minimum_amg_cells && control.cpu_threads > 1) {
+        impl_->pool.resize(control.cpu_threads);
+    }
+    const bool use_pool = impl_->pool.thread_count() > 1 && n >= 16384;
+    auto eq_int_vec = [&](const std::vector<int>& u, const std::vector<int>& v) -> bool {
+        if (u.size() != v.size()) return false;
+        if (!use_pool || u.size() < 32768) return u == v;
+        return impl_->pool.parallel_reduce(
+            0, u.size(), 16384, 1,
+            [&](std::size_t lo, std::size_t hi) -> int {
+                return std::equal(u.data() + lo, u.data() + hi, v.data() + lo) ? 1 : 0;
+            },
+            [](int x, int y) { return x && y ? 1 : 0; }) != 0;
+    };
+    auto eq_u8_vec = [&](const std::vector<unsigned char>& u, const std::vector<unsigned char>& v) -> bool {
+        if (u.size() != v.size()) return false;
+        if (!use_pool || u.size() < 32768) return u == v;
+        return impl_->pool.parallel_reduce(
+            0, u.size(), 16384, 1,
+            [&](std::size_t lo, std::size_t hi) -> int {
+                return std::equal(u.data() + lo, u.data() + hi, v.data() + lo) ? 1 : 0;
+            },
+            [](int x, int y) { return x && y ? 1 : 0; }) != 0;
+    };
     std::vector<double> current_diagonal;
     const bool same_validated = !impl_->validated_diag_pos.empty()
         && impl_->validated_diag_pos.size() == n
-        && impl_->validated_row_offsets == a.row_offsets
-        && impl_->validated_columns == a.columns
-        && impl_->validated_pins == a.pin_mask
-        && a.values.size() == a.columns.size();
+        && a.values.size() == a.columns.size()
+        && eq_int_vec(impl_->validated_row_offsets, a.row_offsets)
+        && eq_int_vec(impl_->validated_columns, a.columns)
+        && eq_u8_vec(impl_->validated_pins, a.pin_mask);
     if (same_validated) {
         if ((control.dimension != 2 && control.dimension != 3)
             || !std::isfinite(control.relative_tolerance)
@@ -408,22 +479,61 @@ PressureResult PressureCandidate::solve(const PressureSystem& a, const PressureC
             || !std::isfinite(control.diagonal_drift_threshold)
             || control.diagonal_drift_threshold < 0.)
             throw std::invalid_argument("invalid pressure controls");
-        for (const double v : a.values)
-            if (!std::isfinite(v)) throw std::invalid_argument("pressure CSR must be finite, sorted and duplicate-free");
-        current_diagonal.reserve(n);
-        for (std::size_t row = 0; row < n; ++row) {
-            const double d = a.values[impl_->validated_diag_pos[row]];
-            if (!std::isfinite(a.rhs[row]))
-                throw std::invalid_argument("invalid pressure CSR row, rhs or pin mask");
-            if (!(d > 0.)) throw std::invalid_argument("pressure diagonal must be positive");
-            if (a.pin_mask[row]) {
-                bool unit = (d == 1. && a.rhs[row] == 0.);
-                for (int k = a.row_offsets[row]; unit && k < a.row_offsets[row + 1]; ++k)
-                    if (k != impl_->validated_diag_pos[row] && a.values[k] != 0.) unit = false;
-                if (!unit)
-                    throw std::invalid_argument("pressure pin must be an original unit row with zero rhs");
-            } else {
-                current_diagonal.push_back(d);
+        if (use_pool) {
+            const int vals_ok = impl_->pool.parallel_reduce(
+                0, a.values.size(), 16384, 1,
+                [&](std::size_t lo, std::size_t hi) -> int {
+                    for (std::size_t k = lo; k < hi; ++k)
+                        if (!std::isfinite(a.values[k])) return 0;
+                    return 1;
+                },
+                [](int x, int y) { return x && y ? 1 : 0; });
+            if (!vals_ok) throw std::invalid_argument("pressure CSR must be finite, sorted and duplicate-free");
+            const int row_err = impl_->pool.parallel_reduce(
+                0, n, 4096, 0,
+                [&](std::size_t lo, std::size_t hi) -> int {
+                    for (std::size_t row = lo; row < hi; ++row) {
+                        const double d = a.values[impl_->validated_diag_pos[row]];
+                        if (!std::isfinite(a.rhs[row])) return 1;
+                        if (!(d > 0.)) return 2;
+                        if (a.pin_mask[row]) {
+                            bool unit = (d == 1. && a.rhs[row] == 0.);
+                            for (int k = a.row_offsets[row]; unit && k < a.row_offsets[row + 1]; ++k)
+                                if (k != impl_->validated_diag_pos[row] && a.values[k] != 0.) unit = false;
+                            if (!unit) return 3;
+                        }
+                    }
+                    return 0;
+                },
+                [](int x, int y) { return x ? x : y; });
+            if (row_err == 1) throw std::invalid_argument("invalid pressure CSR row, rhs or pin mask");
+            if (row_err == 2) throw std::invalid_argument("pressure diagonal must be positive");
+            if (row_err == 3) throw std::invalid_argument("pressure pin must be an original unit row with zero rhs");
+            current_diagonal.resize(impl_->validated_free_rows.size());
+            impl_->pool.parallel_for(0, impl_->validated_free_rows.size(), 8192, [&](std::size_t lo, std::size_t hi) {
+                for (std::size_t i = lo; i < hi; ++i) {
+                    const int row = impl_->validated_free_rows[i];
+                    current_diagonal[i] = a.values[impl_->validated_diag_pos[static_cast<std::size_t>(row)]];
+                }
+            });
+        } else {
+            for (const double v : a.values)
+                if (!std::isfinite(v)) throw std::invalid_argument("pressure CSR must be finite, sorted and duplicate-free");
+            current_diagonal.reserve(n);
+            for (std::size_t row = 0; row < n; ++row) {
+                const double d = a.values[impl_->validated_diag_pos[row]];
+                if (!std::isfinite(a.rhs[row]))
+                    throw std::invalid_argument("invalid pressure CSR row, rhs or pin mask");
+                if (!(d > 0.)) throw std::invalid_argument("pressure diagonal must be positive");
+                if (a.pin_mask[row]) {
+                    bool unit = (d == 1. && a.rhs[row] == 0.);
+                    for (int k = a.row_offsets[row]; unit && k < a.row_offsets[row + 1]; ++k)
+                        if (k != impl_->validated_diag_pos[row] && a.values[k] != 0.) unit = false;
+                    if (!unit)
+                        throw std::invalid_argument("pressure pin must be an original unit row with zero rhs");
+                } else {
+                    current_diagonal.push_back(d);
+                }
             }
         }
     } else {
@@ -432,11 +542,15 @@ PressureResult PressureCandidate::solve(const PressureSystem& a, const PressureC
         impl_->validated_columns = a.columns;
         impl_->validated_pins = a.pin_mask;
         impl_->validated_diag_pos.resize(n);
+        impl_->validated_free_rows.clear();
+        impl_->validated_free_rows.reserve(n);
         for (std::size_t row = 0; row < n; ++row) {
             const int begin = a.row_offsets[row], end = a.row_offsets[row + 1];
             const int* it = std::lower_bound(a.columns.data() + begin, a.columns.data() + end, static_cast<int>(row));
             impl_->validated_diag_pos[row] = static_cast<int>(it - a.columns.data());
+            if (!a.pin_mask[row]) impl_->validated_free_rows.push_back(static_cast<int>(row));
         }
+        impl_->validated_matches_gmg = false;
     }
     PressureResult result;
     result.rebuild_count = impl_->rebuild_count;
@@ -453,6 +567,84 @@ PressureResult PressureCandidate::solve(const PressureSystem& a, const PressureC
     const bool strict = n <= maximum_strict_amg_cells;
     const double tolerance = strict ? direct_residual_tolerance : control.relative_tolerance;
     const auto started = Clock::now();
+    // Fast path for structured 3D grids (> 2,000 cells): parallel anisotropic
+    // Galerkin geometric multigrid + PCG. Falls back seamlessly to ClassicalAmg
+    // and SuperLU if matrix structure is non-7-point or PCG fails to converge.
+    if (!strict && control.nx > 0 && control.ny > 0 && control.nz > 0
+        && control.nx * control.ny * control.nz == n) {
+        impl_->pool.resize(std::max<std::size_t>(1, control.cpu_threads));
+        const bool same_gmg_pattern = same_validated && impl_->validated_matches_gmg;
+        bool need_rebuild = !impl_->gmg.valid()
+            || (!same_gmg_pattern
+                && (!eq_int_vec(impl_->row_offsets, a.row_offsets)
+                    || !eq_int_vec(impl_->columns, a.columns)
+                    || !eq_u8_vec(impl_->pins, a.pin_mask)))
+            || control.force_rebuild;
+        if (!need_rebuild && control.diagonal_drift_threshold > 0. && impl_->diagonal.size() == current_diagonal.size()) {
+            struct Drift { double diff_sq = 0., prev_sq = 0.; };
+            auto scan = [&](std::size_t lo, std::size_t hi) {
+                Drift loc;
+                for (std::size_t i = lo; i < hi; ++i) {
+                    const double d = current_diagonal[i] - impl_->diagonal[i];
+                    loc.diff_sq += d * d;
+                    loc.prev_sq += impl_->diagonal[i] * impl_->diagonal[i];
+                }
+                return loc;
+            };
+            const Drift total = use_pool
+                ? impl_->pool.parallel_reduce(0, current_diagonal.size(), 8192, Drift{}, scan,
+                    [](Drift u, Drift v) { return Drift{u.diff_sq + v.diff_sq, u.prev_sq + v.prev_sq}; })
+                : scan(0, current_diagonal.size());
+            if (total.prev_sq > 0.) result.diagonal_drift = std::sqrt(total.diff_sq / total.prev_sq);
+            if (result.diagonal_drift > control.diagonal_drift_threshold) {
+                result.rebuild_reason = "active_diagonal_drift";
+                need_rebuild = true;
+            }
+        } else if (need_rebuild) {
+            result.rebuild_reason = !impl_->gmg.valid() ? "cold"
+                : (control.force_rebuild ? "caller_cadence" : "pattern_or_pins_changed");
+        }
+        bool gmg_ok = true;
+        if (need_rebuild) {
+            const auto b0 = Clock::now();
+            gmg_ok = impl_->gmg.build(a, control.nx, control.ny, control.nz, impl_->pool);
+            if (gmg_ok) {
+                impl_->hierarchy.reset();
+                impl_->gmg_construction = PressureSystem{a.row_offsets, a.columns, a.values,
+                    std::vector<double>(n, 0.), a.pin_mask};
+                impl_->row_offsets = a.row_offsets;
+                impl_->columns = a.columns;
+                impl_->pins = a.pin_mask;
+                impl_->diagonal = current_diagonal;
+                impl_->validated_matches_gmg = true;
+                result.rebuild_count = ++impl_->rebuild_count;
+                result.build_seconds = seconds(b0);
+            }
+        } else {
+            gmg_ok = impl_->gmg.update_fine_operator(a, impl_->pool);
+        }
+        if (gmg_ok) {
+            const auto s0 = Clock::now();
+            auto pcg = impl_->gmg.solve_pcg(a, tolerance, 150, impl_->pool, !need_rebuild);
+            result.iterations = pcg.iterations;
+            result.hierarchy_bytes = impl_->gmg.bytes();
+            result.solve_seconds = seconds(s0);
+            if (pcg.converged && !pcg.x.empty()) {
+                audit(a, pcg.x, result, &impl_->pool);
+                result.iterative_relative_residual = result.relative_residual;
+                if (result.relative_residual <= tolerance && result.pin_max_abs <= pin_tolerance) {
+                    result.method = "structured_gmg_pcg";
+                    result.success = true;
+                    result.exit = result.amg_exit = "solved";
+                    result.x = std::move(pcg.x);
+                    return result;
+                }
+            }
+            impl_->gmg.clear();
+            impl_->validated_matches_gmg = false;
+            result.rebuild_reason.clear();
+        }
+    }
     try {
         solve_amg(a,control,current_diagonal,tolerance,result);
     } catch (const std::domain_error& error) {

@@ -173,7 +173,7 @@ endif()
 target_include_directories(tpmshx_pressure PUBLIC "${TPMSHX_ROOT}/native/include")
 target_include_directories(tpmshx_pressure SYSTEM PRIVATE "${TPMSHX_NATIVE_DEPS_ROOT}/src/Eigen-5.0.1")
 target_compile_definitions(tpmshx_pressure PRIVATE EIGEN_MPL2_ONLY)
-target_link_libraries(tpmshx_pressure PUBLIC SuperLU::LU)
+target_link_libraries(tpmshx_pressure PUBLIC SuperLU::LU Threads::Threads)
 target_compile_options(tpmshx_pressure PRIVATE ${TPMSHX_SOLVER_FP_OPTIONS})
 add_library(tpmshx_simple STATIC "${TPMSHX_ROOT}/native/solver/simple_pressure.cpp"
     "${TPMSHX_ROOT}/native/solver/simple_convergence.cpp" "${TPMSHX_ROOT}/native/solver/simple_2d.cpp"

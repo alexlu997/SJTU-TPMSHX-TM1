@@ -191,7 +191,8 @@ struct Controls3D {
             c.thermal_relaxation = number(r.thermal_relaxation, .7);
             c.red_black_energy = cells > 30000 && !(selected.algorithm && true_h);
         }
-        c.sco2_local_pressure_a = choice(r.sco2_local_pressure_a, 0); c.coarse_bootstrap = choice(r.coarse_bootstrap, 0);
+        c.sco2_local_pressure_a = choice(r.sco2_local_pressure_a, 0);
+        c.coarse_bootstrap = choice(r.coarse_bootstrap, cells >= 32768 ? 1u : 0u);
         c.coarse_iterations = count(r.coarse_iterations, 200);
         c.envelope_mode = choice(r.envelope_mode, 0, 2);
         flag(r.solid_seed_K.present); c.has_initial_solid_temperature = r.solid_seed_K.present;
@@ -199,7 +200,7 @@ struct Controls3D {
         c.simple = {2000, 1, 100, number(r.simple_velocity_relaxation, .5), .2, .3, 0.,
             tpmshx::model_coefficients::envelope_r_air, .05, 1, 1, 0,
             choice(r.adaptive_pressure_tolerance, 1), choice(r.track_momentum, 0),
-            cells >= count(r.parallel_threshold, 200000) ? 1u : 0u,
+            cells >= count(r.parallel_threshold, host.cpu_threads > 1 ? 16384 : 200000) ? 1u : 0u,
             {f2_tolerance(r.mom_tol, 1e-4), f2_tolerance(r.mass_local_tol, 1e-6), f2_tolerance(r.mass_global_tol, 1e-6),
              tpmshx::simple_f2_backflow_maximum, 1e-4, 1e-3, 2, 5, 60}};
         c.enthalpy_iterations = count(r.energy_iterations, defaults.max_iterations);

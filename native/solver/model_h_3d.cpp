@@ -341,7 +341,7 @@ struct ModelHRun3D::Impl {
         side_a_ = make_side_view(a, control.second_order_a, true, control.strict_energy_balance);
         side_b_ = make_side_view(b, control.second_order_b, solve_b, control.strict_energy_balance);
         system_ = std::make_unique<CoupledModelHSystem>(
-            grid, side_a_, side_b_, ks, source_s, prescribed_b, default_3d_policy());
+            grid, side_a_, side_b_, ks, source_s, prescribed_b, default_3d_policy(), control.cpu_threads);
     }
 
     double compute_qb() const {
