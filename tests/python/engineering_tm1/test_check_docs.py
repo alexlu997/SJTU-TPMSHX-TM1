@@ -1,4 +1,4 @@
-"""Check real document targets, anchors, CLAUDE.md, hazard IDs, and bilingual sync."""
+"""Check real document targets, anchors, AGENTS.md, hazard IDs, and bilingual sync."""
 import subprocess
 
 import pytest
@@ -68,14 +68,6 @@ def _git_init_and_commit(root, files, message='init'):
     subprocess.run(['git', 'add', '-A'], cwd=root, check=True)
     subprocess.run(['git', 'commit', '-q', '-m', message], cwd=root, check=True)
     return subprocess.check_output(['git', 'rev-parse', 'HEAD'], cwd=root, text=True).strip()
-
-
-def test_claude_md_single_source_invariant(tmp_path):
-    (tmp_path / 'CLAUDE.md').write_text('@AGENTS.md\n', encoding='utf-8')
-    assert check(tmp_path, ['CLAUDE.md']) == (0, 0)
-    (tmp_path / 'CLAUDE.md').write_text('@AGENTS.md\nExtra rule\n', encoding='utf-8')
-    with pytest.raises(ValueError, match='CLAUDE.md'):
-        check(tmp_path, ['CLAUDE.md'])
 
 
 def test_hazard_ids_uniqueness_and_cross_version_stability(tmp_path):
@@ -291,28 +283,27 @@ def test_bilingual_companion_sync_diff(tmp_path):
 
 
 def test_check_docs_cli_rejects_deleted_required_files(tmp_path):
-    """R1-09 / Opus L-2 / N-1: real CLI --base/--head fails if CLAUDE.md or agent-hazards.md is deleted."""
+    """R1-09 / Opus L-2 / N-1: real CLI --base/--head fails if AGENTS.md or agent-hazards.md is deleted."""
     import sys
 
     base = _git_init_and_commit(tmp_path, {
         'AGENTS.md': '# Agents\n',
-        'CLAUDE.md': '@AGENTS.md\n',
         'docs/agent-hazards.md': '# Hazards\n\n<!-- retired-ids: H2, H3 -->\n\n| H1 | `a` |\n',
     }, 'base required files')
 
-    # Deleting CLAUDE.md must fail both full-tree and diff checks via the real CLI entry point.
-    del_claude = _git_init_and_commit(tmp_path, {'CLAUDE.md': None}, 'delete CLAUDE.md')
+    # Deleting AGENTS.md must fail both full-tree and diff checks via the real CLI entry point.
+    del_agents = _git_init_and_commit(tmp_path, {'AGENTS.md': None}, 'delete AGENTS.md')
     proc = subprocess.run(
         [sys.executable, '-m', 'engineering.scripts.check_docs',
-         '--root', str(tmp_path), '--base', base, '--head', del_claude],
+         '--root', str(tmp_path), '--base', base, '--head', del_agents],
         capture_output=True, text=True, encoding='utf-8',
     )
     assert proc.returncode != 0
-    assert 'CLAUDE.md' in (proc.stdout + proc.stderr)
+    assert 'AGENTS.md' in (proc.stdout + proc.stderr)
 
-    # Restoring CLAUDE.md and deleting docs/agent-hazards.md must also fail via the real CLI.
+    # Restoring AGENTS.md and deleting docs/agent-hazards.md must also fail via the real CLI.
     del_hazards = _git_init_and_commit(tmp_path, {
-        'CLAUDE.md': '@AGENTS.md\n',
+        'AGENTS.md': '# Agents\n',
         'docs/agent-hazards.md': None,
     }, 'delete hazards')
     proc = subprocess.run(
@@ -341,14 +332,14 @@ def test_find_local_paths_catches_drive_roots_and_file_uris_while_ignoring_http_
     assert find_local_paths('Bad: C:\\用户\\机密.txt\n')
     assert find_local_paths('Bad: /用户/机密/报告.md\n')
 
-    (tmp_path / 'CLAUDE.md').write_text('@AGENTS.md\n', encoding='utf-8')
+    (tmp_path / 'AGENTS.md').write_text('# Agents\n', encoding='utf-8')
     (tmp_path / 'docs').mkdir()
     (tmp_path / 'docs/agent-hazards.md').write_text(
         '# Hazards\n\n<!-- retired-ids: H2 -->\n\n'
         '| H1 | `a` | See https://example.com/?path=/users/lin/tmp |\n',
         encoding='utf-8',
     )
-    check(tmp_path, ['CLAUDE.md', 'docs/agent-hazards.md'], require_repo_files=True)
+    check(tmp_path, ['AGENTS.md', 'docs/agent-hazards.md'], require_repo_files=True)
 
     (tmp_path / 'docs/agent-hazards.md').write_text(
         '# Hazards\n\n<!-- retired-ids: H2 -->\n\n'
@@ -356,4 +347,4 @@ def test_find_local_paths_catches_drive_roots_and_file_uris_while_ignoring_http_
         encoding='utf-8',
     )
     with pytest.raises(ValueError, match='local absolute path'):
-        check(tmp_path, ['CLAUDE.md', 'docs/agent-hazards.md'], require_repo_files=True)
+        check(tmp_path, ['AGENTS.md', 'docs/agent-hazards.md'], require_repo_files=True)

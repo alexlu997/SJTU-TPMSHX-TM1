@@ -75,7 +75,7 @@ Thumbs.db
 .idea/
 .vscode/
 
-# Claude Code superpowers / agent skill files (personal workspace, not project content)
+# Personal agent skill files (personal workspace, not project content)
 docs/superpowers/
 
 # Per-machine UI state (auto-generated at runtime, never shared)

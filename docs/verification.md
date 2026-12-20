@@ -224,7 +224,7 @@ wheel 在独立环境和干净目录中运行，日志记录实际导入的包�
 
 ## 协作与合并
 
-Codex、Claude 和 Antigravity 共用 [AGENTS.md](../AGENTS.md) 中的项目规则。任务归属、独立工作树、
+Codex 和 Antigravity 共用 [AGENTS.md](../AGENTS.md) 中的项目规则。任务归属、独立工作树、
 环境选择、同步与交接使用[协作流程](collaboration.md)。
 
 公开契约的修改需要检查下游消费者：前处理的配置/单位/网格由求解侧复核；求解的

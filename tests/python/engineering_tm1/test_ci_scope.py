@@ -244,6 +244,7 @@ def test_pre_push_hints_for_expval_and_review_tier():
     assert pre_push_check.review_tier_hint(['docs/README.en.md']) == 'suggested same-model'
     assert pre_push_check.expval_hint(['docs/README.en.md']) is None
     assert 'docs/collaboration.zh-CN.md' not in pre_push_check.DUAL_CROSS_MODEL_PATHS
+    assert 'CLAUDE.md' not in pre_push_check.DUAL_CROSS_MODEL_PATHS
     missing = [path for path in pre_push_check.DUAL_CROSS_MODEL_PATHS if not (pre_push_check.ROOT / path).is_file()]
     assert missing == []
 
@@ -359,7 +360,6 @@ def test_pre_push_check_record_matches_and_hook_round_trip(tmp_path, monkeypatch
     real_root = Path(__file__).resolve().parents[3]
     shutil.copy2(real_root / 'engineering/scripts/check_docs.py', repo / 'engineering/scripts/check_docs.py')
     (repo / 'AGENTS.md').write_text('# Agents\n', encoding='utf-8')
-    (repo / 'CLAUDE.md').write_text('@AGENTS.md\n', encoding='utf-8')
     (repo / 'docs').mkdir()
     (repo / 'docs/agent-hazards.md').write_text(
         '# Hazards\n\n<!-- retired-ids: H2, H3 -->\n\n| H1 | `tests/*` | s | c | a | ch | o | 2026-12-08 |\n',
