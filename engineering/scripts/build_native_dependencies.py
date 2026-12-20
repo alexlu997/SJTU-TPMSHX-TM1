@@ -7,13 +7,10 @@ The build command is offline; only fetch commands use the network.
 from __future__ import annotations
 
 import argparse
-import csv
 from datetime import datetime, timezone
 import filecmp
 import hashlib
-import io
 import json
-import math
 import os
 from pathlib import Path
 import platform
