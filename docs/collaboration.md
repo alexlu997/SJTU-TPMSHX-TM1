@@ -367,6 +367,7 @@ Select the reviewer as follows:
 - For other work, use the independent reviewer with the shorter queue.
   This reviewer can use the same model as the author in a fresh context.
 - Use two reviewers of different models for architecture plans and agent-rule changes.
+  For two reviewers with Codex and Antigravity, use one Astra reviewer and one Neon reviewer, each in a fresh context.
 - When a reviewer of a different model is necessary, use this default pairing:
   Neon reviews Astra and Astra reviews Neon.
   Astra is a Codex model. Neon is an Antigravity Gemini model.

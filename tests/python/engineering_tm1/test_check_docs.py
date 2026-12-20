@@ -300,6 +300,8 @@ def test_check_docs_cli_rejects_deleted_required_files(tmp_path):
     )
     assert proc.returncode != 0
     assert 'AGENTS.md' in (proc.stdout + proc.stderr)
+    with pytest.raises(ValueError, match='AGENTS.md: required file was deleted'):
+        check_diff(tmp_path, base, del_agents)
 
     # Restoring AGENTS.md and deleting docs/agent-hazards.md must also fail via the real CLI.
     del_hazards = _git_init_and_commit(tmp_path, {
@@ -313,6 +315,8 @@ def test_check_docs_cli_rejects_deleted_required_files(tmp_path):
     )
     assert proc.returncode != 0
     assert 'docs/agent-hazards.md' in (proc.stdout + proc.stderr)
+    with pytest.raises(ValueError, match='docs/agent-hazards.md: required file was deleted'):
+        check_diff(tmp_path, base, del_hazards)
 
 
 def test_find_local_paths_catches_drive_roots_and_file_uris_while_ignoring_http_urls(tmp_path):

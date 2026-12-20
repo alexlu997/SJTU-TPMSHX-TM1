@@ -97,6 +97,7 @@ EXPVAL_PREFIXES = (
     'python/model_configs/',
 )
 EXPVAL_HINT = 'EXPVAL pending (if behavior changes): Shanghai 2D 16/16, Shanghai 3D 16/16, water Nu'
+# Two-model review pairs one Astra reviewer and one Neon reviewer, each in a fresh context.
 DUAL_CROSS_MODEL_PATHS = frozenset({
     'AGENTS.md',
     'docs/collaboration.md',
