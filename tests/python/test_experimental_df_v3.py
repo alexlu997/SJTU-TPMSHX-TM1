@@ -176,12 +176,12 @@ def test_gyroid_air_straight_calibration_runtime_endpoints_and_provenance():
     with warning_scope({}) as warnings:
         K, cF, meta = apply_correction("Gyroid", "air", 7., .6, 2., 3., endpoints)
     np.testing.assert_array_equal(K, [2., 2.])
-    np.testing.assert_array_equal(cF, 3. * np.full(2, 2.8475190))
+    np.testing.assert_array_equal(cF, 3. * np.full(2, 2.849716742132993))
     assert not meta["extrapolated"] and not list(warning_messages(warnings))
-    assert meta["campaign"] == "shanghai-air-straight-3d-20260401-v2"
+    assert meta["campaign"] == "shanghai-air-straight-3d-20260401-v3"
     assert meta["calibration"]["source"].endswith("experiment_20260401.xlsx")
-    assert meta["calibration"]["excel_rows"] == "4,6-8,10-12,14-16,18"
-    assert meta["calibration"]["cases"] == "2,4-6,8-10,12-14,16"
+    assert meta["calibration"]["excel_rows"] == "4:18"
+    assert meta["calibration"]["cases"] == "2-16"
     assert "External tap losses are unknown" in meta["calibration"]["accuracy_scope"]
     assert meta["calibration_velocity_window_mps"] == dict(zip(("min", "max"), endpoints))
     # The accepted swapped-channel campaign extends above the fit window.
@@ -368,7 +368,7 @@ def test_2d_and_3d_apply_the_same_coefficients_once():
 @pytest.mark.slow
 @pytest.mark.parametrize("tpms,water_sf,air_sf", [
     ("Diamond", 4.892779870412083, 1.8024228153853061),
-    ("Gyroid", 4.198913430360186, 2.8475190),
+    ("Gyroid", 4.143566571631879, 2.849716742132993),
 ])
 def test_water_air_2d_and_3d_use_separate_hx_coefficients_once(tpms, water_sf, air_sf):
 
@@ -417,7 +417,7 @@ def test_water_air_2d_and_3d_use_separate_hx_coefficients_once(tpms, water_sf, a
     for side in ("A", "B"):
         assert (m2[side]["applied_cF"] / m2[side]["base_cF"]
                 == pytest.approx(m2[side]["scale_F"]))
-        campaign = ("shanghai-air-straight-3d-20260401-v2"
+        campaign = ("shanghai-air-straight-3d-20260401-v3"
                     if tpms == "Gyroid" and side == "B" else "water-air-hx-7-6")
         assert m2[side]["campaign"] == m3[side]["campaign"] == campaign
     if tpms == "Gyroid":
@@ -470,8 +470,12 @@ def test_water_hx_quality_flags_and_frozen_candidates():
         assert row.n == n
         assert row.sF == pytest.approx(sF, rel=1e-12)
         assert row.rmsre == pytest.approx(rmsre, rel=1e-12)
-        assert row.status == "approved"
-        assert row.packaged_sF == pytest.approx(sF, rel=1e-12)
+        if topology == "Gyroid":
+            assert row.status == "historical_1d_reference"
+            assert np.isnan(row.packaged_sF)
+        else:
+            assert row.status == "approved"
+            assert row.packaged_sF == pytest.approx(sF, rel=1e-12)
         assert row.A_flow_m2 == pytest.approx(
             5.94e-4 if topology == "Diamond" else 6.50e-4)
 
@@ -588,3 +592,51 @@ def test_application_coefficients_precede_real_seed_and_solver_setup(dim, fluid_
     messages = [*case.metadata['warnings'], *warning_messages(warnings)]
     for side in ('A', 'B'):
         assert any('[D-F extrap]' in msg and f'side={side}' in msg for msg in messages)
+
+
+@pytest.mark.parametrize('water_diamond_status,expect_warning,expect_air_status', [
+    ('approved', False, 'approved'),
+    ('rejected', True, 'evidence_pass_companion_blocked'),
+])
+def test_fit_experimental_effective_cli_water_gate_output(
+    monkeypatch, tmp_path, capsys, water_diamond_status, expect_warning, expect_air_status
+):
+    import pandas as pd
+    from tm1.development.validation.df_refit import fit_experimental_effective as mod
+
+    def _row(fluid, topology, sf, status, packaged_sf, scope='HX-effective'):
+        return dict(
+            fluid=fluid, topology=topology, L_mm=7.0, t_mm=0.6, n=10,
+            sF=sf, rmsre=0.05, bias=0.0, status=status, packaged_sF=packaged_sf, scope=scope,
+        )
+
+    air_df = pd.DataFrame([_row('air', 'Gyroid', 2.0, 'approved', 2.0, 'specimen-effective')])
+    sco2_df = pd.DataFrame([_row('sco2', 'Gyroid', 2.5, 'approved', 2.5, 'HX-effective')])
+    water_hx_df = pd.DataFrame([
+        _row('water', 'Diamond', 4.89, water_diamond_status, 4.89 if water_diamond_status == 'approved' else np.nan),
+        _row('water', 'Gyroid', 4.20, 'historical_1d_reference', np.nan),
+    ])
+    air_hx_df = pd.DataFrame([
+        _row('air', 'Diamond', 1.80, 'approved', 1.80),
+        _row('air', 'Gyroid', 2.75, 'historical_1d_reference', np.nan),
+    ])
+    records = [('air', 'Gyroid', 1.0, 1.0, 3.0), ('sco2', 'Gyroid', 1.0, 1.0, 3.5)]
+    empty_q = pd.DataFrame([dict(topology='Diamond', case='1', quality_valid=True, exclusion_reason='')])
+
+    monkeypatch.setattr(mod, 'REPORT_DIR', tmp_path)
+    monkeypatch.setattr(mod, 'fit_air', lambda: (air_df.copy(), records[:1]))
+    monkeypatch.setattr(mod, 'evaluate_sco2', lambda: (sco2_df.copy(), records[1:]))
+    monkeypatch.setattr(mod, 'fit_water_hx', lambda: (water_hx_df.copy(), empty_q.copy()))
+    monkeypatch.setattr(mod, 'fit_air_hx', lambda: (air_hx_df.copy(), empty_q.copy()))
+
+    assert mod.main() == 0
+    out = capsys.readouterr().out
+    gate_msg = 'Water failed the fixed 10% accuracy gate'
+    assert (gate_msg in out) is expect_warning
+    saved = pd.read_csv(tmp_path / 'experimental_effective_candidates.csv')
+    air_d = saved[(saved.fluid == 'air') & (saved.topology == 'Diamond')].iloc[0]
+    assert air_d.status == expect_air_status
+    if expect_warning:
+        assert np.isnan(air_d.packaged_sF)
+    else:
+        assert air_d.packaged_sF == pytest.approx(1.80)

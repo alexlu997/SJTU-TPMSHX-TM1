@@ -51,7 +51,7 @@ def test_fixed_flow_matches_native_faces_after_density_update(direction, design_
                           [.4, .42, .44, .41, .43, .45, .42, .44, .46],
             'n_ctrl_x': 3, 'n_ctrl_y': 3, 'symmetric_y': False,
             'spline_order': 2, 'L_bounds': [4., 8.], 't_bounds': [.3, .6]}))
-    targets = {'A': .002, 'B': .03}
+    targets = {'A': .001, 'B': .01}
     configured = replace(config, **{
         'fluid_' + side: replace(getattr(config, 'fluid_' + side),
                                  u_mps=-1., mass_flow_kg_s=targets[side]) for side in 'AB'})

@@ -326,7 +326,7 @@ def test_gyroid_air_hx_sf_matches_scalar_selection_and_rejects_out_of_bounds():
     for idx in np.ndindex(lengths.shape):
         sel = _native_df.selection('Gyroid', 'air', float(lengths[idx]), float(walls[idx]), 10.0, hx_design=True)
         assert batch[idx] == pytest.approx(sel.scale_F, rel=1e-15, abs=0.0)
-    assert float(_native_df.gyroid_air_hx_sf(7.0, 0.6)) == pytest.approx(2.8475190, rel=1e-6)
+    assert float(_native_df.gyroid_air_hx_sf(7.0, 0.6)) == pytest.approx(2.849716742132993, rel=1e-6)
 
     with pytest.raises(ValueError, match='outside the fixed sCO2 CFD grid'):
         _native_df.gyroid_air_hx_sf(np.array([3.5]), np.array([0.4]))

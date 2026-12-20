@@ -228,7 +228,7 @@ def _write_fake_batch(
         ds = {
             'A': {
                 'mode': cfg.df_mode,
-                'campaign': 'shanghai-air-straight-3d-20260401-v2' if cfg.df_mode == 'experimental' else 'water-sco2-cfd-fixed-v2',
+                'campaign': 'shanghai-air-straight-3d-20260401-v3' if cfg.df_mode == 'experimental' else 'water-sco2-cfd-fixed-v2',
                 'scope': 'HX-effective' if cfg.df_mode == 'experimental' else 'CFD-smooth-wall',
             },
             'B': {
@@ -3972,14 +3972,14 @@ def _build_prod_applicability_evidence(
     from tm1.postprocess.api import evaluate_qualification
     from tests.python.optimization_tm1.test_multi_condition import _row
 
-    props = {
-        'air': {'rho': 1.1, 'mu': 2.0e-5, 'k': 0.03, 'cp': 1010.0},
-        'water': {'rho': 996.0, 'mu': 8.5e-4, 'k': 0.61, 'cp': 4180.0},
-    }
+    model_params = load_model_parameters()
+    r_air = float(model_params['envelope']['r_air_default'])
+    pr_air = float(model_params['nu']['pr_air'])
+    laminar_floor = float(model_params['nu']['laminar_floor'])
+    p_std = float(model_params['constants']['standard_pressure_pa'])
     d_h = 0.004
     a_0 = 800.0
     l_cell = 0.007
-    laminar_floor = load_model_parameters()['nu']['laminar_floor']
     cid, field, perf = _row('C1')
     shape = (2, 2, 2)
     if re_a_rest is None:
@@ -3993,13 +3993,37 @@ def _build_prod_applicability_evidence(
 
     fields = mutable_data(field.fields)
     fields['Ts'] = np.full(shape, 335.0, dtype=np.float64)
+    prepared_props: dict[str, dict[str, float]] = {}
     for side in ('A', 'B'):
         fl = fluids[side]
-        p = props[fl]
+        fl_model = get(fl)
+        t_arr = np.full(shape, 320.0 if fl == 'water' else 350.0, dtype=np.float64)
+        if fl == 'water':
+            t_arr[0, 0, 0] = 285.0
+        fields['T' + side.lower()] = t_arr
+        p_arr = np.full(shape, p_std, dtype=np.float64)
+        fields['P_thermal_' + side] = p_arr
+        mu_loc = np.asarray(fl_model.mu(t_arr, p_arr), dtype=np.float64)
+        k_loc = np.asarray(fl_model.k(t_arr, p_arr), dtype=np.float64)
+        if fl == 'air':
+            rho_loc = p_arr / (r_air * t_arr)
+            pr_loc = pr_air
+        else:
+            rho_loc = np.asarray(fl_model.rho(t_arr, p_arr), dtype=np.float64)
+            cp_loc = np.asarray(fl_model.cp(t_arr, p_arr), dtype=np.float64)
+            pr_loc = cp_loc * mu_loc / k_loc
+        prepared_props[side] = {
+            'rho': float(rho_loc[0, 0, 0]),
+            'mu': float(mu_loc[0, 0, 0]),
+            'k': float(k_loc[0, 0, 0]),
+            'cp': float(np.broadcast_to(fl_model.cp(t_arr, p_arr), shape)[0, 0, 0]),
+        }
         re_arr = re_map[side]
-        u_arr = re_arr * p['mu'] / (p['rho'] * d_h) - 1e-12
+        u_arr = re_arr * mu_loc / (rho_loc * d_h) - 1e-12
         target_re0 = float(re_arr[0, 0, 0])
         u0 = float(u_arr[0, 0, 0])
+        rho0 = float(rho_loc[0, 0, 0])
+        mu0 = float(mu_loc[0, 0, 0])
         candidates = [
             u0,
             math.nextafter(u0, math.inf),
@@ -4009,17 +4033,13 @@ def _build_prod_applicability_evidence(
         ]
         u_arr[0, 0, 0] = min(
             candidates,
-            key=lambda uv: abs(p['rho'] * (abs(uv) + 1e-12) * d_h / p['mu'] - target_re0),
+            key=lambda uv: abs(rho0 * (abs(uv) + 1e-12) * d_h / mu0 - target_re0),
         )
         fields['uc' + side] = u_arr
         fields['vc' + side] = np.zeros(shape, dtype=np.float64)
         fields['wc' + side] = np.zeros(shape, dtype=np.float64)
-        nu_arr = get(fl).nu('Gyroid', np.maximum(re_arr, 1.0), None, l_cell * 1000.0, d_h * 1000.0, p['cp'] * p['mu'] / p['k'])
-        fields['h_v' + side] = a_0 * np.maximum(nu_arr, laminar_floor) * p['k'] / d_h
-        t_arr = np.full(shape, 320.0 if fl == 'water' else 350.0, dtype=np.float64)
-        if fl == 'water':
-            t_arr[0, 0, 0] = 285.0
-        fields['T' + side.lower()] = t_arr
+        nu_arr = fl_model.nu('Gyroid', np.maximum(re_arr, 1.0), None, l_cell * 1000.0, d_h * 1000.0, pr_loc)
+        fields['h_v' + side] = a_0 * np.maximum(nu_arr, laminar_floor) * k_loc / d_h
 
     inlet_rows = []
     final_rows = []
@@ -4068,7 +4088,7 @@ def _build_prod_applicability_evidence(
         'continuous_field': False,
         'df_mode': 'cfd_smooth',
         'thermal_geometry': {'uniform': {'D_h': d_h, 'A_0': a_0}},
-        'prepared': {'properties': {side: dict(props[fluids[side]]) for side in ('A', 'B')}},
+        'prepared': {'properties': {side: dict(prepared_props[side]) for side in ('A', 'B')}},
     }
     meta['design_fields'] = {'L_field_m': np.array(l_cell)}
     field = replace(field, fields=fields, metadata=meta)

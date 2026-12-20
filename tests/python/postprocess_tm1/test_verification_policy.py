@@ -389,7 +389,7 @@ def test_per_side_drag_source_mismatch_rejects_different_real_rules():
     row_hx = _completed_row(
         1,
         drag_sources={
-            'A': {'mode': 'experimental', 'campaign': 'shanghai-air-straight-3d-20260401-v2', 'scope': 'HX-effective'},
+            'A': {'mode': 'experimental', 'campaign': 'shanghai-air-straight-3d-20260401-v3', 'scope': 'HX-effective'},
             'B': {'mode': 'experimental', 'campaign': 'water-air-hx-7-6', 'scope': 'HX-effective'},
         },
     )

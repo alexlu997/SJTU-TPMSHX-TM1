@@ -244,15 +244,15 @@ _AIR_SF = {
 }
 _AIR_T = np.array([0.3, 0.4, 0.5])
 
-# Fixed-K0 fits from complete exchangers. Gyroid air uses the April 1
-# straight-air 3D fit. Water and Diamond air use their original campaigns.
+# Fixed-K0 fits from complete exchangers. Gyroid air and water use the 3D
+# local-property straight-flow fits. Diamond air/water use their original campaigns.
 # sCO2 uses the hot-side ok_dp rows from sCO2-Experient.xlsx.
 # Bounds are the matching campaigns' measured inlet-velocity spans.
 _HX_SF = {
     ("water", "Diamond"): 4.892779870412083,
-    ("water", "Gyroid"): 4.198913430360186,
+    ("water", "Gyroid"): 4.143566571631879,
     ("air", "Diamond"): 1.8024228153853061,
-    ("air", "Gyroid"): 2.8475190,
+    ("air", "Gyroid"): 2.849716742132993,
     ("sco2", "Diamond"): 6.313005350332494,
     ("sco2", "Gyroid"): 7.608907691857889,
 }
@@ -283,16 +283,16 @@ _HX_APPLICATION_SCOPE = (
     "independent cold-side sCO2 pressure-drop validation")
 
 _GYROID_AIR_CALIBRATION = {
-    "version": "shanghai-air-straight-3d-20260401-v2",
+    "version": "shanghai-air-straight-3d-20260401-v3",
     "source": "experiments/water_air/water-air_G7-t0p6_shanghai_experiment_20260401.xlsx",
     "sheet": "Sheet1",
-    "excel_rows": "4,6-8,10-12,14-16,18",
-    "cases": "2,4-6,8-10,12-14,16",
+    "excel_rows": "4:18",
+    "cases": "2-16",
     "mass_flow": "Recorded air F*K/I and water H*L/J in kg/s",
     "temperature": "Air inlet AC and water inlet Y in degC converted to K",
     "pressure": "Air inlet AE and water inlet AA plus 101325 Pa. Air tap drop AE minus AF in Pa.",
-    "method": "Coupled 3D flow and heat transfer on a 92x14x10 grid. Fixed CFD K0 and Nu. Minimize mean squared relative pressure-drop error.",
-    "filter": "11 straight-air development groups with tap drop >= 2000 Pa. Holdout groups 3,7,11,15.",
+    "method": "Coupled 3D flow and heat transfer with local-property H on a 92x14x10 grid. Fixed CFD K0 and Nu. Minimize mean squared relative pressure-drop error.",
+    "filter": "15 straight-air groups with tap drop >= 2000 Pa.",
     "accuracy_scope": "Core pressure drop estimated from straight air on the Shanghai Gyroid rig. External tap losses are unknown. Other rigs and meter-scale cores are unvalidated.",
     "report": "docs/model-resources.md"
 }

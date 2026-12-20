@@ -67,11 +67,11 @@
     "sf": {
       "air": {
         "Diamond": 1.8024228153853061,
-        "Gyroid": 2.8475190
+        "Gyroid": 2.849716742132993
       },
       "water": {
         "Diamond": 4.892779870412083,
-        "Gyroid": 4.198913430360186
+        "Gyroid": 4.143566571631879
       },
       "sco2": {
         "Diamond": 6.313005350332494,
@@ -177,16 +177,16 @@
     "application_scope": "7/0.6 mm, 0.182 x 0.042 x 0.042 m HX measured combinations and approved port validation; not an arbitrary T/P/mdot domain or independent cold-side sCO2 pressure-drop validation",
     "gyroid_air_geometry_transfer": "geometry transfer of drag calibration (air Gyroid, ASSUMP-AIR-SF-GEOM-TRANSFER). The HX/specimen sF ratio is assumed constant for all cell geometries. Only one HX geometry has data.",
     "gyroid_air_calibration": {
-      "version": "shanghai-air-straight-3d-20260401-v2",
+      "version": "shanghai-air-straight-3d-20260401-v3",
       "source": "experiments/water_air/water-air_G7-t0p6_shanghai_experiment_20260401.xlsx",
       "sheet": "Sheet1",
-      "excel_rows": "4,6-8,10-12,14-16,18",
-      "cases": "2,4-6,8-10,12-14,16",
+      "excel_rows": "4:18",
+      "cases": "2-16",
       "mass_flow": "Recorded air F*K/I and water H*L/J in kg/s",
       "temperature": "Air inlet AC and water inlet Y in degC converted to K",
       "pressure": "Air inlet AE and water inlet AA plus 101325 Pa. Air tap drop AE minus AF in Pa.",
-      "method": "Coupled 3D flow and heat transfer on a 92x14x10 grid. Fixed CFD K0 and Nu. Minimize mean squared relative pressure-drop error.",
-      "filter": "11 straight-air development groups with tap drop >= 2000 Pa. Holdout groups 3,7,11,15.",
+      "method": "Coupled 3D flow and heat transfer with local-property H on a 92x14x10 grid. Fixed CFD K0 and Nu. Minimize mean squared relative pressure-drop error.",
+      "filter": "15 straight-air groups with tap drop >= 2000 Pa.",
       "accuracy_scope": "Core pressure drop estimated from straight air on the Shanghai Gyroid rig. External tap losses are unknown. Other rigs and meter-scale cores are unvalidated.",
       "report": "docs/model-resources.md"
     }

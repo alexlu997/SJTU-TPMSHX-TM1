@@ -161,8 +161,14 @@ def fit_water_hx() -> tuple[pd.DataFrame, pd.DataFrame]:
             darcy[included], forch[included], measured[included])
         predicted = darcy + sF * forch
         passed = rmsre <= RMSRE_GATE and abs(bias) <= BIAS_GATE
-        _, packaged, _, _ = correction_scale(
-            tp, "water", 7.0, 0.6, 0.5 * (u_lo + u_hi))
+        if tp == "Gyroid":
+            # The packaged Gyroid water factor uses the 3D local-property straight-water fit.
+            packaged = np.nan
+            status = "historical_1d_reference" if passed else "rejected_accuracy_gate"
+        else:
+            _, packaged, _, _ = correction_scale(
+                tp, "water", 7.0, 0.6, 0.5 * (u_lo + u_hi))
+            status = "approved" if passed else "rejected_accuracy_gate"
         excluded = [
             f"{r.case}:{_quality_reason(r)}"
             for _, r in raw.loc[~quality_valid].iterrows()
@@ -184,7 +190,7 @@ def fit_water_hx() -> tuple[pd.DataFrame, pd.DataFrame]:
                     f"{u_lo:.6g}<=u<={u_hi:.6g} m/s"),
             A_flow_m2=A_FLOW[tp], L_flow_m=L_FLOW,
             u_min_mps=u_lo, u_max_mps=u_hi,
-            status="approved" if passed else "rejected_accuracy_gate",
+            status=status,
             scope="HX-effective", campaign="water-air-hx-7-6"))
         for i, (_, row) in enumerate(raw.iterrows()):
             reason = _quality_reason(row)
@@ -312,7 +318,10 @@ def main() -> int:
     sco2, s_records = evaluate_sco2()
     water_hx, water_quality = fit_water_hx()
     air_hx, air_quality = fit_air_hx()
-    if not (water_hx.status == "approved").all():
+    water_hx_ok = bool(
+        water_hx.status.isin(("approved", "historical_1d_reference")).all()
+    )
+    if not water_hx_ok:
         blocked = air_hx.status == "approved"
         air_hx.loc[blocked, "status"] = "evidence_pass_companion_blocked"
         air_hx.loc[blocked, "packaged_sF"] = np.nan
@@ -335,7 +344,7 @@ def main() -> int:
                    index=False, encoding="utf-8-sig")
     print(candidates[["fluid", "topology", "L_mm", "t_mm", "n", "sF",
                       "rmsre", "bias", "status", "scope"]].to_string(index=False))
-    if not (water_hx.status == "approved").all():
+    if not water_hx_ok:
         print("\nWater failed the fixed 10% accuracy gate; neither water nor "
               "its matching HX-air companion is packaged for production.")
     print("\nRejected shared fit:\n" + counter.to_string(index=False))

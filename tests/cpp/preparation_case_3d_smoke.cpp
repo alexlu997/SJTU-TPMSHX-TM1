@@ -181,7 +181,7 @@ int check_per_cell_hx_transfer() {
     const double l_vals[]{7.0, 8.0};
     const double t_vals[]{0.6, 0.3};
     const auto sf = p::gyroid_air_hx_sf_batch({l_vals, 2}, {t_vals, 2});
-    CHECK(sf.size() == 2 && std::abs(sf[0] - 2.847519) < 1e-4 && sf[1] > 1.9 && sf[1] < 2.1);
+    CHECK(sf.size() == 2 && std::abs(sf[0] - 2.849716742132993) < 1e-4 && sf[1] > 1.9 && sf[1] < 2.1);
 
     const auto drag = p::fixed_df(1, 7.0, 0.45);
     const auto p_ref = p::df_compressible(1, 7.0, 0.45, 10.0, 420.0, 150000.0, 2.3e-5, 0.182, true);

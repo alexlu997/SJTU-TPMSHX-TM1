@@ -84,18 +84,27 @@ def _synthetic_3d_eval(
     missing_metrics: tuple[str, ...] = (),
 ):
     """Build deterministic synthetic 3D field + performance outputs for verify_3d tests."""
+    from tm1.model_configs.model_parameters import load_model_parameters
+    from tm1.physical_models.fluid_props import get
+
     shape = (3, 1, 1)
     grid = dict(dimension=3, dx=np.array([1.0, 2.0, 3.0]), dy=np.ones(1), dz=np.ones(1))
     diameter, area, length = 1.0, 1.0, 1.0
+    model_params = load_model_parameters()
+    r_air = float(model_params['envelope']['r_air_default'])
+    pr_air = float(model_params['nu']['pr_air'])
+    p_std = float(model_params['constants']['standard_pressure_pa'])
     params = dict(
         tpms_type='Gyroid', fluid_type_A=pair[0], fluid_type_B=pair[1],
         continuous_field=False,
+        P_inA=p_std, P_inB=p_std,
         thermal_geometry=dict(uniform=dict(D_h=diameter, A_0=area)),
         prepared=dict(properties={s: dict(rho=1.0, mu=1.0, k=1.0, cp=1.0) for s in 'AB'}),
         u_A=10.0, u_B=0.15,
         df_application=df_application or {},
     )
-    fields = {'Ts': np.zeros(shape)}
+    ts = np.full(shape, 320.0, dtype=float)
+    fields = {'Ts': ts}
     if checks is None:
         checks = {'inlet': [], 'final': []}
         for side, fluid in zip('AB', pair):
@@ -108,15 +117,46 @@ def _synthetic_3d_eval(
                 re = np.array([12.0, 85.0, 110.0]).reshape(shape)
             else:
                 re = np.array([1200.0, 1300.0, 1400.0]).reshape(shape)
-            nu = (
-                1.28 * 0.126 * 0.72 ** (1.0 / 3.0) * re ** 0.7898 * (diameter / length) ** 0.2409
-                if fluid == 'air' else 0.3941 * re ** 0.6435
-            )
-            hv = np.maximum(nu, 4.36) * area / diameter
-            for axis in 'uvw':
-                fields[axis + 'c' + side] = re / diameter - 1e-12 if axis == 'u' else np.zeros(shape)
-            fields['h_v' + side] = hv
-            fields['T' + side.lower()] = np.array([-1.0, 1.0, -97.0 / 3.0]).reshape(shape) / hv
+            if fluid in ('air', 'water'):
+                t_local = np.array([310.0, 330.0, 300.0] if fluid == 'water' else [340.0, 350.0, 360.0]).reshape(shape)
+                p_local = np.full(shape, 120000.0 if fluid == 'air' else p_std, dtype=float)
+                if fluid == 'air':
+                    fields['P_thermal_' + side] = p_local
+                fl_model = get(fluid)
+                target_q_per_v = np.array([1.0, -1.0, 97.0 / 3.0]).reshape(shape)
+                for _ in range(15):
+                    mu_loc = np.asarray(fl_model.mu(t_local, p_local), dtype=float)
+                    k_loc = np.asarray(fl_model.k(t_local, p_local), dtype=float)
+                    if fluid == 'air':
+                        rho_loc = p_local / (r_air * t_local)
+                        nu = 1.28 * 0.126 * pr_air ** (1.0 / 3.0) * re ** 0.7898 * (diameter / length) ** 0.2409
+                    else:
+                        rho_loc = np.asarray(fl_model.rho(t_local, p_local), dtype=float)
+                        cp_loc = np.asarray(fl_model.cp(t_local, p_local), dtype=float)
+                        nu = 0.3941 * re ** 0.6435 * (cp_loc * mu_loc / k_loc) ** (1.0 / 3.0)
+                    hv = np.maximum(nu, 4.36) * k_loc * area / diameter
+                    t_local = ts - (target_q_per_v * 1e-2) / hv
+                mu_loc = np.asarray(fl_model.mu(t_local, p_local), dtype=float)
+                k_loc = np.asarray(fl_model.k(t_local, p_local), dtype=float)
+                if fluid == 'air':
+                    rho_loc = p_local / (r_air * t_local)
+                    nu = 1.28 * 0.126 * pr_air ** (1.0 / 3.0) * re ** 0.7898 * (diameter / length) ** 0.2409
+                else:
+                    rho_loc = np.asarray(fl_model.rho(t_local, p_local), dtype=float)
+                    cp_loc = np.asarray(fl_model.cp(t_local, p_local), dtype=float)
+                    nu = 0.3941 * re ** 0.6435 * (cp_loc * mu_loc / k_loc) ** (1.0 / 3.0)
+                hv = np.maximum(nu, 4.36) * k_loc * area / diameter
+                for axis in 'uvw':
+                    fields[axis + 'c' + side] = re * mu_loc / (rho_loc * diameter) - 1e-12 if axis == 'u' else np.zeros(shape)
+                fields['h_v' + side] = hv
+                fields['T' + side.lower()] = t_local
+            else:
+                nu = 0.3941 * re ** 0.6435
+                hv = np.maximum(nu, 4.36) * area / diameter
+                for axis in 'uvw':
+                    fields[axis + 'c' + side] = re / diameter - 1e-12 if axis == 'u' else np.zeros(shape)
+                fields['h_v' + side] = hv
+                fields['T' + side.lower()] = np.array([-1.0, 1.0, -97.0 / 3.0]).reshape(shape) / hv
             sample = dict(side=side, quantity='Re', constraint='parameter', bounds=bounds,
                           allowed_bounds=allowed, nonfinite=0, captured=True)
             checks['inlet'].append(dict(
@@ -1011,7 +1051,7 @@ def test_r1_05_real_drag_sources_mixed_basis_and_experimental_partial_ports(monk
         src = (
             {'campaign': 'air-specimen-friction', 'scope': 'core-calibrated', 'scale_F': 2.0465}
             if is_t05
-            else {'campaign': 'shanghai-air-straight-3d-20260401-v2', 'scope': 'HX-effective', 'scale_F': 2.8475}
+            else {'campaign': 'shanghai-air-straight-3d-20260401-v3', 'scope': 'HX-effective', 'scale_F': 2.8497}
         )
         field, perf = _synthetic_3d_eval(monkeypatch, pair=('air', 'air'))
         field.metadata['df_metadata'] = {'mode': 'experimental', 'A': dict(src), 'B': dict(src)}
