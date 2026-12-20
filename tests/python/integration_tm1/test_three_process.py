@@ -53,8 +53,7 @@ raise SystemExit(status)
     assert prepared.grid['dimension'] == dimension
     # These receiver overrides would change physical/numerical execution if
     # the frozen prepared Case were reinterpreted in the receiving process.
-    receiver = dict(clean_env, TPMSHX_CHI_S='0.99',
-                    TPMSHX_CONV_MODE='legacy', TPMSHX_VAR_RHOCP='0')
+    receiver = dict(clean_env, TPMSHX_CHI_S='0.99', TPMSHX_VAR_RHOCP='0')
     result_path = downstream / 'results.h5'
     stage('solve', downstream / 'case.yaml', result_path, receiver)
     (downstream / 'case.yaml').unlink()

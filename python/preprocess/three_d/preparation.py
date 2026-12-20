@@ -97,7 +97,6 @@ def _parameters(config, uniform, context):
         params['require_enthalpy_update_on_temperature'] = True
     for name, variable, default, selected in (
             ('use_adaptive_amg_tol', 'TPMSHX_PHASE_A', '1', '1'),
-            ('use_anderson', 'TPMSHX_PHASE_B', '0', '1'),
             ('use_coarse_bootstrap', 'TPMSHX_PHASE_C', '0', '1')):
         current = params['_environment'][variable] or default
         params[name] = current != '0' if name == 'use_adaptive_amg_tol' else current == selected

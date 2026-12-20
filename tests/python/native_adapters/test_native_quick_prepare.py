@@ -35,7 +35,6 @@ def _args(**changes):
 @pytest.fixture(autouse=True)
 def isolated_quick_inputs(monkeypatch):
     monkeypatch.delenv('TPMSHX_CHI_S', raising=False)
-    monkeypatch.delenv('TPMSHX_DF_METHOD', raising=False)
     compute_geometry.cache_clear()
     sco2_props._prop.cache_clear()
     co2_props._scalar.cache_clear()

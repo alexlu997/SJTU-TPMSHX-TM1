@@ -9,9 +9,6 @@
         "fluid_B": {"$ref": "tm1:protocol/1/common/compute_config#/$defs/FluidConfig"},
         "geometry": {"$ref": "tm1:protocol/1/common/compute_config#/$defs/GeometryConfig"},
         "solver": {"$ref": "tm1:protocol/1/common/compute_config#/$defs/SolverConfig"},
-        "optimizer": {
-          "anyOf": [{"$ref": "tm1:protocol/1/common/compute_config#/$defs/OptimizerConfig"}, {"type": "null"}]
-        },
         "bc_A": {"$ref": "tm1:protocol/1/common/compute_config#/$defs/PartialBCConfig"},
         "bc_B": {"$ref": "tm1:protocol/1/common/compute_config#/$defs/PartialBCConfig"},
         "zones": {"$ref": "tm1:protocol/1/common/compute_config#/$defs/ZoneInputConfig"},
@@ -118,17 +115,6 @@
         "ltne_enthalpy_equation_energy_tol",
         "require_enthalpy_update_on_temperature"
       ],
-      "additionalProperties": false
-    },
-    "OptimizerConfig": {
-      "type": "object",
-      "properties": {
-        "max_outer_ltne": {"type": "integer"},
-        "outer_tol_K": {"type": "number", "x-unit": "K"},
-        "max_iter_simple": {"type": "integer"},
-        "alpha_T": {"type": "number", "x-unit": "1"}
-      },
-      "required": ["max_outer_ltne", "outer_tol_K", "max_iter_simple", "alpha_T"],
       "additionalProperties": false
     },
     "PartialBCConfig": {

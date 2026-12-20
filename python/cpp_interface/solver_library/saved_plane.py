@@ -81,7 +81,6 @@ def request(cfg):
     if solver.outer_tol_K is not None:
         options['outer_tol_K'] = number(solver.outer_tol_K)
     mode = solver.convergence_mode if solver.convergence_mode is not None else cfg.get('convergence_mode')
-    mode = run_environment(cfg, 'TPMSHX_CONV_MODE', mode)
     if mode is not None:
         options['convergence_mode'] = require_f2_mode(mode)
     for key in ('mom_tol', 'mass_local_tol', 'mass_global_tol'):
