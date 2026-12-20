@@ -206,52 +206,78 @@ const PressureSystem& SimplePressureAssembly::assemble(const GridView& g,
         throw std::invalid_argument("SIMPLE assembly shape differs from cached pattern");
     check_faces(dimension_, g, velocity); check_faces(dimension_, g, d, 2);
     field(rho_eps, n, 1);
-    for (std::size_t i = 0; i < g.nx; ++i)
-        for (std::size_t j = 0; j < g.ny; ++j)
+    return assemble_unchecked(g, velocity, d, rho_eps);
+}
+
+const PressureSystem& SimplePressureAssembly::assemble_unchecked(const GridView& g,
+        SimpleFacesView<const double> velocity, SimpleFacesView<const double> d,
+        ArrayView<const double> rho_eps) {
+    const std::size_t sx = g.ny * g.nz, sy = g.nz;
+    const double* dx = g.dx.data;
+    const double* dy = g.dy.data;
+    const double* dz = g.dz.data;
+    const double* re = rho_eps.data;
+    const double* vu = velocity.u.data;
+    const double* vv = velocity.v.data;
+    const double* vw = velocity.w.data;
+    const double* du = d.u.data;
+    const double* dv = d.v.data;
+    const double* dw = d.w.data;
+    double* vals = system_.values.data();
+    double* rhs = system_.rhs.data();
+    const int* roff = system_.row_offsets.data();
+    const unsigned char* pin = system_.pin_mask.data();
+    for (std::size_t i = 0; i < g.nx; ++i) {
+        const double dxi = dx[i];
+        for (std::size_t j = 0; j < g.ny; ++j) {
+            const double dyj = dy[j];
+            const double az = dxi * dyj;
+            const std::size_t row_base = (i * g.ny + j) * sy;
+            const std::size_t py_base = (i * (g.ny + 1) + j) * sy;
+            const std::size_t pz_base = (i * g.ny + j) * (sy + 1);
             for (std::size_t k = 0; k < g.nz; ++k) {
-                const auto p = cell(g, i, j, k), py = yface(g, i, j, k), pz = zface(g, i, j, k);
-                auto at = static_cast<std::size_t>(system_.row_offsets[p]);
-                if (system_.pin_mask[p]) { system_.values[at] = 1.; system_.rhs[p] = 0.; continue; }
-                const auto rho = densities(g, rho_eps, i, j, k);
-                const double ae = g.dy[j] * g.dz[k], an = g.dx[i] * g.dz[k], az = g.dx[i] * g.dy[j];
-                const auto sx = g.ny * g.nz;
-                // The original 3D JIT groups rho*area before d, then sums
-                // opposite-face pairs. Keep the established 2D order intact.
-                const double e = i + 1 < g.nx ? (dimension_ == 3
-                    ? (rho[0] * ae) * d.u[p + sx] : rho[0] * d.u[p + sx] * ae) : 0.;
-                const double w = i > 0 ? (dimension_ == 3
-                    ? (rho[1] * ae) * d.u[p] : rho[1] * d.u[p] * ae) : 0.;
-                const double north = j + 1 < g.ny ? (dimension_ == 3
-                    ? (rho[2] * an) * d.v[py + g.nz] : rho[2] * d.v[py + g.nz] * an) : 0.;
-                const double south = j > 0 ? (dimension_ == 3
-                    ? (rho[3] * an) * d.v[py] : rho[3] * d.v[py] * an) : 0.;
-                const double top = dimension_ == 3 && k + 1 < g.nz ? (rho[4] * az) * d.w[pz + 1] : 0.;
-                const double bottom = dimension_ == 3 && k > 0 ? (rho[5] * az) * d.w[pz] : 0.;
-                const double diagonal = finite(dimension_ == 3
-                    ? ((e + w) + (north + south)) + (top + bottom)
-                    : e + w + north + south + top + bottom);
+                const auto p = row_base + k;
+                auto at = static_cast<std::size_t>(roff[p]);
+                if (pin[p]) { vals[at] = 1.; rhs[p] = 0.; continue; }
+                const double dzk = dz[k];
+                const double center = re[p];
+                const double r0 = i + 1 < g.nx ? .5 * (center + re[p + sx]) : center;
+                const double r1 = i > 0 ? .5 * (re[p - sx] + center) : center;
+                const double r2 = j + 1 < g.ny ? .5 * (center + re[p + sy]) : center;
+                const double r3 = j > 0 ? .5 * (re[p - sy] + center) : center;
+                const double r4 = k + 1 < g.nz ? .5 * (center + re[p + 1]) : center;
+                const double r5 = k > 0 ? .5 * (re[p - 1] + center) : center;
+                const double ae = dyj * dzk, an = dxi * dzk;
+                const auto py = py_base + k, pz = pz_base + k;
+                const double e = i + 1 < g.nx ? (r0 * ae) * du[p + sx] : 0.;
+                const double w = i > 0 ? (r1 * ae) * du[p] : 0.;
+                const double north = j + 1 < g.ny ? (r2 * an) * dv[py + sy] : 0.;
+                const double south = j > 0 ? (r3 * an) * dv[py] : 0.;
+                const double top = dimension_ == 3 && k + 1 < g.nz ? (r4 * az) * dw[pz + 1] : 0.;
+                const double bottom = dimension_ == 3 && k > 0 ? (r5 * az) * dw[pz] : 0.;
+                const double diagonal = finite(((e + w) + (north + south)) + (top + bottom));
                 const bool degenerate = diagonal < 1e-30;
-                const auto put = [&](double value) { system_.values[at++] = degenerate ? 0. : -value; };
+                const auto put = [&](double value) { vals[at++] = degenerate ? 0. : -value; };
                 if (i > 0) put(w);
                 if (j > 0) put(south);
                 if (dimension_ == 3 && k > 0) put(bottom);
-                system_.values[at++] = degenerate ? 1. : diagonal;
+                vals[at++] = degenerate ? 1. : diagonal;
                 if (dimension_ == 3 && k + 1 < g.nz) put(top);
                 if (j + 1 < g.ny) put(north);
                 if (i + 1 < g.nx) put(e);
                 if (dimension_ == 3) {
-                    const double fx = std::fma(-rho[1], velocity.u[p], rho[0] * velocity.u[p + sx]);
-                    const double fy = std::fma(-rho[3], velocity.v[py], rho[2] * velocity.v[py + g.nz]);
-                    const double fz = std::fma(-rho[5], velocity.w[pz], rho[4] * velocity.w[pz + 1]);
-                    system_.rhs[p] = degenerate ? 0.
-                        : finite(-std::fma(fz, az, std::fma(fy, an, fx * ae)));
+                    const double fx = r0 * vu[p + sx] - r1 * vu[p];
+                    const double fy = r2 * vv[py + sy] - r3 * vv[py];
+                    const double fz = r4 * vw[pz + 1] - r5 * vw[pz];
+                    rhs[p] = degenerate ? 0. : finite(-(fz * az + fy * an + fx * ae));
                 } else {
-                    // Retain the absent z-face term's signed-zero rounding.
-                    system_.rhs[p] = degenerate ? 0. : finite(-(
-                        (rho[0] * velocity.u[p + sx] - rho[1] * velocity.u[p]) * ae
-                        + (rho[2] * velocity.v[py + g.nz] - rho[3] * velocity.v[py]) * an + 0.));
+                    rhs[p] = degenerate ? 0. : finite(-(
+                        (r0 * vu[p + sx] - r1 * vu[p]) * ae
+                        + (r2 * vv[py + sy] - r3 * vv[py]) * an));
                 }
             }
+        }
+    }
     return system_;
 }
 
@@ -273,48 +299,38 @@ void apply_simple_y_boundary(int dimension, const GridView& g, const SimpleBound
     y_boundary_unchecked(dimension, g, b, velocity, rho, eps);
 }
 
-void correct_simple_pressure(int dimension, const GridView& g, const SimpleBoundaryView& b,
+void detail::correct_simple_pressure_unchecked(int dimension, const GridView& g, const SimpleBoundaryView& b,
                              ArrayView<double> pressure, ArrayView<const double> correction,
                              SimpleFacesView<double> velocity, SimpleFacesView<const double> d,
                              ArrayView<const double> rho, ArrayView<const double> eps, double alpha_p) {
-    const auto n = check_grid(dimension, g);
-    check_faces(dimension, g, velocity); check_faces(dimension, g, d, 2);
-    check_boundary(dimension, g, b);
-    field(pressure, n); field(correction, n); field(rho, n, 1); field(eps, n, 1);
-    if (!std::isfinite(alpha_p) || alpha_p < 0. || alpha_p > 1.)
-        throw std::invalid_argument("invalid SIMPLE pressure relaxation");
+    const std::size_t sx = g.ny * g.nz, sy = g.nz;
     for (std::size_t i = 0; i < g.nx; ++i)
         for (std::size_t j = 0; j < g.ny; ++j)
             for (std::size_t k = 0; k < g.nz; ++k) {
-                if (j + 1 == g.ny && b.outlet_open[i * g.nz + k]) continue;
-                const auto p = cell(g, i, j, k);
-                pressure[p] = finite(dimension == 3
-                    ? std::fma(alpha_p, correction[p], pressure[p])
-                    : pressure[p] + alpha_p * correction[p]);
+                if (j + 1 == g.ny && b.outlet_open[i * sy + k]) continue;
+                const auto p = (i * g.ny + j) * sy + k;
+                pressure[p] = finite(pressure[p] + alpha_p * correction[p]);
             }
     for (std::size_t i = 1; i < g.nx; ++i)
         for (std::size_t j = 0; j < g.ny; ++j)
             for (std::size_t k = 0; k < g.nz; ++k) {
-                const auto p = cell(g, i, j, k);
-                const double dp = correction[p - g.ny * g.nz] - correction[p];
-                velocity.u[p] = finite(dimension == 3
-                    ? std::fma(d.u[p], dp, velocity.u[p]) : velocity.u[p] + d.u[p] * dp);
+                const auto p = (i * g.ny + j) * sy + k;
+                velocity.u[p] = finite(velocity.u[p] + d.u[p] * (correction[p - sx] - correction[p]));
             }
     for (std::size_t i = 0; i < g.nx; ++i)
         for (std::size_t j = 1; j < g.ny; ++j)
             for (std::size_t k = 0; k < g.nz; ++k) {
-                const auto p = cell(g, i, j, k), py = yface(g, i, j, k);
-                const double dp = correction[p - g.nz] - correction[p];
-                velocity.v[py] = finite(dimension == 3
-                    ? std::fma(d.v[py], dp, velocity.v[py]) : velocity.v[py] + d.v[py] * dp);
+                const auto p = (i * g.ny + j) * sy + k;
+                const auto py = (i * (g.ny + 1) + j) * sy + k;
+                velocity.v[py] = finite(velocity.v[py] + d.v[py] * (correction[p - sy] - correction[p]));
             }
     if (dimension == 3)
         for (std::size_t i = 0; i < g.nx; ++i)
             for (std::size_t j = 0; j < g.ny; ++j)
                 for (std::size_t k = 1; k < g.nz; ++k) {
-                    const auto p = cell(g, i, j, k), pz = zface(g, i, j, k);
-                    velocity.w[pz] = finite(std::fma(d.w[pz],
-                        correction[p - 1] - correction[p], velocity.w[pz]));
+                    const auto p = (i * g.ny + j) * sy + k;
+                    const auto pz = (i * g.ny + j) * (sy + 1) + k;
+                    velocity.w[pz] = finite(velocity.w[pz] + d.w[pz] * (correction[p - 1] - correction[p]));
                 }
     for (std::size_t j = 0; j < g.ny; ++j)
         for (std::size_t k = 0; k < g.nz; ++k)
@@ -326,31 +342,70 @@ void correct_simple_pressure(int dimension, const GridView& g, const SimpleBound
     y_boundary_unchecked(dimension, g, b, velocity, rho, eps);
 }
 
-SimpleMassAudit simple_mass_audit(int dimension, const GridView& g,
+void correct_simple_pressure(int dimension, const GridView& g, const SimpleBoundaryView& b,
+                             ArrayView<double> pressure, ArrayView<const double> correction,
+                             SimpleFacesView<double> velocity, SimpleFacesView<const double> d,
+                             ArrayView<const double> rho, ArrayView<const double> eps, double alpha_p) {
+    const auto n = check_grid(dimension, g);
+    check_faces(dimension, g, velocity); check_faces(dimension, g, d, 2);
+    check_boundary(dimension, g, b);
+    field(pressure, n); field(correction, n); field(rho, n, 1); field(eps, n, 1);
+    if (!std::isfinite(alpha_p) || alpha_p < 0. || alpha_p > 1.)
+        throw std::invalid_argument("invalid SIMPLE pressure relaxation");
+    detail::correct_simple_pressure_unchecked(dimension, g, b, pressure, correction, velocity, d, rho, eps, alpha_p);
+}
+
+SimpleMassAudit detail::simple_mass_audit_unchecked(int dimension, const GridView& g,
                                  SimpleFacesView<const double> velocity,
                                  ArrayView<const double> rho_eps,
                                  ArrayView<const unsigned char> excluded) {
-    const auto n = check_grid(dimension, g);
-    check_faces(dimension, g, velocity); field(rho_eps, n, 1); mask(excluded, n);
+    const std::size_t sx = g.ny * g.nz, sy = g.nz;
+    const double* dx = g.dx.data;
+    const double* dy = g.dy.data;
+    const double* dz = g.dz.data;
+    const double* re = rho_eps.data;
+    const double* vu = velocity.u.data;
+    const double* vv = velocity.v.data;
+    const double* vw = velocity.w.data;
+    const unsigned char* ex = excluded.data;
     SimpleMassAudit result{};
-    for (std::size_t i = 0; i < g.nx; ++i)
-        for (std::size_t j = 0; j < g.ny; ++j)
+    for (std::size_t i = 0; i < g.nx; ++i) {
+        const double dxi = dx[i];
+        for (std::size_t j = 0; j < g.ny; ++j) {
+            const double dyj = dy[j];
+            const double at = dxi * dyj;
+            const std::size_t p_base = (i * g.ny + j) * sy;
+            const std::size_t py_base = (i * (g.ny + 1) + j) * sy;
+            const std::size_t pz_base = (i * g.ny + j) * (sy + 1);
             for (std::size_t k = 0; k < g.nz; ++k) {
-                if (excluded[cell(g, i, j, k)]) continue;
-                const auto f = face_fluxes(dimension, g, velocity, rho_eps, i, j, k);
-                const double net = finite((f[0] - f[1]) + (f[2] - f[3]) + (f[4] - f[5]));
-                const double through = finite(std::abs(f[0]) + std::abs(f[1]) + std::abs(f[2])
-                    + std::abs(f[3]) + std::abs(f[4]) + std::abs(f[5]));
+                const auto p = p_base + k;
+                if (ex[p]) continue;
+                const double dzk = dz[k];
+                const double center = re[p];
+                const double ae = dyj * dzk, an = dxi * dzk;
+                const auto py = py_base + k, pz = pz_base + k;
+                const double f0 = (i + 1 < g.nx ? .5 * (center + re[p + sx]) : center) * vu[p + sx] * ae;
+                const double f1 = (i > 0 ? .5 * (re[p - sx] + center) : center) * vu[p] * ae;
+                const double f2 = (j + 1 < g.ny ? .5 * (center + re[p + sy]) : center) * vv[py + sy] * an;
+                const double f3 = (j > 0 ? .5 * (re[p - sy] + center) : center) * vv[py] * an;
+                const double f4 = dimension == 3 ? (k + 1 < g.nz ? .5 * (center + re[p + 1]) : center) * vw[pz + 1] * at : 0.;
+                const double f5 = dimension == 3 ? (k > 0 ? .5 * (re[p - 1] + center) : center) * vw[pz] * at : 0.;
+                const double net = (f0 - f1) + (f2 - f3) + (f4 - f5);
+                const double through = std::abs(f0) + std::abs(f1) + std::abs(f2)
+                    + std::abs(f3) + std::abs(f4) + std::abs(f5);
+                if (!std::isfinite(through)) throw std::domain_error("nonfinite SIMPLE pressure/continuity arithmetic");
                 if (through <= 0.) continue;
                 ++result.counted_cells;
                 result.local_residual = std::max(result.local_residual, std::abs(net) / through);
             }
+        }
+    }
     double positive = 0., negative = 0.;
     for (std::size_t i = 0; i < g.nx; ++i)
         for (std::size_t k = 0; k < g.nz; ++k) {
-            const double area = g.dx[i] * g.dz[k];
-            const double in = finite(rho_eps[cell(g, i, 0, k)] * velocity.v[yface(g, i, 0, k)] * area);
-            const double out = finite(rho_eps[cell(g, i, g.ny - 1, k)] * velocity.v[yface(g, i, g.ny, k)] * area);
+            const double area = dx[i] * dz[k];
+            const double in = finite(re[cell(g, i, 0, k)] * vv[yface(g, i, 0, k)] * area);
+            const double out = finite(re[cell(g, i, g.ny - 1, k)] * vv[yface(g, i, g.ny, k)] * area);
             result.mass_in += in; result.mass_out += out;
             if (out >= 0.) positive += out; else negative -= out;
         }
@@ -362,14 +417,29 @@ SimpleMassAudit simple_mass_audit(int dimension, const GridView& g,
     return result;
 }
 
-SimpleLegacyMass simple_legacy_mass_residual(int dimension, const GridView& g,
-        SimpleFacesView<const double> velocity, ArrayView<const double> rho_eps) {
+SimpleMassAudit simple_mass_audit(int dimension, const GridView& g,
+                                 SimpleFacesView<const double> velocity,
+                                 ArrayView<const double> rho_eps,
+                                 ArrayView<const unsigned char> excluded) {
     const auto n = check_grid(dimension, g);
-    check_faces(dimension, g, velocity); field(rho_eps, n, 1);
+    check_faces(dimension, g, velocity); field(rho_eps, n, 1); mask(excluded, n);
+    return detail::simple_mass_audit_unchecked(dimension, g, velocity, rho_eps, excluded);
+}
+
+SimpleLegacyMass detail::simple_legacy_mass_residual_unchecked(int dimension, const GridView& g,
+        SimpleFacesView<const double> velocity, ArrayView<const double> rho_eps) {
+    const std::size_t sx = g.ny * g.nz, sy = g.nz;
+    const double* dx = g.dx.data;
+    const double* dy = g.dy.data;
+    const double* dz = g.dz.data;
+    const double* re = rho_eps.data;
+    const double* vu = velocity.u.data;
+    const double* vv = velocity.v.data;
+    const double* vw = velocity.w.data;
     double inlet = 0.;
     for (std::size_t i = 0; i < g.nx; ++i)
         for (std::size_t k = 0; k < g.nz; ++k)
-            inlet += rho_eps[cell(g, i, 0, k)] * std::abs(velocity.v[yface(g, i, 0, k)]) * g.dx[i] * g.dz[k];
+            inlet += re[cell(g, i, 0, k)] * std::abs(vv[yface(g, i, 0, k)]) * dx[i] * dz[k];
     finite(inlet);
     SimpleLegacyMass result{0., 1.};
     if (dimension == 2) {
@@ -378,28 +448,52 @@ SimpleLegacyMass simple_legacy_mass_residual(int dimension, const GridView& g,
             double plane = 0.;
             for (std::size_t i = 0; i < g.nx; ++i) {
                 const double rho = j < g.ny
-                    ? .5 * (rho_eps[cell(g, i, j - 1, 0)] + rho_eps[cell(g, i, j, 0)])
-                    : rho_eps[cell(g, i, g.ny - 1, 0)];
-                plane += rho * velocity.v[yface(g, i, j, 0)] * g.dx[i];
+                    ? .5 * (re[cell(g, i, j - 1, 0)] + re[cell(g, i, j, 0)])
+                    : re[cell(g, i, g.ny - 1, 0)];
+                plane += rho * vv[yface(g, i, j, 0)] * dx[i];
             }
             result.residual = std::max(result.residual, finite(std::abs(plane - inlet) / inlet));
         }
     } else {
         result.reference = inlet > 1e-12 ? inlet : 1.;
-        for (std::size_t i = 0; i < g.nx; ++i)
-            for (std::size_t j = 0; j < g.ny; ++j)
+        for (std::size_t i = 0; i < g.nx; ++i) {
+            const double dxi = dx[i];
+            for (std::size_t j = 0; j < g.ny; ++j) {
+                const double dyj = dy[j];
+                const double at = dxi * dyj;
+                const std::size_t p_base = (i * g.ny + j) * sy;
+                const std::size_t py_base = (i * (g.ny + 1) + j) * sy;
+                const std::size_t pz_base = (i * g.ny + j) * (sy + 1);
                 for (std::size_t k = 0; k < g.nz; ++k) {
-                    const auto r = densities(g, rho_eps, i, j, k);
-                    const auto p = cell(g, i, j, k), py = yface(g, i, j, k), pz = zface(g, i, j, k);
-                    const double div = finite(
-                        (r[0] * velocity.u[p + g.ny * g.nz] - r[1] * velocity.u[p]) * g.dy[j] * g.dz[k]
-                        + (r[2] * velocity.v[py + g.nz] - r[3] * velocity.v[py]) * g.dx[i] * g.dz[k]
-                        + (r[4] * velocity.w[pz + 1] - r[5] * velocity.w[pz]) * g.dx[i] * g.dy[j]);
+                    const auto p = p_base + k;
+                    const double dzk = dz[k];
+                    const double center = re[p];
+                    const auto py = py_base + k, pz = pz_base + k;
+                    const double r0 = i + 1 < g.nx ? .5 * (center + re[p + sx]) : center;
+                    const double r1 = i > 0 ? .5 * (re[p - sx] + center) : center;
+                    const double r2 = j + 1 < g.ny ? .5 * (center + re[p + sy]) : center;
+                    const double r3 = j > 0 ? .5 * (re[p - sy] + center) : center;
+                    const double r4 = k + 1 < g.nz ? .5 * (center + re[p + 1]) : center;
+                    const double r5 = k > 0 ? .5 * (re[p - 1] + center) : center;
+                    const double div =
+                        (r0 * vu[p + sx] - r1 * vu[p]) * (dyj * dzk)
+                        + (r2 * vv[py + sy] - r3 * vv[py]) * (dxi * dzk)
+                        + (r4 * vw[pz + 1] - r5 * vw[pz]) * at;
+                    if (!std::isfinite(div)) throw std::domain_error("nonfinite SIMPLE pressure/continuity arithmetic");
                     result.residual = std::max(result.residual, std::abs(div));
                 }
+            }
+        }
         result.residual = finite(result.residual / result.reference);
     }
     return result;
+}
+
+SimpleLegacyMass simple_legacy_mass_residual(int dimension, const GridView& g,
+        SimpleFacesView<const double> velocity, ArrayView<const double> rho_eps) {
+    const auto n = check_grid(dimension, g);
+    check_faces(dimension, g, velocity); field(rho_eps, n, 1);
+    return detail::simple_legacy_mass_residual_unchecked(dimension, g, velocity, rho_eps);
 }
 
 void simple_face_mass_flux(int dimension, const GridView& g,

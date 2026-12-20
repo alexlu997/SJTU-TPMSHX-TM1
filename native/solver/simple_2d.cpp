@@ -429,7 +429,7 @@ bool Simple2DSolver::Impl::step() {
     };
     const auto mass_audit = [&] {
         impl.rho_eps(impl.fresh_rho_eps,m,s);
-        return simple_mass_audit(2,g,velocities(s),{impl.fresh_rho_eps.data(),impl.fresh_rho_eps.size()},impl.excluded());
+        return detail::simple_mass_audit_unchecked(2,g,velocities(s),{impl.fresh_rho_eps.data(),impl.fresh_rho_eps.size()},impl.excluded());
     };
     const auto ordinary_iteration=result.iterations+1;
     auto it=ordinary_iteration;
@@ -439,19 +439,17 @@ bool Simple2DSolver::Impl::step() {
         impl.rho_eps(impl.old_rho_eps,m,s);
         try { kernel.predict(impl.opening(),control.alpha_velocity,control.inner_sweeps); }
         catch (const std::domain_error&) { nonfinite_result(result); return false; }
-        if (!state_finite(m,s) || !finite(s.d_u) || !finite(s.d_v)) { nonfinite_result(result); return false; }
-        const auto& system = impl.assembly.assemble(g,velocities(s),corrections(s),{impl.old_rho_eps.data(),impl.old_rho_eps.size()});
+        const auto& system = impl.assembly.assemble_unchecked(g,velocities(s),corrections(s),{impl.old_rho_eps.data(),impl.old_rho_eps.size()});
         PressureControl linear_control; linear_control.dimension = 2;
         result.linear = impl.pressure.solve(system,linear_control);
         if (!result.linear.success) { result.stop = SimpleStop::pressure_failure; return false; }
         std::copy(result.linear.x.begin(),result.linear.x.end(),s.pressure_correction.data);
         result.linear.x.clear();
         try {
-            correct_simple_pressure(2,g,velocity_boundary,s.pressure,read(s.pressure_correction),mutable_velocities(s),
+            detail::correct_simple_pressure_unchecked(2,g,velocity_boundary,s.pressure,read(s.pressure_correction),mutable_velocities(s),
                 corrections(s),read(s.density),m.epsilon,control.alpha_pressure);
         } catch (const std::domain_error&) { nonfinite_result(result); return false; }
         if (control.ideal_gas) {
-            if (!state_finite(m,s)) { nonfinite_result(result); return false; }
             for (std::size_t k = 0; k < s.pressure.size; ++k) {
                 double absolute = s.pressure[k]+control.pressure_reference_absolute;
                 constexpr double min_p = model_coefficients::pressure_floor_pa;
@@ -463,9 +461,9 @@ bool Simple2DSolver::Impl::step() {
                 s.density[k] = control.alpha_density*new_density+(1.-control.alpha_density)*s.density[k];
             }
             impl.inlet(s,control.massflux_inlet);
+            if (!finite(s.density) || !finite(s.inlet_velocity)) { nonfinite_result(result); return false; }
         }
         result.pressure_clip_hits = impl.pressure_clip_hits;
-        if (!state_finite(m,s)) { nonfinite_result(result); return false; }
         return true;
     };
     const ArrayView<double> mixed[]{s.u,s.v,s.pressure};
@@ -537,7 +535,7 @@ bool Simple2DSolver::Impl::step() {
             result.acceleration_accepted=saved_result.acceleration_accepted+static_cast<std::size_t>(accepted);
         }
     }
-    result.legacy_residual = simple_legacy_mass_residual(2,g,velocities(s),
+    result.legacy_residual = detail::simple_legacy_mass_residual_unchecked(2,g,velocities(s),
         {impl.old_rho_eps.data(),impl.old_rho_eps.size()}).residual;
     impl.history.legacy.push_back(result.legacy_residual);
     if (control.progress && (it % 20 == 0 || it == 1)) control.progress(control.context,it,result.legacy_residual);

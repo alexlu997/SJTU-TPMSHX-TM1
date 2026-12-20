@@ -32,6 +32,10 @@ public:
                                    SimpleFacesView<const double> velocity,
                                    SimpleFacesView<const double> d,
                                    ArrayView<const double> rho_eps);
+    const PressureSystem& assemble_unchecked(const GridView& grid,
+                                             SimpleFacesView<const double> velocity,
+                                             SimpleFacesView<const double> d,
+                                             ArrayView<const double> rho_eps);
     const PressureSystem& system() const { return system_; }
     const std::vector<unsigned char>& cell_kind() const { return system_.pin_mask; }
 private:
@@ -94,5 +98,24 @@ void simple_face_mass_flux(int dimension, const GridView& grid,
                            SimpleFacesView<const double> velocity,
                            ArrayView<const double> rho_eps,
                            SimpleFacesView<double> mass);
+
+namespace detail {
+void correct_simple_pressure_unchecked(int dimension, const GridView& grid,
+                                       const SimpleBoundaryView& boundary,
+                                       ArrayView<double> pressure,
+                                       ArrayView<const double> correction,
+                                       SimpleFacesView<double> velocity,
+                                       SimpleFacesView<const double> d,
+                                       ArrayView<const double> rho,
+                                       ArrayView<const double> eps,
+                                       double alpha_p);
+SimpleMassAudit simple_mass_audit_unchecked(int dimension, const GridView& grid,
+                                            SimpleFacesView<const double> velocity,
+                                            ArrayView<const double> rho_eps,
+                                            ArrayView<const unsigned char> excluded_cells);
+SimpleLegacyMass simple_legacy_mass_residual_unchecked(int dimension, const GridView& grid,
+                                                       SimpleFacesView<const double> velocity,
+                                                       ArrayView<const double> rho_eps);
+}  // namespace detail
 
 }  // namespace tpmshx

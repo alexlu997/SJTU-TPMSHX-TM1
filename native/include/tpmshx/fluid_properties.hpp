@@ -89,6 +89,10 @@ public:
 
 private:
     std::unique_ptr<CoolProp::AbstractState> co2_, water_;
+    // Exact subcritical liquid-water phase envelope cache (private to this instance).
+    double water_p_exact_ = 0., water_t_melt_exact_ = 0., water_t_sat_exact_ = 0.;
+    double water_p_lo_ = 0., water_p_hi_ = 0., water_t_melt_max_ = 0., water_t_sat_min_ = 0.;
+    bool water_exact_valid_ = false, water_box_valid_ = false;
 };
 
 }  // namespace tpmshx
