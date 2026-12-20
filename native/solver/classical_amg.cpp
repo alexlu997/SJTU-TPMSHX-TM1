@@ -1,13 +1,5 @@
 #include "classical_amg.hpp"
-#if defined(__APPLE__) && defined(__clang__)
-// The locked macOS SciPy/PyAMG wheels contract these original sparse kernels.
-// Keep their FMA rounding, then restore strict NumPy-style vector updates.
-#pragma clang fp contract(on)
-#endif
 #include "classical_amg_kernels.hpp"
-#if defined(__APPLE__) && defined(__clang__)
-#pragma clang fp contract(off)
-#endif
 
 #include <Eigen/Dense>
 #ifdef __APPLE__
@@ -35,6 +27,18 @@ struct Csr {
     std::size_t bytes() const {return (ptr.size()+col.size())*sizeof(int)+val.size()*sizeof(double);}
 };
 
+struct CsrView {
+    int rows=0,cols=0;
+    const int* ptr=nullptr;
+    const int* col=nullptr;
+    const double* val=nullptr;
+    explicit CsrView(const PressureSystem& a)
+        :rows(static_cast<int>(a.rhs.size())),cols(rows),
+         ptr(a.row_offsets.data()),col(a.columns.data()),val(a.values.data()) {}
+    explicit CsrView(const Csr& a)
+        :rows(a.rows),cols(a.cols),ptr(a.ptr.data()),col(a.col.data()),val(a.val.data()) {}
+};
+
 int index_count(std::size_t n) {
     if(n>static_cast<std::size_t>(std::numeric_limits<int>::max()))
         throw std::length_error("classical AMG CSR index range exceeded");
@@ -45,18 +49,38 @@ void finite(const Vector& x) {
     for(double value:x)if(!std::isfinite(value))throw std::domain_error("nonfinite classical AMG arithmetic");
 }
 
-Vector multiply(const Csr& a,const Vector& x) {
-    Vector result(a.rows,0.);
-    for(int i=0;i<a.rows;++i)
-        for(int k=a.ptr[i];k<a.ptr[i+1];++k) {
-#ifdef __APPLE__
-            // Match the locked SciPy CSR matvec's contracted multiply/add.
-            result[i]=std::fma(a.val[k],x[a.col[k]],result[i]);
-#else
-            result[i]+=a.val[k]*x[a.col[k]];
-#endif
-        }
-    finite(result);return result;
+void multiply_into(const CsrView& a,const Vector& x,Vector& result) {
+    const double* xp=x.data();
+    double* rp=result.data();
+    for(int i=0;i<a.rows;++i) {
+        double sum=0.;
+        const int begin=a.ptr[i],end=a.ptr[i+1];
+        for(int k=begin;k<end;++k) sum+=a.val[k]*xp[a.col[k]];
+        rp[i]=sum;
+    }
+}
+
+void residual_into(const CsrView& a,const Vector& x,const Vector& b,Vector& result) {
+    const double* xp=x.data();
+    const double* bp=b.data();
+    double* rp=result.data();
+    for(int i=0;i<a.rows;++i) {
+        double sum=0.;
+        const int begin=a.ptr[i],end=a.ptr[i+1];
+        for(int k=begin;k<end;++k) sum+=a.val[k]*xp[a.col[k]];
+        rp[i]=bp[i]-sum;
+    }
+}
+
+void multiply_add_into(const CsrView& a,const Vector& x,Vector& target) {
+    const double* xp=x.data();
+    double* tp=target.data();
+    for(int i=0;i<a.rows;++i) {
+        double sum=0.;
+        const int begin=a.ptr[i],end=a.ptr[i+1];
+        for(int k=begin;k<end;++k) sum+=a.val[k]*xp[a.col[k]];
+        tp[i]+=sum;
+    }
 }
 
 Csr transpose(const Csr& a) {
@@ -136,20 +160,40 @@ Csr interpolation(const Csr& a,Csr s,const std::vector<int>& split,int coarse_co
     finite(p.val);return p;
 }
 
-void symmetric_gauss_seidel(const Csr& a,const Vector& b,Vector& x) {
-    const auto sweep=[&](int start,int stop,int step) {
-        original::gauss_seidel<int,double,double>(a.ptr.data(),index_count(a.ptr.size()),
-            a.col.data(),index_count(a.col.size()),a.val.data(),index_count(a.val.size()),
-            x.data(),a.rows,b.data(),a.rows,start,stop,step);
-    };
-    sweep(0,a.rows,1);sweep(a.rows-1,-1,-1);finite(x);
+void symmetric_gauss_seidel(const Csr& a,const Vector& diag,const Vector& inv_diag,const Vector& b,Vector& x) {
+    const int n=a.rows;
+    const int* ptr=a.ptr.data();
+    const int* col=a.col.data();
+    const double* val=a.val.data();
+    const double* dp=diag.data();
+    const double* idp=inv_diag.data();
+    const double* bp=b.data();
+    double* xp=x.data();
+    for(int i=0;i<n;++i) {
+        const double inv_d=idp[i];
+        if(inv_d==0.)continue;
+        double sum=0.;
+        const int begin=ptr[i],end=ptr[i+1];
+        for(int k=begin;k<end;++k) sum+=val[k]*xp[col[k]];
+        xp[i]=(bp[i]-(sum-dp[i]*xp[i]))*inv_d;
+    }
+    for(int i=n-1;i>=0;--i) {
+        const double inv_d=idp[i];
+        if(inv_d==0.)continue;
+        double sum=0.;
+        const int begin=ptr[i],end=ptr[i+1];
+        for(int k=begin;k<end;++k) sum+=val[k]*xp[col[k]];
+        xp[i]=(bp[i]-(sum-dp[i]*xp[i]))*inv_d;
+    }
 }
 
 double dot(const Vector& a,const Vector& b) {
 #ifdef __APPLE__
     double result=cblas_ddot(static_cast<__LAPACK_int>(a.size()),a.data(),1,b.data(),1);
 #else
-    double result=0.;for(std::size_t i=0;i<a.size();++i)result+=a[i]*b[i];
+    const Eigen::Map<const Eigen::VectorXd> va(a.data(),static_cast<Eigen::Index>(a.size()));
+    const Eigen::Map<const Eigen::VectorXd> vb(b.data(),static_cast<Eigen::Index>(b.size()));
+    const double result=va.dot(vb);
 #endif
     if(!std::isfinite(result))throw std::domain_error("nonfinite classical BiCGStab dot product");
     return result;
@@ -158,12 +202,16 @@ double norm(const Vector& a) {return std::sqrt(dot(a,a));}
 } // namespace
 
 struct ClassicalAmg::Impl {
-    struct Level { Csr a,p,r;Vector x; };
+    struct Level {
+        Csr a,p,r;
+        Vector diag,inv_diag,x,res,coarse_b;
+    };
     std::vector<Level> levels;
     using CoarseMatrix=Eigen::Matrix<double,Eigen::Dynamic,Eigen::Dynamic,Eigen::RowMajor>;
     std::optional<CoarseMatrix> coarse_inverse;
+    Vector r_buf,shadow_buf,p_buf,v_buf,phat_buf,s_buf,shat_buf,t_buf;
     explicit Impl(const PressureSystem& system) {
-        levels.push_back({Csr(system),{},{},{}});
+        levels.push_back({Csr(system),{},{},{},{},{},{},{}});
         // Locked pyamg.ruge_stuben_solver: max_levels=30, max_coarse=200.
         while(levels.size()<30 && levels.back().a.rows>200) {
             auto& level=levels.back();
@@ -173,11 +221,33 @@ struct ClassicalAmg::Impl {
             level.p=interpolation(level.a,std::move(s),cf,count);level.r=transpose(level.p);
             // Original Python expression is (R @ A) @ P. Preserve its unsorted CSR order.
             Csr next=product(product(level.r,level.a),level.p);
-            levels.push_back({std::move(next),{},{},{}});
+            levels.push_back({std::move(next),{},{},{},{},{},{},{}});
+        }
+        for(std::size_t i=0;i<levels.size();++i) {
+            auto& lv=levels[i];
+            const int rows=lv.a.rows;
+            lv.x.resize(rows);
+            if(i+1<levels.size()) {
+                lv.res.resize(rows);
+                lv.coarse_b.resize(lv.r.rows);
+                lv.diag.assign(rows,0.);
+                lv.inv_diag.assign(rows,0.);
+                for(int r=0;r<rows;++r) {
+                    for(int k=lv.a.ptr[r];k<lv.a.ptr[r+1];++k) {
+                        if(lv.a.col[k]==r) {
+                            const double d=lv.a.val[k];
+                            lv.diag[r]=d;
+                            lv.inv_diag[r]=d!=0.?1./d:0.;
+                            break;
+                        }
+                    }
+                }
+            }
         }
     }
     void cycle(std::size_t index,const Vector& b) {
-        auto& level=levels[index];level.x.assign(level.a.rows,0.);
+        auto& level=levels[index];
+        std::fill(level.x.begin(),level.x.end(),0.);
         if(index+1==levels.size()) {
             if(!coarse_inverse) {
                 Eigen::MatrixXd dense=Eigen::MatrixXd::Zero(level.a.rows,level.a.cols);
@@ -199,38 +269,43 @@ struct ClassicalAmg::Impl {
                 cblas_dgemm(CblasRowMajor,CblasNoTrans,CblasNoTrans,n,n,n,1.,vt.data(),n,
                             u.data(),n,0.,inverse_matrix.data(),n);
 #else
-                Eigen::JacobiSVD<Eigen::MatrixXd> svd(dense,Eigen::ComputeThinU|Eigen::ComputeThinV);
-                const auto singular=svd.singularValues();
-                const double threshold=static_cast<double>(std::max(dense.rows(),dense.cols()))*
-                    std::numeric_limits<double>::epsilon()*singular[0];
-                Eigen::MatrixXd left=svd.matrixU();
-                for(Eigen::Index j=0;j<singular.size();++j)
-                    left.col(j)*=singular[j]>threshold?1./singular[j]:0.;
-                CoarseMatrix inverse_matrix=svd.matrixV()*left.transpose();
+                CoarseMatrix inverse_matrix;
+                Eigen::PartialPivLU<Eigen::MatrixXd> lu(dense);
+                if(lu.rcond()>1e-10) {
+                    inverse_matrix=lu.inverse();
+                } else {
+                    Eigen::BDCSVD<Eigen::MatrixXd,Eigen::ComputeThinU|Eigen::ComputeThinV> svd(dense);
+                    const auto singular=svd.singularValues();
+                    const double threshold=static_cast<double>(std::max(dense.rows(),dense.cols()))*
+                        std::numeric_limits<double>::epsilon()*singular[0];
+                    Eigen::MatrixXd left=svd.matrixU();
+                    for(Eigen::Index j=0;j<singular.size();++j)
+                        left.col(j)*=singular[j]>threshold?1./singular[j]:0.;
+                    inverse_matrix=svd.matrixV()*left.transpose();
+                }
 #endif
                 if(!inverse_matrix.allFinite())throw std::domain_error("nonfinite classical AMG coarse pseudo-inverse");
                 coarse_inverse.emplace(std::move(inverse_matrix));
             }
             const Eigen::Map<const Eigen::VectorXd> rhs(b.data(),static_cast<Eigen::Index>(b.size()));
+            Eigen::Map<Eigen::VectorXd> solved(level.x.data(),static_cast<Eigen::Index>(level.x.size()));
 #ifdef __APPLE__
-            Eigen::VectorXd solved(rhs.size());
             cblas_dgemv(CblasRowMajor,CblasNoTrans,static_cast<__LAPACK_int>(rhs.size()),
                 static_cast<__LAPACK_int>(rhs.size()),1.,coarse_inverse->data(),
                 static_cast<__LAPACK_int>(rhs.size()),rhs.data(),1,0.,solved.data(),1);
 #else
-            const Eigen::VectorXd solved=(*coarse_inverse)*rhs;
+            solved.noalias()=(*coarse_inverse)*rhs;
 #endif
-            std::copy(solved.data(),solved.data()+solved.size(),level.x.begin());finite(level.x);return;
+            return;
         }
-        symmetric_gauss_seidel(level.a,b,level.x);
-        auto residual=multiply(level.a,level.x);
-        for(std::size_t i=0;i<residual.size();++i)residual[i]=b[i]-residual[i];
-        const auto coarse_b=multiply(level.r,residual);cycle(index+1,coarse_b);
-        const auto correction=multiply(level.p,levels[index+1].x);
-        for(std::size_t i=0;i<level.x.size();++i)level.x[i]+=correction[i];
-        symmetric_gauss_seidel(level.a,b,level.x);
+        symmetric_gauss_seidel(level.a,level.diag,level.inv_diag,b,level.x);
+        residual_into(CsrView(level.a),level.x,b,level.res);
+        multiply_into(CsrView(level.r),level.res,level.coarse_b);
+        cycle(index+1,level.coarse_b);
+        multiply_add_into(CsrView(level.p),levels[index+1].x,level.x);
+        symmetric_gauss_seidel(level.a,level.diag,level.inv_diag,b,level.x);
     }
-    Vector apply(const Vector& b) {cycle(0,b);return levels.front().x;}
+    const Vector& apply(const Vector& b) {cycle(0,b);return levels.front().x;}
 };
 
 ClassicalAmg::ClassicalAmg(const PressureSystem& a):impl_(std::make_unique<Impl>(a)) {}
@@ -249,43 +324,62 @@ std::size_t ClassicalAmg::bytes() const {
 }
 
 KrylovResult ClassicalAmg::solve(const PressureSystem& system,const Vector& rhs,double tolerance,std::size_t maximum) {
-    // Translation of locked SciPy 1.17.1 bicgstab, retaining vector update order,
-    // strict residual comparisons, eps^2 breakdown, and the supplied zero start.
-    const Csr a(system);KrylovResult result;result.x.assign(rhs.size(),0.);
+    // Translation of SciPy bicgstab using zero-copy CSR view and pre-allocated workspace.
+    const CsrView a(system);
+    const std::size_t n=rhs.size();
+    KrylovResult result;result.x.assign(n,0.);
     const double bnorm=norm(rhs),atol=tolerance*bnorm;
     if(bnorm==0.)return result;
     const double tiny=std::numeric_limits<double>::epsilon()*std::numeric_limits<double>::epsilon();
-    Vector r=rhs,shadow=r,p,v;
+    auto& r=impl_->r_buf;
+    auto& shadow=impl_->shadow_buf;
+    auto& p=impl_->p_buf;
+    auto& v=impl_->v_buf;
+    auto& phat=impl_->phat_buf;
+    auto& s=impl_->s_buf;
+    auto& shat=impl_->shat_buf;
+    auto& t=impl_->t_buf;
+    r=rhs;shadow=rhs;p.resize(n);v.resize(n);phat.resize(n);s.resize(n);shat.resize(n);t.resize(n);
     double previous=0.,omega=0.,alpha=0.;
     for(std::size_t iteration=0;iteration<maximum;++iteration) {
         result.iterations=iteration;
-        if(norm(r)<atol)return result;
+        if(norm(r)<atol) {finite(result.x);return result;}
         const double rho=dot(shadow,r);
         if(std::abs(rho)<tiny) {result.info=-10;return result;}
         if(iteration>0) {
             if(std::abs(omega)<tiny) {result.info=-11;return result;}
             const double beta=(rho/previous)*(alpha/omega);
-            for(std::size_t i=0;i<p.size();++i)p[i]-=omega*v[i];
-            for(double& value:p)value*=beta;
-            for(std::size_t i=0;i<p.size();++i)p[i]+=r[i];
-        } else p=r;
-        const auto phat=impl_->apply(p);v=multiply(a,phat);
+            for(std::size_t i=0;i<n;++i) p[i]=r[i]+beta*(p[i]-omega*v[i]);
+        } else {
+            std::copy_n(r.data(),n,p.data());
+        }
+        const auto& phat_ref=impl_->apply(p);
+        std::copy_n(phat_ref.data(),n,phat.data());
+        multiply_into(a,phat,v);
         const double rv=dot(shadow,v);
         if(rv==0.) {result.info=-11;return result;}
         alpha=rho/rv;
-        for(std::size_t i=0;i<r.size();++i)r[i]-=alpha*v[i];
-        const Vector s=r;result.iterations=iteration+1;
+        for(std::size_t i=0;i<n;++i) {
+            const double ri=r[i]-alpha*v[i];
+            r[i]=ri;s[i]=ri;
+        }
+        result.iterations=iteration+1;
         if(norm(s)<atol) {
-            for(std::size_t i=0;i<result.x.size();++i)result.x[i]+=alpha*phat[i];
+            for(std::size_t i=0;i<n;++i) result.x[i]+=alpha*phat[i];
             finite(result.x);return result;
         }
-        const auto shat=impl_->apply(s),t=multiply(a,shat);
+        const auto& shat_ref=impl_->apply(s);
+        std::copy_n(shat_ref.data(),n,shat.data());
+        multiply_into(a,shat,t);
         omega=dot(t,s)/dot(t,t);
-        for(std::size_t i=0;i<result.x.size();++i)result.x[i]+=alpha*phat[i];
-        for(std::size_t i=0;i<result.x.size();++i)result.x[i]+=omega*shat[i];
-        for(std::size_t i=0;i<r.size();++i)r[i]-=omega*t[i];
-        previous=rho;finite(result.x);finite(r);
+        if(!std::isfinite(omega))throw std::domain_error("nonfinite classical BiCGStab omega");
+        for(std::size_t i=0;i<n;++i) {
+            result.x[i]+=alpha*phat[i]+omega*shat[i];
+            r[i]-=omega*t[i];
+        }
+        previous=rho;
     }
+    finite(result.x);finite(r);
     result.info=static_cast<int>(maximum);return result;
 }
 } // namespace tpmshx::classical_detail

@@ -107,7 +107,13 @@ inline std::string format_gmres_error(
 
 struct CancelledSignal {};
 
-// Right-preconditioned restarted GMRES(m) with DGKS re-orthogonalization on the
+inline double fast_norm(const Eigen::VectorXd& v) {
+    const double nrm = v.norm();
+    if (std::isfinite(nrm) && nrm > 0.) return nrm;
+    return v.stableNorm();
+}
+
+// Right-preconditioned restarted GMRES(m) with conditional DGKS re-orthogonalization on the
 // original unscaled system A * delta = r.
 // Rules:
 // - Zero RHS returns delta = 0 in 0 Krylov steps.
@@ -132,7 +138,7 @@ GmresStepOutcome solve_coupled_gmres(
     if (!rhs.allFinite()) {
         throw std::domain_error("nonfinite coupled model-h residual vector");
     }
-    const double rhs_norm = rhs.stableNorm();
+    const double rhs_norm = fast_norm(rhs);
     if (!std::isfinite(rhs_norm)) {
         throw std::domain_error("nonfinite coupled model-h residual norm");
     }
@@ -148,13 +154,14 @@ GmresStepOutcome solve_coupled_gmres(
     int total_steps = 0;
     bool can_rebuild = factor_is_reused;
 
-    // Pre-allocate Arnoldi workspace once for this step.
-    std::vector<Eigen::VectorXd> V(static_cast<std::size_t>(m + 1), Eigen::VectorXd(n));
+    // Pre-allocate contiguous Arnoldi workspace once for this step.
+    Eigen::MatrixXd V(n, m + 1);
     Eigen::MatrixXd H = Eigen::MatrixXd::Zero(m + 1, m);
     Eigen::VectorXd cs = Eigen::VectorXd::Zero(m);
     Eigen::VectorXd sn = Eigen::VectorXd::Zero(m);
     Eigen::VectorXd g = Eigen::VectorXd::Zero(m + 1);
-    Eigen::VectorXd z(n), w(n), y_vec(m);
+    Eigen::VectorXd h_tmp(m + 1), h_corr(m + 1);
+    Eigen::VectorXd z(n), w(n), y_vec(m), trial_delta(n), ax(n), next_r(n);
 
     auto try_rebuild = [&](std::uint8_t reason) -> bool {
         if (!can_rebuild) return false;
@@ -163,12 +170,12 @@ GmresStepOutcome solve_coupled_gmres(
         out.rebuilt_in_step = true;
         out.rebuild_reason = reason;
         // Recompute exact defect for the fresh Arnoldi cycle.
-        const Eigen::VectorXd ax = apply_a(out.delta);
+        apply_a(out.delta, ax);
         if (!ax.allFinite()) {
             throw std::domain_error("nonfinite coupled model-h operator product");
         }
-        r = rhs - ax;
-        r_norm = r.stableNorm();
+        r.noalias() = rhs - ax;
+        r_norm = fast_norm(r);
         if (!std::isfinite(r_norm)) {
             throw std::domain_error("nonfinite coupled model-h recomputed defect");
         }
@@ -197,46 +204,63 @@ GmresStepOutcome solve_coupled_gmres(
         H.setZero();
         g.setZero();
         g[0] = r_norm;
-        V[0] = r / r_norm;
-        if (!V[0].allFinite()) {
+        V.col(0).noalias() = r * (1. / r_norm);
+        if (!V.col(0).allFinite()) {
             throw std::domain_error("nonfinite coupled model-h Arnoldi initial vector");
         }
 
         int k = 0;
         for (; k < cycle_limit; ++k) {
-            z = apply_precond(V[static_cast<std::size_t>(k)]);
+            apply_precond(V.col(k), z);
             if (!z.allFinite()) {
                 // Non-finite preconditioner back-substitution always fails at once.
                 throw std::domain_error("nonfinite coupled model-h preconditioner solve");
             }
-            w = apply_a(z);
+            apply_a(z, w);
             if (!w.allFinite()) {
                 throw std::domain_error("nonfinite coupled model-h matrix-vector product");
             }
 
-            // Modified Gram-Schmidt with DGKS re-orthogonalization.
-            for (int pass = 0; pass < 2; ++pass) {
-                for (int i = 0; i <= k; ++i) {
-                    const double hij = V[static_cast<std::size_t>(i)].dot(w);
-                    if (!std::isfinite(hij)) {
-                        throw std::domain_error("nonfinite coupled model-h Arnoldi dot product");
-                    }
-                    H(i, k) += hij;
-                    w.noalias() -= hij * V[static_cast<std::size_t>(i)];
-                }
+            // Classical Gram-Schmidt (BLAS-2 GEMV) with conditional DGKS re-orthogonalization.
+            const double w_norm_before = fast_norm(w);
+            if (!std::isfinite(w_norm_before)) {
+                throw std::domain_error("nonfinite coupled model-h Arnoldi norm");
             }
-            const double h_next = w.stableNorm();
+            auto Vk = V.leftCols(k + 1);
+            auto hk = h_tmp.head(k + 1);
+            hk.noalias() = Vk.transpose() * w;
+            if (!hk.allFinite()) {
+                throw std::domain_error("nonfinite coupled model-h Arnoldi dot product");
+            }
+            w.noalias() -= Vk * hk;
+            H.col(k).head(k + 1) = hk;
+
+            double h_next = fast_norm(w);
             if (!std::isfinite(h_next)) {
                 throw std::domain_error("nonfinite coupled model-h Arnoldi norm");
             }
+            if (h_next < 0.7 * w_norm_before) {
+                auto hc = h_corr.head(k + 1);
+                hc.noalias() = Vk.transpose() * w;
+                if (!hc.allFinite()) {
+                    throw std::domain_error("nonfinite coupled model-h Arnoldi dot product");
+                }
+                w.noalias() -= Vk * hc;
+                H.col(k).head(k + 1).noalias() += hc;
+                h_next = fast_norm(w);
+                if (!std::isfinite(h_next)) {
+                    throw std::domain_error("nonfinite coupled model-h Arnoldi norm");
+                }
+            }
+
             H(k + 1, k) = h_next;
             if (h_next > 0.) {
-                V[static_cast<std::size_t>(k + 1)] = w / h_next;
-                if (!V[static_cast<std::size_t>(k + 1)].allFinite()) {
+                V.col(k + 1).noalias() = w * (1. / h_next);
+                if (!V.col(k + 1).allFinite()) {
                     throw std::domain_error("nonfinite coupled model-h Arnoldi vector");
                 }
             } else {
-                V[static_cast<std::size_t>(k + 1)].setZero();
+                V.col(k + 1).setZero();
             }
 
             // Apply previous Givens rotations to column k.
@@ -319,29 +343,26 @@ GmresStepOutcome solve_coupled_gmres(
                 diag_ctx, total_steps, policy.max_krylov, r_norm / rhs_norm, policy.true_residual_limit));
         }
 
-        // Accumulate y * V and apply single right preconditioner inverse per cycle.
-        w.setZero();
-        for (int i = 0; i < k; ++i) {
-            w.noalias() += y_vec[i] * V[static_cast<std::size_t>(i)];
-        }
+        // Accumulate V(:, 0:k) * y and apply single right preconditioner inverse per cycle.
+        w.noalias() = V.leftCols(k) * y_vec.head(k);
         if (!w.allFinite()) {
             throw std::domain_error("nonfinite coupled model-h Krylov combination");
         }
-        z = apply_precond(w);
+        apply_precond(w, z);
         if (!z.allFinite()) {
             throw std::domain_error("nonfinite coupled model-h preconditioner update");
         }
 
-        const Eigen::VectorXd trial_delta = out.delta + z;
+        trial_delta.noalias() = out.delta + z;
         if (!trial_delta.allFinite()) {
             throw std::domain_error("nonfinite coupled model-h direction update");
         }
-        const Eigen::VectorXd ax = apply_a(trial_delta);
+        apply_a(trial_delta, ax);
         if (!ax.allFinite()) {
             throw std::domain_error("nonfinite coupled model-h true residual product");
         }
-        const Eigen::VectorXd next_r = rhs - ax;
-        const double next_norm = next_r.stableNorm();
+        next_r.noalias() = rhs - ax;
+        const double next_norm = fast_norm(next_r);
         if (!std::isfinite(next_norm)) {
             throw std::domain_error("nonfinite coupled model-h true residual norm");
         }
@@ -351,7 +372,7 @@ GmresStepOutcome solve_coupled_gmres(
         }
 
         if (next_rel <= policy.true_residual_limit) {
-            out.delta = trial_delta;
+            out.delta.swap(trial_delta);
             out.krylov_steps = static_cast<std::size_t>(total_steps);
             out.true_residual = next_rel;
             return out;
@@ -368,8 +389,8 @@ GmresStepOutcome solve_coupled_gmres(
         }
 
         // Accept cycle progress.
-        out.delta = trial_delta;
-        r = next_r;
+        out.delta.swap(trial_delta);
+        r.swap(next_r);
         r_norm = next_norm;
 
         // Mid-budget slow-factor rebuild check for reused factors.
@@ -603,10 +624,12 @@ class CoupledModelHSystem {
     std::vector<double> base_sou_values_;
     bool base_matrix_built_ = false;
     Eigen::VectorXd row_scale_;
+    Eigen::VectorXd scaled_buf_;
     double row_scale_min_ = 1., row_scale_max_ = 1.;
     NaturalIlut ilut_;
     ModelHIlutState ilut_state_ = ModelHIlutState::unfactorized;
     bool ilut_factor_materialized_ = false;
+    bool sou_precond_unstable_ = false;
     std::size_t expected_restored_factor_nnz_ = 0;
     std::array<std::vector<double>, 3> ilut_anchor_;
     bool compatibility_checked_ = false;
@@ -1137,8 +1160,8 @@ public:
         }
     }
 
-    // Build compact row-equilibrated S * J_FOU directly in CSR and factorize with natural-order ILUT.
-    // Releases any prior ILUT factor before assembly and frees temporary FOU immediately after factorization.
+    // Build compact row-equilibrated S * J_SOU directly from assembled active_sou_ and
+    // factorize with natural-order ILUT. Falls back to S * J_FOU if J_SOU factorization fails.
     void factorize_at(const std::array<ArrayView<const double>, 3>& anchor_views, bool save_anchor) {
         ensure_base_matrix();
         ilut_.release_factors();
@@ -1146,6 +1169,72 @@ public:
         ilut_.setFillfactor(policy_.fill_factor);
         ilut_.set_natural_ordering(dof_);
 
+        // Fast path: row-equilibrate the exact assembled J_SOU directly in compressed CSR.
+        // Skip directly to J_FOU if J_SOU ILUT was already found unstable on this mesh.
+        if (!sou_precond_unstable_) {
+            row_scale_.resize(dof_);
+            double s_min = std::numeric_limits<double>::infinity();
+            double s_max = 0.;
+            SparseMatrix scaled(dof_, dof_);
+            scaled.reserve(active_sou_.nonZeros());
+            const int* outer = active_sou_.outerIndexPtr();
+            const int* inner = active_sou_.innerIndexPtr();
+            const double* vals = active_sou_.valuePtr();
+            for (int row = 0; row < dof_; ++row) {
+                const int begin = outer[row];
+                const int end = outer[row + 1];
+                double row_max = 0.;
+                for (int k = begin; k < end; ++k) {
+                    const double av = std::abs(vals[k]);
+                    if (!std::isfinite(av)) {
+                        throw std::domain_error("nonfinite coupled model-h preconditioner entry");
+                    }
+                    if (av > row_max) row_max = av;
+                }
+                scaled.startVec(row);
+                if (row_max > 0.) {
+                    const double scale = 1. / row_max;
+                    row_scale_[row] = scale;
+                    for (int k = begin; k < end; ++k) {
+                        if (vals[k] != 0.) {
+                            scaled.insertBackByOuterInner(row, inner[k]) = vals[k] * scale;
+                        }
+                    }
+                } else {
+                    row_scale_[row] = 1.;
+                    scaled.insertBackByOuterInner(row, row) = 1.;
+                }
+                s_min = std::min(s_min, row_scale_[row]);
+                s_max = std::max(s_max, row_scale_[row]);
+            }
+            scaled.finalize();
+            scaled.makeCompressed();
+
+            ilut_.factorize(scaled);
+            if (ilut_.info() == Eigen::Success) {
+                // Verify ILUT(S * J_SOU) triangular factors are well-conditioned (no near-zero
+                // pivots from non-M-matrix minmod weights on stretched grids).
+                const Eigen::VectorXd probe = ilut_.solve(Eigen::VectorXd::Ones(dof_));
+                if (ilut_.info() == Eigen::Success && probe.allFinite()
+                    && probe.cwiseAbs().maxCoeff() < 1e6) {
+                    row_scale_min_ = std::isfinite(s_min) ? s_min : 1.;
+                    row_scale_max_ = s_max > 0. ? s_max : 1.;
+                    ilut_state_ = ModelHIlutState::valid;
+                    ilut_factor_materialized_ = true;
+                    if (save_anchor) {
+                        for (std::size_t s = 0; s < 3; ++s) {
+                            ilut_anchor_[s].assign(anchor_views[s].data, anchor_views[s].data + anchor_views[s].size);
+                        }
+                    }
+                    return;
+                }
+            }
+            sou_precond_unstable_ = true;
+            ilut_.release_factors();
+            ilut_.set_natural_ordering(dof_);
+        }
+
+        // Fallback path: row-equilibrated S * J_FOU.
         const EnergyPhase epa{side_a_.conductivity, side_a_.hv, side_a_.source, {}, side_a_.boundary, true, side_a_.strict_boundary};
         const EnergyPhase epb{side_b_.conductivity, side_b_.hv, side_b_.source, {}, side_b_.boundary, true, side_b_.strict_boundary};
         const CoupledSideView* sides[]{&side_a_, &side_b_};
@@ -1387,7 +1476,7 @@ public:
             check_exact_rows(r);
         }
 
-        const double rhs_norm = r.stableNorm();
+        const double rhs_norm = fast_norm(r);
         if (!std::isfinite(rhs_norm)) {
             throw std::domain_error("nonfinite coupled model-h residual norm");
         }
@@ -1413,16 +1502,16 @@ public:
             factor_reused = false;
         }
 
-        auto apply_a = [&](const Eigen::VectorXd& x) -> Eigen::VectorXd {
-            return active_sou_ * x;
+        scaled_buf_.resize(dof_);
+        auto apply_a = [&](const Eigen::VectorXd& x, Eigen::VectorXd& out) {
+            out.noalias() = active_sou_ * x;
         };
-        auto apply_precond = [&](const Eigen::VectorXd& v) -> Eigen::VectorXd {
-            const Eigen::VectorXd scaled = row_scale_.cwiseProduct(v);
-            const Eigen::VectorXd sol = ilut_.solve(scaled);
-            if (ilut_.info() != Eigen::Success || !sol.allFinite()) {
+        auto apply_precond = [&](const auto& v, Eigen::VectorXd& out) {
+            scaled_buf_.noalias() = row_scale_.cwiseProduct(v);
+            out = ilut_.solve(scaled_buf_);
+            if (ilut_.info() != Eigen::Success || !out.allFinite()) {
                 throw std::domain_error("nonfinite coupled model-h ILUT solve");
             }
-            return sol;
         };
         auto rebuild_precond = [&]() {
             factorize_at(cur_views, true);

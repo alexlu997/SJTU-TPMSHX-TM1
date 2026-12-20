@@ -93,7 +93,64 @@ void detail::check_co2_pt(std::unique_ptr<CoolProp::AbstractState>& state,
 }
 
 double PropertyEvaluator::check_water(double temperature, double pressure) {
-    return detail::check_water_pt(water_,temperature,pressure);
+    if (!std::isfinite(temperature) || !std::isfinite(pressure)
+        || temperature <= 0. || pressure <= 0.)
+        throw WaterStateError("water requires finite positive K and Pa(abs)");
+    // Subcritical liquid-water phase envelope fast path:
+    // On (P_triple, P_crit) = (611.657 Pa, 22.064 MPa), T_sat(P) is strictly
+    // increasing and T_melt(P) (Ice Ih) is strictly decreasing. Any (T, P)
+    // strictly inside (T_melt(P_lo), T_sat(P_lo)) for P in [P_lo, P_hi] is
+    // guaranteed single-phase liquid water above the melting line. Boundary
+    // and out-of-envelope states always fall through to exact HEOS check_water_pt.
+    constexpr double p_min_sub = 1.0e3;
+    constexpr double p_max_sub = 22.0e6;
+    if (pressure > p_min_sub && pressure < p_max_sub) {
+        if (water_exact_valid_ && pressure == water_p_exact_
+            && temperature > water_t_melt_exact_ + 1e-4
+            && temperature < water_t_sat_exact_ - 1e-4) {
+            return water_t_melt_exact_;
+        }
+        if (water_box_valid_ && pressure >= water_p_lo_ && pressure <= water_p_hi_
+            && temperature > water_t_melt_max_ + 1e-3
+            && temperature < water_t_sat_min_ - 1e-3) {
+            return water_t_melt_max_;
+        }
+        // Populate exact constant-P cache and [0.85*P, 1.15*P] box via HEOS once.
+        try {
+            if (!water_) water_ = make_eos_state("HEOS", "Water");
+            if (water_->has_melting_line()) {
+                const double t_melt = water_->melting_line(CoolProp::iT, CoolProp::iP, pressure);
+                water_->update(CoolProp::PQ_INPUTS, pressure, 0.0);
+                const double t_sat = water_->T();
+                if (std::isfinite(t_melt) && std::isfinite(t_sat) && t_sat > t_melt + 1.0) {
+                    water_p_exact_ = pressure;
+                    water_t_melt_exact_ = t_melt;
+                    water_t_sat_exact_ = t_sat;
+                    water_exact_valid_ = true;
+                    const double p_lo = std::max(p_min_sub, pressure * 0.85);
+                    const double p_hi = std::min(p_max_sub, pressure * 1.15);
+                    const double t_melt_lo = water_->melting_line(CoolProp::iT, CoolProp::iP, p_lo);
+                    const double t_melt_hi = water_->melting_line(CoolProp::iT, CoolProp::iP, p_hi);
+                    water_->update(CoolProp::PQ_INPUTS, p_lo, 0.0);
+                    const double t_sat_lo = water_->T();
+                    const double t_melt_hi_bound = std::max(t_melt_lo, t_melt_hi);
+                    if (std::isfinite(t_melt_hi_bound) && std::isfinite(t_sat_lo) && t_sat_lo > t_melt_hi_bound + 1.0) {
+                        water_p_lo_ = p_lo;
+                        water_p_hi_ = p_hi;
+                        water_t_melt_max_ = t_melt_hi_bound;
+                        water_t_sat_min_ = t_sat_lo;
+                        water_box_valid_ = true;
+                    }
+                    if (temperature > t_melt + 1e-4 && temperature < t_sat - 1e-4) {
+                        return t_melt;
+                    }
+                }
+            }
+        } catch (const CoolProp::CoolPropBaseError&) {
+            // Fall through to exact check_water_pt error handling below.
+        }
+    }
+    return detail::check_water_pt(water_, temperature, pressure);
 }
 
 void PropertyEvaluator::check_co2(double temperature, double pressure) {

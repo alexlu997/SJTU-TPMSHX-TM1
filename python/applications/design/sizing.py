@@ -1,4 +1,5 @@
 from __future__ import annotations
+from contextvars import ContextVar
 import os
 import math
 from dataclasses import dataclass, field
@@ -42,6 +43,16 @@ SIZING_TOL = 1e-4      # 定尺搜索期放松 LTNE 残差 (终点再用 LTNE_TO
 GOLDEN_IT = 10         # min-V over s 黄金分割步数 (~12 解, s 分辨率 <5mm; 优于旧 20 网格 22mm)
 S_REFINE_TOL = 0.004   # s 区间收敛阈 [m] (4mm)
 WATER_SEARCH_EVALS = 64  # Cold-start evaluations after a local water-field failure.
+_WATER_SEARCH_CACHE: ContextVar[dict | None] = ContextVar('_water_search_cache', default=None)
+
+
+def _water_cache_key(case, topo, l, t, s, arrangement, tgt, k_s, prop_model, height, lo, hi, df_mode):
+    return (
+        case.case, case.hot_fluid, case.T_in_h, case.P_in_h, case.mdot_h,
+        case.cold_fluid, case.T_in_c, case.P_in_c, case.mdot_c,
+        case.Q, case.dPlim_h, case.dPlim_c, case.dT,
+        topo, l, t, s, arrangement, tgt, k_s, prop_model, height, lo, hi, df_mode,
+    )
 
 _FINAL_REASONS = {
     'quick.not_converged_final': 'not-converged@final',
@@ -113,6 +124,12 @@ def solve_Lx(case, topo, l, t, s, arrangement, target=None, k_s=K_STEEL,
 
     def search_water_interval(first_error):
         has_callbacks = control.progress is not None or control.cancel_check is not None
+        cache = None if has_callbacks else _WATER_SEARCH_CACHE.get()
+        cache_key = (None if cache is None else
+                     _water_cache_key(case, topo, l, t, s, arrangement, tgt, k_s, prop_model, height, lo, hi, df_mode))
+        if cache is not None and cache_key in cache:
+            control.check_cancelled()
+            return cache[cache_key]
         fixed_qtol = (
             not has_callbacks
             and _QUICK_PARAMETERS['arrangements'].get(arrangement, {}).get('qtol') is not None
@@ -160,6 +177,8 @@ def solve_Lx(case, topo, l, t, s, arrangement, target=None, k_s=K_STEEL,
             sample(m)
             intervals.extend(((a, m), (m, b)))
         if best is not None:
+            if cache is not None:
+                cache[cache_key] = best
             return best
         problem = QuickDesignWaterFieldError(
             f'water-state-search-exhausted after {used} cold evaluations '
@@ -502,6 +521,23 @@ def size_fixed_cell(cases, topo, l, t, arrangement="cross", rho_s=RHO_S,
                     max_length_m: float | None = None,
                     df_mode: str = "cfd_smooth",
                     _study_drag_basis: dict | None = None) -> Design:
+    token = _WATER_SEARCH_CACHE.set({})
+    try:
+        return _size_fixed_cell(
+            cases, topo, l, t, arrangement=arrangement, rho_s=rho_s,
+            k_s=k_s, prop_model=prop_model, height=height, control=control,
+            max_span_m=max_span_m, max_length_m=max_length_m,
+            df_mode=df_mode, _study_drag_basis=_study_drag_basis)
+    finally:
+        _WATER_SEARCH_CACHE.reset(token)
+
+def _size_fixed_cell(cases, topo, l, t, arrangement="cross", rho_s=RHO_S,
+                     k_s=K_STEEL, prop_model="const", height=None,
+                     control: RunControl | None = None,
+                     max_span_m: float | None = None,
+                     max_length_m: float | None = None,
+                     df_mode: str = "cfd_smooth",
+                     _study_drag_basis: dict | None = None) -> Design:
     control = control or RunControl()
     control.check_cancelled()
     if not math.isfinite(rho_s) or rho_s <= 0:

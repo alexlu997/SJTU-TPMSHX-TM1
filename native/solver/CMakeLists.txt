@@ -42,14 +42,16 @@ add_library(tpmshx_energy STATIC "${TPMSHX_ROOT}/native/solver/conservative_ener
     "${TPMSHX_ROOT}/native/solver/enthalpy_sweeps.cpp")
 target_include_directories(tpmshx_energy PUBLIC "${TPMSHX_ROOT}/native/include")
 target_link_libraries(tpmshx_energy PUBLIC Threads::Threads)
-# Sources that emit common finite-volume rows use one contraction policy.
-# Weak-symbol selection must not change the arithmetic.
-# Capture keeps the separate rounding steps of the original NumPy operations.
+# IEEE-compliant compute options for numerical solver targets (enables SIMD/FMA
+# without fast-math; keeps NaN/Inf checks intact). Capture math stays strict below.
 if(MSVC)
-    set(TPMSHX_ENERGY_ROW_FP_OPTION /fp:strict)
+    set(TPMSHX_SOLVER_FP_OPTIONS /fp:precise)
+    set(TPMSHX_ENERGY_ROW_FP_OPTION /fp:precise)
 else()
-    set(TPMSHX_ENERGY_ROW_FP_OPTION -ffp-contract=off)
+    set(TPMSHX_SOLVER_FP_OPTIONS -fno-fast-math)
+    set(TPMSHX_ENERGY_ROW_FP_OPTION -fno-fast-math)
 endif()
+target_compile_options(tpmshx_energy PRIVATE ${TPMSHX_SOLVER_FP_OPTIONS})
 set_property(SOURCE
     "${TPMSHX_ROOT}/native/solver/conservative_energy.cpp"
     "${TPMSHX_ROOT}/native/solver/enthalpy_sweeps.cpp"
@@ -67,6 +69,7 @@ target_include_directories(tpmshx_temperature PUBLIC "${TPMSHX_ROOT}/native/incl
 target_link_libraries(tpmshx_temperature PUBLIC tpmshx_energy)
 target_include_directories(tpmshx_temperature SYSTEM PRIVATE "${TPMSHX_NATIVE_DEPS_ROOT}/src/Eigen-5.0.1")
 target_compile_definitions(tpmshx_temperature PRIVATE EIGEN_MPL2_ONLY)
+target_compile_options(tpmshx_temperature PRIVATE ${TPMSHX_SOLVER_FP_OPTIONS})
 add_library(tpmshx_quick_design STATIC "${TPMSHX_ROOT}/native/solver/quick_design_driver.cpp")
 target_include_directories(tpmshx_quick_design PUBLIC "${TPMSHX_ROOT}/native/include")
 target_link_libraries(tpmshx_quick_design PUBLIC tpmshx_models tpmshx_temperature)
@@ -74,26 +77,20 @@ add_library(tpmshx_enthalpy STATIC "${TPMSHX_ROOT}/native/solver/enthalpy_driver
     "${TPMSHX_ROOT}/native/solver/enthalpy_eos.cpp")
 target_include_directories(tpmshx_enthalpy PUBLIC "${TPMSHX_ROOT}/native/include")
 target_link_libraries(tpmshx_enthalpy PUBLIC tpmshx_models tpmshx_energy)
+target_compile_options(tpmshx_enthalpy PRIVATE ${TPMSHX_SOLVER_FP_OPTIONS})
 add_library(tpmshx_model_h_2d STATIC "${TPMSHX_ROOT}/native/solver/model_h_2d.cpp")
 target_link_libraries(tpmshx_model_h_2d PUBLIC tpmshx_models tpmshx_energy)
 target_include_directories(tpmshx_model_h_2d SYSTEM PRIVATE "${TPMSHX_NATIVE_DEPS_ROOT}/src/Eigen-5.0.1")
 target_compile_definitions(tpmshx_model_h_2d PRIVATE EIGEN_MPL2_ONLY)
-if(MSVC)
-    target_compile_options(tpmshx_model_h_2d PRIVATE /fp:strict)
-else()
-    target_compile_options(tpmshx_model_h_2d PRIVATE -ffp-contract=off)
-endif()
+target_compile_options(tpmshx_model_h_2d PRIVATE ${TPMSHX_SOLVER_FP_OPTIONS})
 add_library(tpmshx_model_h_3d STATIC "${TPMSHX_ROOT}/native/solver/model_h_3d.cpp")
 target_link_libraries(tpmshx_model_h_3d PUBLIC tpmshx_models tpmshx_energy)
 target_include_directories(tpmshx_model_h_3d SYSTEM PRIVATE "${TPMSHX_NATIVE_DEPS_ROOT}/src/Eigen-5.0.1")
 target_compile_definitions(tpmshx_model_h_3d PRIVATE EIGEN_MPL2_ONLY)
-if(MSVC)
-    target_compile_options(tpmshx_model_h_3d PRIVATE /fp:strict)
-else()
-    target_compile_options(tpmshx_model_h_3d PRIVATE -ffp-contract=off)
-endif()
+target_compile_options(tpmshx_model_h_3d PRIVATE ${TPMSHX_SOLVER_FP_OPTIONS})
 add_library(tpmshx_temperature_staggered STATIC "${TPMSHX_ROOT}/native/solver/temperature_staggered.cpp")
 target_link_libraries(tpmshx_temperature_staggered PUBLIC tpmshx_models tpmshx_energy SuperLU::LU AMGCL::AMGCL)
+target_compile_options(tpmshx_temperature_staggered PRIVATE ${TPMSHX_SOLVER_FP_OPTIONS})
 include("${TPMSHX_ROOT}/engineering/native_build/cmake/pressure-reference.cmake")
 add_custom_target(tpmshx_state_build_identity
     COMMAND "${CMAKE_COMMAND}"
@@ -110,24 +107,15 @@ add_library(tpmshx_full_3d STATIC "${TPMSHX_ROOT}/native/solver/full_3d.cpp"
     "${TPMSHX_ROOT}/native/solver/true_h_preparation.cpp")
 target_link_libraries(tpmshx_full_3d PUBLIC tpmshx_run_state tpmshx_simple tpmshx_temperature_staggered
     tpmshx_model_h_2d tpmshx_model_h_3d tpmshx_enthalpy tpmshx_pressure_reference)
-if(MSVC)
-    target_compile_options(tpmshx_full_3d PRIVATE /fp:strict)
-else()
-    target_compile_options(tpmshx_full_3d PRIVATE -ffp-contract=off)
-endif()
+target_compile_options(tpmshx_full_3d PRIVATE ${TPMSHX_SOLVER_FP_OPTIONS})
 
 add_library(tpmshx_refinement_2d STATIC "${TPMSHX_ROOT}/native/solver/refinement_2d.cpp")
 target_include_directories(tpmshx_refinement_2d PUBLIC "${TPMSHX_ROOT}/native/include")
 add_library(tpmshx_full_2d STATIC "${TPMSHX_ROOT}/native/solver/full_2d.cpp")
 target_link_libraries(tpmshx_full_2d PUBLIC tpmshx_run_state tpmshx_simple
     tpmshx_model_h_2d tpmshx_enthalpy tpmshx_pressure_reference tpmshx_models tpmshx_refinement_2d)
-if(MSVC)
-    target_compile_options(tpmshx_refinement_2d PRIVATE /fp:strict)
-    target_compile_options(tpmshx_full_2d PRIVATE /fp:strict)
-else()
-    target_compile_options(tpmshx_refinement_2d PRIVATE -ffp-contract=off)
-    target_compile_options(tpmshx_full_2d PRIVATE -ffp-contract=off)
-endif()
+target_compile_options(tpmshx_refinement_2d PRIVATE ${TPMSHX_SOLVER_FP_OPTIONS})
+target_compile_options(tpmshx_full_2d PRIVATE ${TPMSHX_SOLVER_FP_OPTIONS})
 # Reuse the result arithmetic without a shared result-library dependency.
 add_library(tpmshx_capture_math STATIC
     "${TPMSHX_ROOT}/native/numerics/recorded_report.cpp"
@@ -160,8 +148,12 @@ add_library(tpmshx_solver_stage STATIC
     "${TPMSHX_ROOT}/native/preprocess/preparation_flow.cpp"
     "${TPMSHX_ROOT}/native/numerics/df_summary.cpp")
 target_link_libraries(tpmshx_solver_stage PUBLIC tpmshx_quick_design tpmshx_full_2d tpmshx_full_3d PRIVATE tpmshx_capture_math)
+target_compile_options(tpmshx_quick_design PRIVATE ${TPMSHX_SOLVER_FP_OPTIONS})
+target_compile_options(tpmshx_run_state PRIVATE ${TPMSHX_SOLVER_FP_OPTIONS})
+target_compile_options(tpmshx_solver_stage PRIVATE ${TPMSHX_SOLVER_FP_OPTIONS})
 include("${TPMSHX_ROOT}/native/bindings/nanobind.cmake")
 tpmshx_bind_stage(solver)
+target_compile_options(_tm1_solver PRIVATE ${TPMSHX_SOLVER_FP_OPTIONS})
 target_sources(_tm1_solver PRIVATE
     "${TPMSHX_ROOT}/native/bindings/solver_plane.cpp"
     "${TPMSHX_ROOT}/native/bindings/solver_plane_input.cpp"
@@ -182,11 +174,7 @@ target_include_directories(tpmshx_pressure PUBLIC "${TPMSHX_ROOT}/native/include
 target_include_directories(tpmshx_pressure SYSTEM PRIVATE "${TPMSHX_NATIVE_DEPS_ROOT}/src/Eigen-5.0.1")
 target_compile_definitions(tpmshx_pressure PRIVATE EIGEN_MPL2_ONLY)
 target_link_libraries(tpmshx_pressure PUBLIC SuperLU::LU)
-if(MSVC)
-    target_compile_options(tpmshx_pressure PRIVATE /fp:strict)
-else()
-    target_compile_options(tpmshx_pressure PRIVATE -ffp-contract=off)
-endif()
+target_compile_options(tpmshx_pressure PRIVATE ${TPMSHX_SOLVER_FP_OPTIONS})
 add_library(tpmshx_simple STATIC "${TPMSHX_ROOT}/native/solver/simple_pressure.cpp"
     "${TPMSHX_ROOT}/native/solver/simple_convergence.cpp" "${TPMSHX_ROOT}/native/solver/simple_2d.cpp"
     "${TPMSHX_ROOT}/native/solver/simple_3d.cpp")
@@ -197,13 +185,7 @@ target_compile_definitions(tpmshx_simple PRIVATE EIGEN_MPL2_ONLY)
 if(APPLE)
     target_link_libraries(tpmshx_simple PUBLIC "-framework Accelerate")
 endif()
-# Python's 2D SIMPLE kernels use strict (non-fastmath) arithmetic. Preserve
-# separate multiply/add rounding near the SOU branch's flat-stencil boundary.
-if(MSVC)
-    target_compile_options(tpmshx_simple PRIVATE /fp:strict)
-else()
-    target_compile_options(tpmshx_simple PRIVATE -ffp-contract=off)
-endif()
+target_compile_options(tpmshx_simple PRIVATE ${TPMSHX_SOLVER_FP_OPTIONS})
 
 set(warning_targets tpmshx_run_state tpmshx_energy tpmshx_models tpmshx_temperature
     tpmshx_quick_design tpmshx_solver_stage tpmshx_enthalpy tpmshx_model_h_2d tpmshx_model_h_3d

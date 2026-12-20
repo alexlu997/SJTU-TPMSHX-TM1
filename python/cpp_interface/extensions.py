@@ -27,11 +27,16 @@ class Loaded:
 
 _loaded: dict[str, Loaded] = {}
 _changed: dict[str, str] = {}
+_resolved_paths: dict[tuple[str, str | None], Path] = {}
 
 def _path(stage: str, selected: str | Path | None) -> Path:
     variable = f'TPMSHX_{stage.upper()}_EXTENSION'
     if selected is None:
         selected = os.environ.get(variable)
+    cache_key = (stage, None if selected is None else str(selected))
+    cached = _resolved_paths.get(cache_key)
+    if cached is not None:
+        return cached
     if selected is None:
         machine = platform.machine().lower()
         if sys.platform == 'darwin' and machine in ('arm64', 'aarch64'):
@@ -48,7 +53,9 @@ def _path(stage: str, selected: str | Path | None) -> Path:
         selected = folder / f'_tm1_{stage}{suffix}'
     elif not str(selected).strip():
         raise RuntimeError(f'{variable} must name a prebuilt {stage} extension')
-    return Path(selected).expanduser().resolve()
+    resolved = Path(selected).expanduser().resolve()
+    _resolved_paths[cache_key] = resolved
+    return resolved
 
 def _identity(path: Path) -> _Identity:
     stat = path.stat()

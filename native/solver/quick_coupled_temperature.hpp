@@ -12,19 +12,41 @@
 
 namespace tpmshx::detail {
 
+// Natural-order ILUT wrapper skipping costly AMD reordering on structured 2D Quick grids.
+class QuickNaturalIlut : public Eigen::IncompleteLUT<double, int> {
+public:
+    void set_natural_ordering(int size) {
+        m_P.setIdentity(size);
+        m_Pinv.setIdentity(size);
+        m_analysisIsOk = true;
+        m_factorizationIsOk = false;
+        m_isInitialized = true;
+    }
+};
+
 using QuickTemperatureMatrix = Eigen::SparseMatrix<double, Eigen::RowMajor, int>;
-using QuickTemperatureGMRES = Eigen::GMRES<QuickTemperatureMatrix, Eigen::IncompleteLUT<double, int>>;
+using QuickTemperatureGMRES = Eigen::GMRES<QuickTemperatureMatrix, QuickNaturalIlut>;
+
+inline double quick_fast_norm(const Eigen::VectorXd& v) {
+    const double nrm = v.norm();
+    if (std::isfinite(nrm) && nrm > 0.) return nrm;
+    return v.stableNorm();
+}
 
 // Eigen stops on the preconditioned residual. Recompute the defect in the original
 // equations after each solve, and share one Krylov budget across all corrections.
-inline Eigen::VectorXd quick_temperature_correction(const QuickTemperatureMatrix& jacobian,
-        QuickTemperatureGMRES& solver, const Eigen::VectorXd& rhs, std::size_t& steps) {
+inline bool quick_temperature_correction_try(const QuickTemperatureMatrix& jacobian,
+        QuickTemperatureGMRES& solver, const Eigen::VectorXd& rhs,
+        Eigen::VectorXd& out_result, std::size_t& steps) {
     constexpr Eigen::Index max_steps = 120;
     constexpr double true_residual_limit = 1e-8;
-    const double magnitude = rhs.stableNorm();
+    const double magnitude = quick_fast_norm(rhs);
     if (!std::isfinite(magnitude)) throw std::domain_error("nonfinite coupled thermal balance");
     steps = 0;
-    if (magnitude == 0.) return Eigen::VectorXd::Zero(rhs.size());
+    if (magnitude == 0.) {
+        out_result = Eigen::VectorXd::Zero(rhs.size());
+        return true;
+    }
 
     const Eigen::VectorXd unit_rhs = rhs / magnitude;
     Eigen::VectorXd residual = unit_rhs;
@@ -34,23 +56,27 @@ inline Eigen::VectorXd quick_temperature_correction(const QuickTemperatureMatrix
     while (iterations < max_steps) {
         solver.setMaxIterations(max_steps - iterations);
         const Eigen::VectorXd correction = solver.solve(residual / defect);
-        if (solver.info() != Eigen::Success || !correction.allFinite())
-            throw std::domain_error("coupled Quick temperature Krylov solve failed");
+        if (solver.info() != Eigen::Success || !correction.allFinite()) {
+            steps = static_cast<std::size_t>(iterations);
+            return false;
+        }
         iterations += solver.iterations();
         result += defect * correction;
-        residual = unit_rhs - jacobian * result;
-        const double next_defect = residual.stableNorm();
+        residual.noalias() = unit_rhs - jacobian * result;
+        const double next_defect = quick_fast_norm(residual);
         if (!std::isfinite(next_defect) || next_defect >= defect) break;
         if (next_defect <= true_residual_limit) {
             result *= magnitude;
             if (!result.allFinite()) throw std::domain_error("nonfinite coupled thermal correction");
             steps = static_cast<std::size_t>(iterations);
-            return result;
+            out_result = std::move(result);
+            return true;
         }
         if (solver.iterations() == 0) break;
         defect = next_defect;
     }
-    throw std::domain_error("coupled Quick temperature linear residual exceeded its limit");
+    steps = static_cast<std::size_t>(iterations);
+    return false;
 }
 
 // Material properties and face capacities are fixed for one Quick property pass.
@@ -67,6 +93,7 @@ class QuickCoupledTemperature {
     QuickTemperatureGMRES solver_;
     std::size_t last_linear_iterations_ = 0;
     std::size_t factorizations_ = 0;
+    bool factor_stale_ = true;
 
     double& coefficient(int row, int column) {
         const int* indices = active_.innerIndexPtr();
@@ -76,7 +103,16 @@ class QuickCoupledTemperature {
         return active_.valuePtr()[entry - indices];
     }
 
-    void update_jacobian(const EnergyMesh& mesh, ArrayView<const double> hot) {
+    void factorize_active() {
+        solver_.preconditioner().set_natural_ordering(static_cast<int>(active_.rows()));
+        solver_.factorize(active_);
+        if (solver_.info() != Eigen::Success)
+            throw std::domain_error("coupled active temperature ILUT factorization failed");
+        ++factorizations_;
+        factor_stale_ = false;
+    }
+
+    bool update_jacobian(const EnergyMesh& mesh, ArrayView<const double> hot) {
         bool changed = factorizations_ == 0;
         for (auto& face : faces_) {
             const auto next = temperature_face_correction<true>(mesh, face.axis, face.cell, face.capacity, hot);
@@ -86,7 +122,7 @@ class QuickCoupledTemperature {
                 changed = true;
             face.selected = next;
         }
-        if (!changed) return;
+        if (!changed) return false;
         std::copy_n(first_order_.valuePtr(), first_order_.nonZeros(), active_.valuePtr());
         for (const auto& face : faces_) {
             const auto& slope = face.selected;
@@ -101,10 +137,8 @@ class QuickCoupledTemperature {
             coefficient(right, high) -= slope.derivative;
             coefficient(right, low) += slope.derivative;
         }
-        solver_.factorize(active_);
-        if (solver_.info() != Eigen::Success)
-            throw std::domain_error("coupled active temperature ILUT factorization failed");
-        ++factorizations_;
+        factor_stale_ = true;
+        return true;
     }
 
 public:
@@ -174,20 +208,33 @@ public:
         first_order_.setFromTriplets(terms.begin(), terms.end());
         first_order_.makeCompressed();
         active_ = first_order_;
-        solver_.preconditioner().setDroptol(1e-4);
-        solver_.preconditioner().setFillfactor(4);
+        solver_.preconditioner().setDroptol(1e-3);
+        solver_.preconditioner().setFillfactor(2);
+        solver_.preconditioner().set_natural_ordering(count);
         solver_.set_restart(std::min(20, count));
         solver_.setTolerance(1e-9);
-        solver_.analyzePattern(active_);
     }
 
     Eigen::VectorXd increment(const EnergyMesh& mesh, ArrayView<const double> hot, const PhysicalHeatLedger& balance) {
         update_jacobian(mesh, hot);
+        if (factorizations_ == 0 || (factor_stale_ && last_linear_iterations_ > 25)) {
+            factorize_active();
+        }
         const auto cells = balance.residual[0].size();
         Eigen::VectorXd rhs(static_cast<int>(3 * cells));
         for (std::size_t cell = 0; cell < cells; ++cell)
             for (int phase = 0; phase < 3; ++phase) rhs[index(cell, phase)] = balance.residual[phase][cell];
-        return quick_temperature_correction(active_, solver_, rhs, last_linear_iterations_);
+        Eigen::VectorXd result;
+        if (quick_temperature_correction_try(active_, solver_, rhs, result, last_linear_iterations_)) {
+            return result;
+        }
+        if (factor_stale_) {
+            factorize_active();
+            if (quick_temperature_correction_try(active_, solver_, rhs, result, last_linear_iterations_)) {
+                return result;
+            }
+        }
+        throw std::domain_error("coupled Quick temperature linear residual exceeded its limit");
     }
 };
 

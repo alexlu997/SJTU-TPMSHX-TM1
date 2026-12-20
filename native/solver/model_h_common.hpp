@@ -112,8 +112,8 @@ struct CoupledGmresLimits {
     std::size_t slow_invalidate_krylov;
 };
 
-constexpr CoupledGmresLimits coupled_gmres_limits_3d{500, 120, 160};
-constexpr CoupledGmresLimits coupled_gmres_limits_2d{1200, 300, 360};
+constexpr CoupledGmresLimits coupled_gmres_limits_3d{500, 80, 110};
+constexpr CoupledGmresLimits coupled_gmres_limits_2d{1200, 120, 260};
 constexpr std::size_t coupled_gmres_max_krylov = coupled_gmres_limits_3d.max_krylov;
 constexpr std::size_t coupled_gmres_mid_rebuild_krylov = coupled_gmres_limits_3d.mid_rebuild_krylov;
 constexpr std::size_t coupled_gmres_slow_invalidate_krylov = coupled_gmres_limits_3d.slow_invalidate_krylov;

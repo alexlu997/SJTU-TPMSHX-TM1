@@ -2,6 +2,9 @@
 #include "tpmshx/superlu_solve.h"
 #include "classical_amg.hpp"
 
+#include <Eigen/SparseCholesky>
+#include <Eigen/SparseCore>
+
 #include <algorithm>
 #include <chrono>
 #include <cmath>
@@ -21,8 +24,26 @@ double seconds(Clock::time_point start) {
 }
 
 double norm(const std::vector<double>& x) {
-    double result = 0.;
-    for (const auto v : x) result = std::hypot(result,v);
+    double sum = 0.;
+    for (const auto v : x) sum += v * v;
+    if (std::isfinite(sum) && sum > 0.) {
+        const double r = std::sqrt(sum);
+        if (std::isfinite(r)) return r;
+    }
+    // Overflow/underflow-safe fallback.
+    double max_abs = 0.;
+    for (const auto v : x) {
+        if (!std::isfinite(v)) throw std::domain_error("nonfinite pressure vector norm");
+        max_abs = std::max(max_abs, std::abs(v));
+    }
+    if (max_abs == 0.) return 0.;
+    double scaled = 0.;
+    const double inv = 1. / max_abs;
+    for (const auto v : x) {
+        const double s = v * inv;
+        scaled += s * s;
+    }
+    const double result = max_abs * std::sqrt(scaled);
     if (!std::isfinite(result)) throw std::domain_error("nonfinite pressure vector norm");
     return result;
 }
@@ -75,19 +96,39 @@ std::vector<double> validate(const PressureSystem& a, const PressureControl& con
 }
 
 void audit(const PressureSystem& a, const std::vector<double>& x, PressureResult& result) {
-    std::vector<double> residual(a.rhs.size());
+    const std::size_t n = a.rhs.size();
     result.pin_max_abs = 0.;
-    for (std::size_t row = 0; row < a.rhs.size(); ++row) {
-        if (!std::isfinite(x[row])) throw std::domain_error("nonfinite pressure solution");
+    double res_sq = 0., rhs_sq = 0.;
+    for (std::size_t row = 0; row < n; ++row) {
+        const double xr = x[row];
+        if (!std::isfinite(xr)) throw std::domain_error("nonfinite pressure solution");
         double product = 0.;
-        for (int k = a.row_offsets[row]; k < a.row_offsets[row+1]; ++k)
-            product += a.values[k]*x[a.columns[k]];
-        residual[row] = product-a.rhs[row];
-        if (a.pin_mask[row]) result.pin_max_abs = std::max(result.pin_max_abs,std::abs(x[row]));
+        const int begin = a.row_offsets[row], end = a.row_offsets[row + 1];
+        for (int k = begin; k < end; ++k)
+            product += a.values[k] * x[a.columns[k]];
+        const double b = a.rhs[row];
+        const double r = product - b;
+        res_sq += r * r;
+        rhs_sq += b * b;
+        if (a.pin_mask[row]) result.pin_max_abs = std::max(result.pin_max_abs, std::abs(xr));
+    }
+    if (std::isfinite(res_sq) && std::isfinite(rhs_sq) && (res_sq > 0. || rhs_sq > 0.)) {
+        result.absolute_residual = std::sqrt(res_sq);
+        const double bnorm = std::sqrt(rhs_sq);
+        result.relative_residual = bnorm == 0. ? result.absolute_residual : result.absolute_residual / bnorm;
+        if (std::isfinite(result.relative_residual)) return;
+    }
+    // Overflow/underflow-safe fallback for extreme scales.
+    std::vector<double> residual(n);
+    for (std::size_t row = 0; row < n; ++row) {
+        double product = 0.;
+        for (int k = a.row_offsets[row]; k < a.row_offsets[row + 1]; ++k)
+            product += a.values[k] * x[a.columns[k]];
+        residual[row] = product - a.rhs[row];
     }
     result.absolute_residual = norm(residual);
     const double bnorm = norm(a.rhs);
-    result.relative_residual = bnorm == 0. ? result.absolute_residual : result.absolute_residual/bnorm;
+    result.relative_residual = bnorm == 0. ? result.absolute_residual : result.absolute_residual / bnorm;
     if (!std::isfinite(result.relative_residual)) throw std::domain_error("nonfinite original pressure residual");
 }
 
@@ -96,6 +137,156 @@ struct DirectOrdering {
     std::vector<int> row_offsets, columns;
     std::vector<unsigned char> pins;
     std::vector<int> permutation;
+};
+
+// Cached symbolic + numeric SPD sparse Cholesky (SimplicialLDLT) for 2D and small 3D
+// pressure Poisson matrices. Eliminates pin columns (where x[pin] = 0) so the matrix
+// is strictly symmetric positive definite with the exact same solution.
+struct SymmetricDirectCache {
+    using SparseCol = Eigen::SparseMatrix<double, Eigen::ColMajor, int>;
+    std::vector<int> row_offsets, columns;
+    std::vector<unsigned char> pins;
+    bool pattern_valid = false;
+    bool symmetric = false;
+    // Lower-triangular CSC pattern mapping: for each CSC entry k, src_idx[k] is the
+    // index into PressureSystem::values (and peer_idx[k] is the upper-triangle transpose
+    // entry to verify symmetry, or -1 for diagonal entries).
+    SparseCol mat;
+    std::vector<int> src_idx;
+    std::vector<int> peer_idx;
+    Eigen::SimplicialLDLT<SparseCol, Eigen::Lower> ldlt;
+
+    bool try_solve(const PressureSystem& a, PressureResult& result) {
+        const auto started = Clock::now();
+        const int n = static_cast<int>(a.rhs.size());
+        const bool same_pattern = pattern_valid
+            && row_offsets == a.row_offsets
+            && columns == a.columns
+            && pins == a.pin_mask;
+        if (!same_pattern) {
+            pattern_valid = false;
+            symmetric = false;
+            // Build CSC lower-triangular structure (row >= col) omitting pin columns (since x[pin]=0).
+            std::vector<int> col_counts(static_cast<std::size_t>(n), 0);
+            for (int row = 0; row < n; ++row) {
+                if (a.pin_mask[row]) {
+                    ++col_counts[row];
+                    continue;
+                }
+                for (int k = a.row_offsets[row]; k < a.row_offsets[row + 1]; ++k) {
+                    const int col = a.columns[k];
+                    if (col > row) break;
+                    if (col < row && a.pin_mask[col]) continue;
+                    ++col_counts[col];
+                }
+            }
+            mat.resize(n, n);
+            int total_nnz = 0;
+            int* outer = mat.outerIndexPtr();
+            for (int c = 0; c < n; ++c) {
+                outer[c] = total_nnz;
+                total_nnz += col_counts[c];
+            }
+            outer[n] = total_nnz;
+            mat.resizeNonZeros(total_nnz);
+            int* inner = mat.innerIndexPtr();
+            double* values = mat.valuePtr();
+            src_idx.assign(static_cast<std::size_t>(total_nnz), -1);
+            peer_idx.assign(static_cast<std::size_t>(total_nnz), -1);
+            std::vector<int> col_pos(outer, outer + n);
+            bool struct_sym = true;
+            for (int row = 0; row < n && struct_sym; ++row) {
+                if (a.pin_mask[row]) {
+                    const int pos = col_pos[row]++;
+                    inner[pos] = row;
+                    values[pos] = 1.;
+                    for (int k = a.row_offsets[row]; k < a.row_offsets[row + 1]; ++k) {
+                        if (a.columns[k] == row) { src_idx[pos] = k; break; }
+                    }
+                    continue;
+                }
+                for (int k = a.row_offsets[row]; k < a.row_offsets[row + 1]; ++k) {
+                    const int col = a.columns[k];
+                    if (col > row) break;
+                    if (col < row && a.pin_mask[col]) continue;
+                    const int pos = col_pos[col]++;
+                    inner[pos] = row;
+                    values[pos] = a.values[k];
+                    src_idx[pos] = k;
+                    if (col < row) {
+                        // Locate symmetric peer A(col, row) in row `col`.
+                        const int* cbegin = a.columns.data() + a.row_offsets[col];
+                        const int* cend = a.columns.data() + a.row_offsets[col + 1];
+                        const int* it = std::lower_bound(cbegin, cend, row);
+                        if (it == cend || *it != row) {
+                            struct_sym = false;
+                            break;
+                        }
+                        peer_idx[pos] = static_cast<int>(it - a.columns.data());
+                    }
+                }
+            }
+            // Verify no extra upper entries without a lower peer (excluding pin columns).
+            if (struct_sym) {
+                for (int row = 0; row < n && struct_sym; ++row) {
+                    if (a.pin_mask[row]) continue;
+                    for (int k = a.row_offsets[row]; k < a.row_offsets[row + 1]; ++k) {
+                        const int col = a.columns[k];
+                        if (col <= row || a.pin_mask[col]) continue;
+                        const int* cbegin = a.columns.data() + a.row_offsets[col];
+                        const int* cend = a.columns.data() + a.row_offsets[col + 1];
+                        const int* it = std::lower_bound(cbegin, cend, row);
+                        if (it == cend || *it != row) {
+                            struct_sym = false;
+                            break;
+                        }
+                    }
+                }
+            }
+            row_offsets = a.row_offsets;
+            columns = a.columns;
+            pins = a.pin_mask;
+            pattern_valid = true;
+            symmetric = struct_sym;
+            if (!symmetric) return false;
+            ldlt.analyzePattern(mat);
+            if (ldlt.info() != Eigen::Success) {
+                symmetric = false;
+                return false;
+            }
+        }
+        if (!symmetric) return false;
+
+        // Update numeric values and verify numerical symmetry.
+        double* vals = mat.valuePtr();
+        const std::size_t nnz = src_idx.size();
+        for (std::size_t k = 0; k < nnz; ++k) {
+            const double v = a.values[src_idx[k]];
+            const int peer = peer_idx[k];
+            if (peer >= 0) {
+                const double vp = a.values[peer];
+                if (std::abs(v - vp) > 1e-12 * std::max({std::abs(v), std::abs(vp), 1.})) {
+                    return false;
+                }
+            }
+            vals[k] = v;
+        }
+        ldlt.factorize(mat);
+        if (ldlt.info() != Eigen::Success) return false;
+        const Eigen::Map<const Eigen::VectorXd> rhs(a.rhs.data(), n);
+        const Eigen::VectorXd sol = ldlt.solve(rhs);
+        if (ldlt.info() != Eigen::Success || !sol.allFinite()) return false;
+        result.solve_seconds += seconds(started);
+        std::vector<double> x(sol.data(), sol.data() + n);
+        audit(a, x, result);
+        if (result.relative_residual <= direct_residual_tolerance && result.pin_max_abs <= pin_tolerance) {
+            result.success = true;
+            result.exit = "solved";
+            result.x = std::move(x);
+            return true;
+        }
+        return false;
+    }
 };
 
 void direct(const PressureSystem& a, PressureResult& result, DirectOrdering& order) {
@@ -141,10 +332,15 @@ void direct(const PressureSystem& a, PressureResult& result, DirectOrdering& ord
 
 struct PressureCandidate::Impl {
     DirectOrdering direct_order;
+    SymmetricDirectCache sym_direct;
     std::unique_ptr<classical_detail::ClassicalAmg> hierarchy;
     std::vector<int> row_offsets, columns;
     std::vector<unsigned char> pins;
     std::vector<double> diagonal;
+    // Cached pattern validation metadata for O(n) diagonal extraction on repeated solves.
+    std::vector<int> validated_row_offsets, validated_columns;
+    std::vector<unsigned char> validated_pins;
+    std::vector<int> validated_diag_pos;
     std::size_t rebuild_count = 0;
 };
 
@@ -197,11 +393,58 @@ void PressureCandidate::restore(const PressureState& state) {
 }
 
 PressureResult PressureCandidate::solve(const PressureSystem& a, const PressureControl& control) {
-    const auto current_diagonal = validate(a,control);
+    const auto n = a.rhs.size();
+    std::vector<double> current_diagonal;
+    const bool same_validated = !impl_->validated_diag_pos.empty()
+        && impl_->validated_diag_pos.size() == n
+        && impl_->validated_row_offsets == a.row_offsets
+        && impl_->validated_columns == a.columns
+        && impl_->validated_pins == a.pin_mask
+        && a.values.size() == a.columns.size();
+    if (same_validated) {
+        if ((control.dimension != 2 && control.dimension != 3)
+            || !std::isfinite(control.relative_tolerance)
+            || control.relative_tolerance < 1e-7 || control.relative_tolerance > 1e-3
+            || !std::isfinite(control.diagonal_drift_threshold)
+            || control.diagonal_drift_threshold < 0.)
+            throw std::invalid_argument("invalid pressure controls");
+        for (const double v : a.values)
+            if (!std::isfinite(v)) throw std::invalid_argument("pressure CSR must be finite, sorted and duplicate-free");
+        current_diagonal.reserve(n);
+        for (std::size_t row = 0; row < n; ++row) {
+            const double d = a.values[impl_->validated_diag_pos[row]];
+            if (!std::isfinite(a.rhs[row]))
+                throw std::invalid_argument("invalid pressure CSR row, rhs or pin mask");
+            if (!(d > 0.)) throw std::invalid_argument("pressure diagonal must be positive");
+            if (a.pin_mask[row]) {
+                bool unit = (d == 1. && a.rhs[row] == 0.);
+                for (int k = a.row_offsets[row]; unit && k < a.row_offsets[row + 1]; ++k)
+                    if (k != impl_->validated_diag_pos[row] && a.values[k] != 0.) unit = false;
+                if (!unit)
+                    throw std::invalid_argument("pressure pin must be an original unit row with zero rhs");
+            } else {
+                current_diagonal.push_back(d);
+            }
+        }
+    } else {
+        current_diagonal = validate(a, control);
+        impl_->validated_row_offsets = a.row_offsets;
+        impl_->validated_columns = a.columns;
+        impl_->validated_pins = a.pin_mask;
+        impl_->validated_diag_pos.resize(n);
+        for (std::size_t row = 0; row < n; ++row) {
+            const int begin = a.row_offsets[row], end = a.row_offsets[row + 1];
+            const int* it = std::lower_bound(a.columns.data() + begin, a.columns.data() + end, static_cast<int>(row));
+            impl_->validated_diag_pos[row] = static_cast<int>(it - a.columns.data());
+        }
+    }
     PressureResult result;
     result.rebuild_count = impl_->rebuild_count;
-    const auto n = a.rhs.size();
     if (control.dimension == 2 || n < minimum_amg_cells) {
+        if (impl_->sym_direct.try_solve(a, result)) {
+            result.method = "simplicial_ldlt";
+            return result;
+        }
         result.method = "superlu_colamd";
         direct(a,result,impl_->direct_order);
         return result;

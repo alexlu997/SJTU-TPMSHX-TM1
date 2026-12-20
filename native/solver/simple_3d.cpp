@@ -88,12 +88,12 @@ double diffusion_conductance_right(double a,double b,double dl,double dr) {
 }
 struct Transport { double de,dw,dn,ds,dt,db,fe,fw,fn,fs,ft,fb; };
 struct Equation { double diagonal,rhs,compensation,predictor_diagonal; };
+template <bool UniformEps>
 struct Kernel {
     const GridView& g;const Simple3DMaterialView& m;const Simple3DBoundaryView& b;Simple3DStateView s;
-    const int nx,ny,nz;const bool sou,use_eps;
+    const int nx,ny,nz;const bool sou;
     Kernel(const GridView& grid,const Simple3DMaterialView& material,const Simple3DBoundaryView& boundary,Simple3DStateView state,bool second)
-        :g(grid),m(material),b(boundary),s(state),nx(static_cast<int>(g.nx)),ny(static_cast<int>(g.ny)),nz(static_cast<int>(g.nz)),sou(second),
-         use_eps(*std::min_element(m.epsilon.data,m.epsilon.data+m.epsilon.size)!=*std::max_element(m.epsilon.data,m.epsilon.data+m.epsilon.size)) {}
+        :g(grid),m(material),b(boundary),s(state),nx(static_cast<int>(g.nx)),ny(static_cast<int>(g.ny)),nz(static_cast<int>(g.nz)),sou(second) {}
     std::size_t c(int i,int j,int k) const { return (static_cast<std::size_t>(i)*g.ny+static_cast<std::size_t>(j))*g.nz+static_cast<std::size_t>(k); }
     std::size_t vi(int i,int j,int k) const { return (static_cast<std::size_t>(i)*(g.ny+1)+static_cast<std::size_t>(j))*g.nz+static_cast<std::size_t>(k); }
     std::size_t wi(int i,int j,int k) const { return (static_cast<std::size_t>(i)*g.ny+static_cast<std::size_t>(j))*(g.nz+1)+static_cast<std::size_t>(k); }
@@ -102,17 +102,28 @@ struct Kernel {
     double w(int i,int j,int k) const { return s.w[wi(i,j,k)]; }
     double ep(int i,int j,int k) const { return m.epsilon[c(i,j,k)]; }
     double rho(int i,int j,int k) const { return s.density[c(i,j,k)]; }
-    double ratio(int i,int j,int k,double ec) const { const auto e=ep(i,j,k);return !use_eps||e==ec?1.:e/ec; }
-    double mu(int i,int j,int k,double ec) const { return m.effective_viscosity[c(i,j,k)]*ratio(i,j,k,ec); }
+    double ratio(int i,int j,int k,double ec) const {
+        if constexpr (UniformEps) { (void)i; (void)j; (void)k; (void)ec; return 1.; }
+        else { const auto e=ep(i,j,k); return e==ec?1.:e/ec; }
+    }
+    double mu(int i,int j,int k,double ec) const {
+        if constexpr (UniformEps) { (void)ec; return m.effective_viscosity[c(i,j,k)]; }
+        else return m.effective_viscosity[c(i,j,k)]*ratio(i,j,k,ec);
+    }
     double sx(int i,int j,int k,double ec) const {
-        if(i==0||i==nx)return 0.;return std::fma(rho(i,j,k),ratio(i,j,k,ec),rho(i-1,j,k)*ratio(i-1,j,k,ec));
+        if(i==0||i==nx)return 0.;
+        if constexpr (UniformEps) { (void)ec; return rho(i,j,k)+rho(i-1,j,k); }
+        else return std::fma(rho(i,j,k),ratio(i,j,k,ec),rho(i-1,j,k)*ratio(i-1,j,k,ec));
     }
     double sy(int i,int j,int k,double ec) const {
         const int lo=std::max(j-1,0),hi=std::min(j,ny-1);
-        return std::fma(rho(i,hi,k),ratio(i,hi,k,ec),rho(i,lo,k)*ratio(i,lo,k,ec));
+        if constexpr (UniformEps) { (void)ec; return rho(i,hi,k)+rho(i,lo,k); }
+        else return std::fma(rho(i,hi,k),ratio(i,hi,k,ec),rho(i,lo,k)*ratio(i,lo,k,ec));
     }
     double sz(int i,int j,int k,double ec) const {
-        if(k==0||k==nz)return 0.;return std::fma(rho(i,j,k),ratio(i,j,k,ec),rho(i,j,k-1)*ratio(i,j,k-1,ec));
+        if(k==0||k==nz)return 0.;
+        if constexpr (UniformEps) { (void)ec; return rho(i,j,k)+rho(i,j,k-1); }
+        else return std::fma(rho(i,j,k),ratio(i,j,k,ec),rho(i,j,k-1)*ratio(i,j,k-1,ec));
     }
     double mx(int i,int j,int k,double ec) const {
         if (i==0||i==nx)return 0.;return (.5*u(i,j,k))*sx(i,j,k,ec);
@@ -122,7 +133,7 @@ struct Kernel {
     }
     Transport transport_u(int i,int j,int k) const {
         Transport t{};
-        const double ec=use_eps?.5*(ep(i-1,j,k)+ep(i,j,k)):1.;
+        const double ec=UniformEps?1.:.5*(ep(i-1,j,k)+ep(i,j,k));
         const double wl=.5*g.dx[i-1],wr=.5*g.dx[i];
         t.de=mu(i,j,k,ec)*(g.dy[j]*g.dz[k])/g.dx[i];
         t.dw=mu(i-1,j,k,ec)*(g.dy[j]*g.dz[k])/g.dx[i-1];
@@ -153,7 +164,7 @@ struct Kernel {
     }
     Transport transport_v(int i,int j,int k) const {
         Transport t{};
-        const double ec=use_eps?.5*(ep(i,j-1,k)+ep(i,j,k)):1.;
+        const double ec=UniformEps?1.:.5*(ep(i,j-1,k)+ep(i,j,k));
         const double wl=.5*g.dy[j-1],wr=.5*g.dy[j];
         if (i>0) t.dw=std::fma(wr,diffusion_conductance_right(mu(i,j,k,ec),mu(i-1,j,k,ec),.5*g.dx[i],.5*g.dx[i-1]),wl*diffusion_conductance_left(mu(i,j-1,k,ec),mu(i-1,j-1,k,ec),.5*g.dx[i],.5*g.dx[i-1]))*g.dz[k];
         else {
@@ -183,7 +194,7 @@ struct Kernel {
     }
     Transport transport_w(int i,int j,int k) const {
         Transport t{};
-        const double ec=use_eps?.5*(ep(i,j,k-1)+ep(i,j,k)):1.;
+        const double ec=UniformEps?1.:.5*(ep(i,j,k-1)+ep(i,j,k));
         const double wl=.5*g.dz[k-1],wr=.5*g.dz[k];
         if (i>0) t.dw=std::fma(wr,diffusion_conductance_right(mu(i,j,k,ec),mu(i-1,j,k,ec),.5*g.dx[i],.5*g.dx[i-1]),wl*diffusion_conductance_left(mu(i,j,k-1,ec),mu(i-1,j,k-1,ec),.5*g.dx[i],.5*g.dx[i-1]))*g.dy[j];
         else {
@@ -365,6 +376,25 @@ struct Kernel {
         normalize_simple_momentum(r,3);return r;
     }
 };
+bool is_uniform_eps(ArrayView<const double> eps) {
+    if (eps.size <= 1) return true;
+    const double first = eps[0];
+    for (std::size_t i = 1; i < eps.size; ++i)
+        if (eps[i] != first) return false;
+    return true;
+}
+void run_predict(const GridView& g,const Simple3DMaterialView& m,const Simple3DBoundaryView& b,
+                 Simple3DStateView s,bool sou,bool uniform_eps,ArrayView<const unsigned char> open,
+                 double alpha,std::size_t sweeps,Simple3DOrdering order) {
+    if (uniform_eps) Kernel<true>(g,m,b,s,sou).predict(open,alpha,sweeps,order);
+    else Kernel<false>(g,m,b,s,sou).predict(open,alpha,sweeps,order);
+}
+SimpleMomentumResidual run_residual(const GridView& g,const Simple3DMaterialView& m,
+                                    const Simple3DBoundaryView& b,Simple3DStateView s,
+                                    bool sou,bool uniform_eps) {
+    if (uniform_eps) return Kernel<true>(g,m,b,s,sou).residual();
+    return Kernel<false>(g,m,b,s,sou).residual();
+}
 void nonfinite_result(Simple3DResult& r) {
     r.stop=SimpleStop::nonfinite;r.converged=false;r.post_closure_certified=false;
     r.legacy_residual=std::numeric_limits<double>::quiet_NaN();
@@ -396,11 +426,11 @@ void simple_3d_predictor(const GridView& g,ArrayView<const unsigned char> open,c
     if (!std::isfinite(alpha)||alpha<=0.||alpha>1.) throw std::invalid_argument("invalid SIMPLE velocity relaxation");
     if (!state_finite(m,s)) throw std::invalid_argument("nonfinite SIMPLE predictor input");
     positive(read(s.density),"density");positive(m.temperature,"temperature");
-    Kernel(g,m,b,s,sou).predict(open,alpha,sweeps,order);
+    run_predict(g,m,b,s,sou,is_uniform_eps(m.epsilon),open,alpha,sweeps,order);
 }
 SimpleMomentumResidual simple_3d_momentum_residual(const GridView& g,const Simple3DMaterialView& m,
     const Simple3DBoundaryView& b,Simple3DStateView s,bool sou) {
-    validate(g,m,b,s);return Kernel(g,m,b,s,sou).residual();
+    validate(g,m,b,s);return run_residual(g,m,b,s,sou,is_uniform_eps(m.epsilon));
 }
 
 struct Simple3DSolver::Impl {
@@ -411,12 +441,15 @@ struct Simple3DSolver::Impl {
         Simple3DControl control;
         SimpleF2Monitor monitor;
         Simple3DResult result;
+        bool uniform_eps;
         Active(const Simple3DMaterialView& m,const Simple3DBoundaryView& b,
             Simple3DStateView s,const Simple3DControl& c)
-            :material(m),boundary(b),state(s),control(c),monitor(velocities(s),c.convergence,10) {}
+            :material(m),boundary(b),state(s),control(c),monitor(velocities(s),c.convergence,10),
+             uniform_eps(is_uniform_eps(m.epsilon)) {}
         Active(const Simple3DMaterialView& m,const Simple3DBoundaryView& b,
             Simple3DStateView s,const Simple3DControl& c,const Simple3DRunState& saved)
-            :material(m),boundary(b),state(s),control(c),monitor(saved.convergence,c.convergence),result(saved.result) {}
+            :material(m),boundary(b),state(s),control(c),monitor(saved.convergence,c.convergence),result(saved.result),
+             uniform_eps(is_uniform_eps(m.epsilon)) {}
     };
     std::unique_ptr<Active> active;
     SimplePhase phase=SimplePhase::idle;
@@ -577,17 +610,17 @@ bool Simple3DSolver::Impl::step() {
     const auto& m=call.material;const auto& b=call.boundary;auto s=call.state;
     const auto& control=call.control;auto& result=call.result;
     auto& monitor=call.monitor;
-    Kernel kernel(g,m,b,s,control.second_order_upwind);
+    const bool ueps=call.uniform_eps;
     const SimpleBoundaryView velocity_boundary{read(s.inlet_velocity),{},impl.opening()};
     const auto audit=[&](bool final) {
         impl.rho_eps(impl.fresh_rho_eps,m,s);
-        return simple_mass_audit(3,g,velocities(s),{impl.fresh_rho_eps.data(),impl.fresh_rho_eps.size()},impl.excluded(final));
+        return detail::simple_mass_audit_unchecked(3,g,velocities(s),{impl.fresh_rho_eps.data(),impl.fresh_rho_eps.size()},impl.excluded(final));
     };
     const auto finish=[&](SimpleStop reason) {
         try { apply_simple_y_boundary(3,g,velocity_boundary,mutable_velocities(s),read(s.density),m.epsilon); }
         catch (const std::domain_error&) { nonfinite_result(result);return; }
         if (!state_finite(m,s)) { nonfinite_result(result);return; }
-        result.mass=audit(true);result.momentum=kernel.residual();result.post_closure_measured=true;
+        result.mass=audit(true);result.momentum=run_residual(g,m,b,s,control.second_order_upwind,ueps);result.post_closure_measured=true;
         if (!diagnostics_finite(result)) { nonfinite_result(result);return; }
         result.post_closure_certified=monitor.gates_hold(result.momentum.maximum,result.mass);
         result.stop=reason==SimpleStop::tol&&!result.post_closure_certified?SimpleStop::post_closure:reason;
@@ -597,11 +630,10 @@ bool Simple3DSolver::Impl::step() {
     const auto it=result.iterations+1;
     if (control.cancel&&control.cancel(control.context)) { result.stop=SimpleStop::cancelled;result.converged=false;return true; }
     result.iterations=it;impl.charged_iterations=it;impl.rho_eps(impl.old_rho_eps,m,s);
-    try { kernel.predict(impl.opening(),control.alpha_velocity,control.inner_sweeps,control.ordering); }
+    try { run_predict(g,m,b,s,control.second_order_upwind,ueps,impl.opening(),control.alpha_velocity,control.inner_sweeps,control.ordering); }
     catch (const std::domain_error&) { nonfinite_result(result);return true; }
-    if (!state_finite(m,s)) { nonfinite_result(result);return true; }
     const PressureSystem* system;
-    try { system=&impl.assembly.assemble(g,velocities(s),corrections(s),{impl.old_rho_eps.data(),impl.old_rho_eps.size()}); }
+    try { system=&impl.assembly.assemble_unchecked(g,velocities(s),corrections(s),{impl.old_rho_eps.data(),impl.old_rho_eps.size()}); }
     catch (const std::domain_error&) { nonfinite_result(result);return true; }
     PressureControl linear;linear.dimension=3;
     linear.relative_tolerance=control.adaptive_pressure_tolerance
@@ -611,22 +643,21 @@ bool Simple3DSolver::Impl::step() {
     result.linear=impl.pressure.solve(*system,linear);
     if (!result.linear.success) { result.stop=SimpleStop::pressure_failure;return true; }
     std::copy(result.linear.x.begin(),result.linear.x.end(),s.pressure_correction.data);result.linear.x.clear();
-    try { correct_simple_pressure(3,g,velocity_boundary,s.pressure,read(s.pressure_correction),mutable_velocities(s),
+    try { detail::correct_simple_pressure_unchecked(3,g,velocity_boundary,s.pressure,read(s.pressure_correction),mutable_velocities(s),
         corrections(s),read(s.density),m.epsilon,control.alpha_pressure); }
     catch (const std::domain_error&) { nonfinite_result(result);return true; }
     if (control.ideal_gas) {
-        if (!state_finite(m,s)) { nonfinite_result(result);return true; }
         impl.density(m,s,control);
+        if (!finite(s.density) || !finite(s.inlet_velocity)) { nonfinite_result(result);return true; }
     }
     result.pressure_clip_hits=impl.pressure_clip_hits;
-    if (!state_finite(m,s)) { nonfinite_result(result);return true; }
-    const auto legacy=simple_legacy_mass_residual(3,g,velocities(s),{impl.old_rho_eps.data(),impl.old_rho_eps.size()});
+    const auto legacy=detail::simple_legacy_mass_residual_unchecked(3,g,velocities(s),{impl.old_rho_eps.data(),impl.old_rho_eps.size()});
     result.legacy_residual=legacy.residual;result.legacy_reference=legacy.reference;
     impl.history.legacy.push_back(result.legacy_residual);
     if (control.progress&&(it==1||it%50==0)) control.progress(control.context,it,result.legacy_residual);
     const double delta=monitor.velocity_delta(velocities(s));
     const bool eval=monitor.should_evaluate_momentum(it,delta)||control.track_momentum;
-    if (eval) { result.momentum=kernel.residual();if (control.track_momentum) impl.history.momentum.push_back({it,result.momentum}); }
+    if (eval) { result.momentum=run_residual(g,m,b,s,control.second_order_upwind,ueps);if (control.track_momentum) impl.history.momentum.push_back({it,result.momentum}); }
     result.mass=audit(false);impl.history.local_mass.push_back(result.mass.local_residual);impl.history.global_mass.push_back(result.mass.global_residual);
     if (!std::isfinite(result.legacy_residual)||!std::isfinite(delta)||!std::isfinite(result.mass.local_residual)
         ||!std::isfinite(result.mass.global_residual)||!std::isfinite(result.mass.backflow_fraction)) { nonfinite_result(result);return true; }
