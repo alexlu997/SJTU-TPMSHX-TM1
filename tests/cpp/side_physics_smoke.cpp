@@ -177,8 +177,9 @@ int main() {
             const auto fluid=side?b:a;const auto& physics=selected[side];
             require(physics.energy==(co2 && !uses_co2_eos(fluid)?EnergyRelation::integral_cp_T:ordinary));
             require(physics.conductivity==(uses_co2_eos(fluid)?ConductivitySource::local_eos:ConductivitySource::outer_transport));
-            require(!physics.local_heat_transfer(false));
-            require(physics.local_heat_transfer(true)==uses_co2_eos(fluid));
+            require(physics.local_heat_transfer(false)==!uses_co2_eos(fluid));
+            require(physics.local_heat_transfer(true));
+            require(physics.current_flow_pressure_heat_transfer()==(fluid==Fluid::air));
         }
         if(co2) continue;
         spatial.geometry.asymmetric=true;

@@ -176,12 +176,12 @@ def test_gyroid_air_straight_calibration_runtime_endpoints_and_provenance():
     with warning_scope({}) as warnings:
         K, cF, meta = apply_correction("Gyroid", "air", 7., .6, 2., 3., endpoints)
     np.testing.assert_array_equal(K, [2., 2.])
-    np.testing.assert_array_equal(cF, 3. * np.full(2, 2.8475190))
+    np.testing.assert_array_equal(cF, 3. * np.full(2, 2.849716742132993))
     assert not meta["extrapolated"] and not list(warning_messages(warnings))
-    assert meta["campaign"] == "shanghai-air-straight-3d-20260401-v2"
+    assert meta["campaign"] == "shanghai-air-straight-3d-20260401-v3"
     assert meta["calibration"]["source"].endswith("experiment_20260401.xlsx")
-    assert meta["calibration"]["excel_rows"] == "4,6-8,10-12,14-16,18"
-    assert meta["calibration"]["cases"] == "2,4-6,8-10,12-14,16"
+    assert meta["calibration"]["excel_rows"] == "4:18"
+    assert meta["calibration"]["cases"] == "2-16"
     assert "External tap losses are unknown" in meta["calibration"]["accuracy_scope"]
     assert meta["calibration_velocity_window_mps"] == dict(zip(("min", "max"), endpoints))
     # The accepted swapped-channel campaign extends above the fit window.
@@ -368,7 +368,7 @@ def test_2d_and_3d_apply_the_same_coefficients_once():
 @pytest.mark.slow
 @pytest.mark.parametrize("tpms,water_sf,air_sf", [
     ("Diamond", 4.892779870412083, 1.8024228153853061),
-    ("Gyroid", 4.198913430360186, 2.8475190),
+    ("Gyroid", 4.143566571631879, 2.849716742132993),
 ])
 def test_water_air_2d_and_3d_use_separate_hx_coefficients_once(tpms, water_sf, air_sf):
 
@@ -417,7 +417,7 @@ def test_water_air_2d_and_3d_use_separate_hx_coefficients_once(tpms, water_sf, a
     for side in ("A", "B"):
         assert (m2[side]["applied_cF"] / m2[side]["base_cF"]
                 == pytest.approx(m2[side]["scale_F"]))
-        campaign = ("shanghai-air-straight-3d-20260401-v2"
+        campaign = ("shanghai-air-straight-3d-20260401-v3"
                     if tpms == "Gyroid" and side == "B" else "water-air-hx-7-6")
         assert m2[side]["campaign"] == m3[side]["campaign"] == campaign
     if tpms == "Gyroid":
@@ -470,8 +470,12 @@ def test_water_hx_quality_flags_and_frozen_candidates():
         assert row.n == n
         assert row.sF == pytest.approx(sF, rel=1e-12)
         assert row.rmsre == pytest.approx(rmsre, rel=1e-12)
-        assert row.status == "approved"
-        assert row.packaged_sF == pytest.approx(sF, rel=1e-12)
+        if topology == "Gyroid":
+            assert row.status == "historical_1d_reference"
+            assert np.isnan(row.packaged_sF)
+        else:
+            assert row.status == "approved"
+            assert row.packaged_sF == pytest.approx(sF, rel=1e-12)
         assert row.A_flow_m2 == pytest.approx(
             5.94e-4 if topology == "Diamond" else 6.50e-4)
 

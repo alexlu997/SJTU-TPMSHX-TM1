@@ -228,7 +228,7 @@ def _write_fake_batch(
         ds = {
             'A': {
                 'mode': cfg.df_mode,
-                'campaign': 'shanghai-air-straight-3d-20260401-v2' if cfg.df_mode == 'experimental' else 'water-sco2-cfd-fixed-v2',
+                'campaign': 'shanghai-air-straight-3d-20260401-v3' if cfg.df_mode == 'experimental' else 'water-sco2-cfd-fixed-v2',
                 'scope': 'HX-effective' if cfg.df_mode == 'experimental' else 'CFD-smooth-wall',
             },
             'B': {

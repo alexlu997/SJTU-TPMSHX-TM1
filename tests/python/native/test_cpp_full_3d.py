@@ -232,8 +232,9 @@ def test_public_case_fields_native_ledgers_and_postprocess(native_path, pair):
     for label, fluid in zip('AB', pair.split('-')):
         hv = [r for r in samples if r['side'] == label and r['stage'] == 'thermal_hv' and r['quantity'] == 'conductivity']
         assert len(hv) == 1 and hv[0]['outer_index'] == actual.run_status['outer_index']
-        assert hv[0]['pressure'] == 'inlet'
-        assert hv[0]['temperature'] == ('previous_thermal_or_seed' if fluid == 'sco2' else 'inlet')
+        assert hv[0]['pressure'] == ('current_flow' if fluid == 'air' else 'inlet')
+        assert hv[0]['temperature'] == 'previous_thermal_or_seed'
+        assert hv[0]['operation'] == 'local_evaluation'
     assert actual.metadata['input_resolution']['source'] == 'CaseData.parameters'
     assert actual.metadata['execution_record']['property_sampling']['version'] == 'full_sampling_v1'
 

@@ -608,7 +608,7 @@ def test_layer_a_scalar_sf_sensitivity_dual_side_scales_and_reload(tmp_path):
     _, _, pol_base_strict = _audit_policy(load_result(base_path), allow_transfer=False)
     assert pol_base_strict['formal_eligible'] is False and pol_base_strict['exploration_eligible'] is False
 
-    # Volume-weighted mean L and explicit dual-side scalar scale_F (air Rule C at L_vol_mean + water 4.19891343).
+    # Volume-weighted mean L and explicit dual-side scalar scale_F (air Rule C at L_vol_mean + water 4.14356657).
     dx, dy, dz = base_case.grid['dx'], base_case.grid['dy'], base_case.grid['dz']
     vol = dx[:, None, None] * dy[None, :, None] * dz[None, None, :]
     l_vol_mean = float(np.sum(base_case.design_fields['L_field_m'] * 1e3 * vol) / np.sum(vol))

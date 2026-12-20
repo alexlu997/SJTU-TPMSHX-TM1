@@ -127,8 +127,10 @@ def _summary_for(
 def test_pr525_rule_c_hookup_no_copied_table_values_and_single_gyroid_basis():
     """Gyroid air experimental box uses PR 525 rule C natively with one HX-effective key."""
     src = Path(ps.__file__).resolve().read_text(encoding='utf-8')
+    assert '2.849716' not in src
     assert '2.847519' not in src
     assert '2.0465' not in src
+    assert '1.3924' not in src
     assert '1.3914' not in src
     assert not re.search(r'2\.5951|2\.6654|2\.7426|1\.4331|1\.4103|1\.3503', src)
 
@@ -149,7 +151,7 @@ def test_pr525_rule_c_hookup_no_copied_table_values_and_single_gyroid_basis():
     assert space.drag_basis['consistent'] is True
     for side in ('A', 'B'):
         assert space.drag_basis['sides'][side]['scope'] == 'HX-effective'
-        assert space.drag_basis['sides'][side]['campaign'] == 'shanghai-air-straight-3d-20260401-v2'
+        assert space.drag_basis['sides'][side]['campaign'] == 'shanghai-air-straight-3d-20260401-v3'
         assert space.drag_basis['sides'][side]['geometry_transfer_possible'] is True
 
 
@@ -189,8 +191,8 @@ def test_rejection_across_different_real_drag_rules_and_nonzero_offset():
             'B': {'mode': 'cfd_smooth', 'campaign': 'water-sco2-cfd-fixed-v2', 'scope': 'CFD-smooth-wall'},
         }},
         {'drag_sources': {
-            'A': {'mode': 'experimental', 'campaign': 'shanghai-air-straight-3d-20260401-v2', 'scope': 'HX-effective'},
-            'B': {'mode': 'experimental', 'campaign': 'shanghai-air-straight-3d-20260401-v2', 'scope': 'HX-effective'},
+            'A': {'mode': 'experimental', 'campaign': 'shanghai-air-straight-3d-20260401-v3', 'scope': 'HX-effective'},
+            'B': {'mode': 'experimental', 'campaign': 'shanghai-air-straight-3d-20260401-v3', 'scope': 'HX-effective'},
         }},
     ])
     assert consistency['consistent'] is False
@@ -559,12 +561,12 @@ def test_multi_condition_retains_full_eligibility_scope_and_df_application_befor
     assert row_fail['status'] == 'failed'
     assert row_fail['failure_kind'] == 'choked_flow'
     assert row_fail['df_mode'] == 'experimental'
-    assert row_fail['df_application']['A']['campaign'] == 'shanghai-air-straight-3d-20260401-v2'
+    assert row_fail['df_application']['A']['campaign'] == 'shanghai-air-straight-3d-20260401-v3'
     assert row_fail['df_application']['A']['geometry_application'] == 'gyroid-air-geometry-transfer'
     assert row_fail['drag_sources']['A']['scope'] == 'HX-effective'
     assert row_fail['eligibility']['formal_eligible'] is False
     assert row_fail['eligibility']['exploration_eligible'] is False
-    assert row_fail['eligibility']['drag_sources']['A']['campaign'] == 'shanghai-air-straight-3d-20260401-v2'
+    assert row_fail['eligibility']['drag_sources']['A']['campaign'] == 'shanghai-air-straight-3d-20260401-v3'
     assert row_fail['scope']['experimental_validation'] == 'not_established'
     assert row_fail['resolved_inlet_u_mps']['A'] > 0.0
 
@@ -721,7 +723,7 @@ def test_multi_condition_retains_full_eligibility_scope_and_df_application_befor
     )
     assert res_ok['status'] == 'completed'
     summary = res_ok['summaries']['C1']
-    assert summary['df_application']['A']['campaign'] == 'shanghai-air-straight-3d-20260401-v2'
+    assert summary['df_application']['A']['campaign'] == 'shanghai-air-straight-3d-20260401-v3'
     assert summary['eligibility']['formal_eligible'] is False
     assert summary['eligibility']['exploration_eligible'] is True
     assert 'air_geometry_transfer' in summary['eligibility']['exceptions_used']
@@ -750,7 +752,7 @@ def test_multi_condition_retains_full_eligibility_scope_and_df_application_befor
     row_rej = saved_rej['conditions'][0]
     assert row_rej['status'] == 'failed'
     assert row_rej['failure_kind'] == 'applicability'
-    assert row_rej['df_application']['A']['campaign'] == 'shanghai-air-straight-3d-20260401-v2'
+    assert row_rej['df_application']['A']['campaign'] == 'shanghai-air-straight-3d-20260401-v3'
     assert row_rej['eligibility']['formal_eligible'] is False
     assert row_rej['eligibility']['exploration_eligible'] is False
     assert row_rej['eligibility']['drag_sources']['A']['scope'] == 'HX-effective'
@@ -1166,7 +1168,7 @@ def test_r1_04_per_side_drag_sources_consistent_for_co2_and_real_prepared_cross_
     row_smooth = res_smooth['conditions'][0]
     row_exp = res_exp['conditions'][0]
     assert known_side_source_key(row_smooth['drag_sources']['A']) == ('cfd_smooth', 'water-sco2-cfd-fixed-v2', 'CFD-smooth-wall')
-    assert known_side_source_key(row_exp['drag_sources']['A']) == ('experimental', 'shanghai-air-straight-3d-20260401-v2', 'HX-effective')
+    assert known_side_source_key(row_exp['drag_sources']['A']) == ('experimental', 'shanghai-air-straight-3d-20260401-v3', 'HX-effective')
     consistency = ps.check_study_drag_basis_consistency([row_smooth, row_exp])
     assert consistency['consistent'] is False
 

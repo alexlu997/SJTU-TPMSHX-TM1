@@ -173,7 +173,7 @@ Former D/G=1.77/1.07 and anchored γ≈1.809/1.130 stay only to interpret histor
 
 ## Shanghai Gyroid air resistance calibration
 
-At `7/0.6 mm`, experimental mode uses `sF = 2.8475190` for air. The resource version is `shanghai-air-straight-3d-20260401-v2`. It uses the April 1 straight-air measurements to estimate core drag. The water factor is `4.198913430360186` from straight-water measurements. Both factors multiply the inertial coefficient of the CFD model. For air, `cF0 = 199.05002405781562 m⁻¹` gives `cF = 566.7987254550872 m⁻¹`. The permeability is `K0 = 5.370404288696783e-8 m²`. Both Nu multipliers are one.
+At `7/0.6 mm`, experimental mode uses `sF = 2.849716742132993` for air (`shanghai-air-straight-3d-20260401-v3`) and `sF = 4.143566571631879` for water. Both factors come from coupled 3D local-property-`H` straight-flow fits on the 92 × 14 × 10 grid: 15 April 1 straight-air cases (`G2–G16`, tap drop `>= 2000 Pa`) and 11 April 7 straight-water cases (`G6–G16`, `u >= 0.10 m/s`). Both factors multiply the inertial coefficient of the CFD model. For air, `cF0 = 199.05002405781562 m⁻¹` gives `cF = 567.2361860795322 m⁻¹`. The permeability is `K0 = 5.370404288696783e-8 m²`. Both Nu multipliers are one. In full 3D solves, air and water evaluate volumetric heat-transfer properties locally on each cell (`T` from the previous outer iteration or initial seed; air density uses local absolute static pressure `P / (R_air * T)` with fixed `Pr = 0.72`; water uses local `T` for `rho`, `mu`, `k`, and `Pr`).
 
 | Shanghai experiment | Straight flow along +x | Flow through staggered openings along −y |
 | --- | --- | --- |
@@ -182,9 +182,9 @@ At `7/0.6 mm`, experimental mode uses `sF = 2.8475190` for air. The resource ver
 
 The solver reports the static pressure drop between the core inlet and outlet. The test rig has taps on the external pipes. The straight-channel fit can absorb part of the unknown external loss. For the staggered paths, the predicted core pressure drop is normally lower than the measured pressure drop. The difference alone cannot identify pipe or manifold loss. Install pressure taps at both core faces. Keep the external taps to measure the pressure drop between each core face and its external tap.
 
-The source is `Sheet1` in the local April 1 Shanghai Gyroid water-air workbook. The coupled 3D solver used a port-refined 92 × 14 × 10 grid. It used recorded mass flows (air F×K/I and water H×L/J), inlet temperatures (AC and Y), and absolute inlet pressures (AE and AA plus 101325 Pa). The air reference was the tap difference AE − AF. The pressure fit minimized the mean squared relative error for each side with fixed permeability and Nu. The released air factor comes from that two-factor fit. The released water factor comes from its separate straight-channel calibration.
+The source is `Sheet1` in the local April 1 and April 7 Shanghai Gyroid water-air workbooks. The coupled 3D solver used a port-refined 92 × 14 × 10 grid with local-property `H`. It used recorded mass flows (air F×K/I and water H×L/J), inlet temperatures (AC and Y), and absolute inlet pressures (AE and AA plus 101325 Pa). The air reference was the tap difference AE − AF. Each side's straight-flow pressure fit minimized the mean squared relative error with fixed permeability and Nu.
 
-The 11 air groups above the 2000 Pa development threshold were G2, G4–G6, G8–G10, G12–G14 and G16. G1 was below the threshold. G3, G7, G11 and G15 formed the retrospective holdout. April 7 was a separate transfer check. The one-dimensional air fit in `fit_experimental_effective` reproduces the earlier reference.
+The 15 straight-air groups above the 2000 Pa threshold were G2–G16 (G1 was below the threshold), and the 11 straight-water groups with `u >= 0.10 m/s` were April 7 G6–G16. The one-dimensional fits in `fit_experimental_effective` remain historical references for Gyroid air and water.
 
 | Quantity | Range |
 | --- | --- |
@@ -194,7 +194,7 @@ The 11 air groups above the 2000 Pa development threshold were G2, G4–G6, G8�
 | Straight-air fit, inlet temperature and absolute pressure | 370.66–439.44 K and 106.92–304.75 kPa |
 | Approved air computation window | 3.912822900405603–24.549241742563378 m/s (April 7 G14, measured flow) |
 
-The solver uses an absolute tolerance of 1e-12 m/s at both ends of the runtime calibration and application windows. Inside the application window, the solver keeps the factor. If the inlet speed is outside the calibration window by more than this tolerance, the solver records an extrapolation notice. The result records contain the air factor, its version, fit members, velocity limits and pressure reference. The scope label `HX-effective` identifies the source as a whole-exchanger test. Other rigs, fluid pairs and meter-scale cores require independent measurements. For air and water at `7/0.6 mm` (`delta = 0`), experimental mode transfers the same HX factors to other core sizes and to custom or unknown port layouts, recording separate `size_transfer` and `port_transfer` flags with the note `"core drag only, no manifold loss, no physical validation at this size or port layout"`. For water at other Gyroid or Diamond geometries, experimental mode transfers that topology's water HX factor (`4.198913430360186` Gyroid, `4.892779870412083` Diamond) with `geometry_extrapolation = True` and the note `"geometry transfer of drag calibration (water, single geometry source)"`. Every transfer or velocity-extrapolation flag sets strict `design_eligible = False` in `native/postprocess/result_stage.cpp` and keeps `experimental_validation = not_established`. For water, the source fit starts at 0.10 m/s. The warning at this limit uses the same tolerance. Smooth CFD uses the original CFD coefficients.
+The solver uses an absolute tolerance of 1e-12 m/s at both ends of the runtime calibration and application windows. Inside the application window, the solver keeps the factor. If the inlet speed is outside the calibration window by more than this tolerance, the solver records an extrapolation notice. The result records contain the air factor, its version, fit members, velocity limits and pressure reference. The scope label `HX-effective` identifies the source as a whole-exchanger test. Other rigs, fluid pairs and meter-scale cores require independent measurements. For air and water at `7/0.6 mm` (`delta = 0`), experimental mode transfers the same HX factors to other core sizes and to custom or unknown port layouts, recording separate `size_transfer` and `port_transfer` flags with the note `"core drag only, no manifold loss, no physical validation at this size or port layout"`. For water at other Gyroid or Diamond geometries, experimental mode transfers that topology's water HX factor (`4.143566571631879` Gyroid, `4.892779870412083` Diamond) with `geometry_extrapolation = True` and the note `"geometry transfer of drag calibration (water, single geometry source)"`. Every transfer or velocity-extrapolation flag sets strict `design_eligible = False` in `native/postprocess/result_stage.cpp` and keeps `experimental_validation = not_established`. For water, the source fit starts at 0.10 m/s. The warning at this limit uses the same tolerance. Smooth CFD uses the original CFD coefficients.
 
 ### ASSUMP-AIR-SF-GEOM-TRANSFER
 
@@ -210,13 +210,13 @@ For uniform Gyroid air cells in experimental HX designs, use cell length `L` and
 Let `table` use the existing linear interpolation in each axis of the air specimen table.
 
 ```text
-R = sF_HX_air(7, 0.6) / table(7, 0.5) = 2.8475190 / 2.046507232515832 ≈ 1.391404318
+R = sF_HX_air(7, 0.6) / table(7, 0.5) = 2.849716742132993 / 2.046507232515832 ≈ 1.392478217
 sF_air(L, t) = table(clamp(L, 6, 8), clamp(t, 0.3, 0.5)) * R
 ```
 
 Clamp each input to the nearest table limit before interpolation. This keeps the factor continuous at each edge.
 Use the exact HX value at `7/0.6`. Apply the ratio inside the table too.
-For example, the factors at `6/0.4` and `8/0.4` are about `3.708739` and `1.962431`.
+For example, the factors at `6/0.4` and `8/0.4` are about `3.711601` and `1.963946`.
 Quick Design sizing, forward calculations and full preparation multiply only `cF` by this factor.
 The GUI inlet preview and `model.tpms_point` use the same HX factor and speed limits.
 The fixed CFD grid and the HX speed limits still apply.

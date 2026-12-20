@@ -551,23 +551,84 @@ def corner_heat_share(field, side, checks, volume):
         ('uc' + side, 'vc' + side, 'wc' + side, 'h_v' + side, 'Ts', 'T' + side.lower()))
     if any(a.shape != volume.shape or not np.isfinite(a).all() for a in (u, v, w, hv, ts, tf)):
         raise ValueError(f'{side}: missing or invalid final fields')
-    props = parameters['prepared']['properties'][side]
-    rho, mu, k, cp = (props[key] for key in ('rho', 'mu', 'k', 'cp'))
-    if not all(isfinite(value) and value > 0 for value in (rho, mu, k, cp)):
-        raise ValueError(f'{side}: invalid inlet properties')
-    re = rho * (np.sqrt(u*u + v*v + w*w) + 1e-12) * diameter / mu
-    below = re < lower
-    if (not np.isfinite(re).all() or np.count_nonzero(below) != raw['low']
-            or np.count_nonzero(re > upper) != raw['high']
-            or not np.allclose([re.min(), re.max()], [raw['minimum'][0], raw['maximum'][0]],
-                               rtol=1e-12, atol=0.)):
+    model_params = load_model_parameters()
+    p_in = parameters.get('P_in' + side)
+    if fluid == 'air':
+        p_abs = np.asarray(data['P_thermal_' + side])
+        if p_abs.shape != volume.shape or not np.all(np.isfinite(p_abs) & (p_abs > 0)):
+            raise ValueError(f'{side}: missing or invalid local air pressure field')
+    else:
+        p_abs = float(p_in) if p_in is not None else float(model_params['constants']['standard_pressure_pa'])
+    speed = np.sqrt(u * u + v * v + w * w) + 1e-12
+    fluid_model = get(fluid)
+    r_air = float(model_params['envelope']['r_air_default'])
+    pr_air = float(model_params['nu']['pr_air'])
+    laminar_floor = float(model_params['nu']['laminar_floor'])
+
+    def _eval_local_re_hv(temp_field):
+        if not np.all(np.isfinite(temp_field) & (temp_field > 0)):
+            raise ValueError(f'{side}: nonpositive temperature during local h_v reconstruction')
+        with warning_scope({}), cache_warning_records(None):
+            mu_loc = np.asarray(fluid_model.mu(temp_field, p_abs), dtype=float)
+            k_loc = np.asarray(fluid_model.k(temp_field, p_abs), dtype=float)
+            if fluid == 'air':
+                rho_loc = p_abs / (r_air * temp_field)
+                pr_loc = pr_air
+            else:
+                rho_loc = np.asarray(fluid_model.rho(temp_field, p_abs), dtype=float)
+                cp_loc = np.asarray(fluid_model.cp(temp_field, p_abs), dtype=float)
+                pr_loc = cp_loc * mu_loc / k_loc
+            re_loc = rho_loc * speed * diameter / mu_loc
+            nu_loc = fluid_model.nu(topology, np.maximum(re_loc, 1.), None, length * 1000., diameter * 1000., pr_loc)
+        hv_loc = area * (np.maximum(nu_loc, laminar_floor) * k_loc / diameter)
+        return re_loc, hv_loc
+
+    diag = field.metadata.get('diagnostics') if isinstance(field.metadata, Mapping) else None
+    conv_detail = diag.get('convergence_detail') if isinstance(diag, Mapping) else None
+    outer_dt_seq = (
+        conv_detail.get('outer_dT') if isinstance(conv_detail, Mapping) else None
+    ) or (diag.get('outer_dT') if isinstance(diag, Mapping) else None)
+    dt_bound = 0.0
+    if isinstance(outer_dt_seq, (list, tuple)) and outer_dt_seq:
+        last_entry = outer_dt_seq[-1]
+        if isinstance(last_entry, Mapping):
+            raw_dt = last_entry.get('T' + side.lower())
+        else:
+            raw_dt = last_entry
+        last_dt = _finite_real_number(raw_dt)
+        if last_dt is None or last_dt < 0.0:
+            raise ValueError(f'{side}: invalid outer_dT diagnostic')
+        outer_tol = _finite_real_number((parameters.get('prepared') or {}).get('outer_tol'))
+        max_allowed_dt = outer_tol if (outer_tol is not None and outer_tol > 0.0) else float(model_params['native_controls']['outer_tol_K'])
+        dt_bound = min(last_dt, max_allowed_dt)
+
+    re_mid, hv_mid = _eval_local_re_hv(tf)
+    if dt_bound > 0.0:
+        re_lo, hv_lo = _eval_local_re_hv(tf - dt_bound)
+        re_hi, hv_hi = _eval_local_re_hv(tf + dt_bound)
+        re_min_c = np.minimum(np.minimum(re_lo, re_hi), re_mid) * (1.0 - 1e-12)
+        re_max_c = np.maximum(np.maximum(re_lo, re_hi), re_mid) * (1.0 + 1e-12)
+        hv_min_c = np.minimum(np.minimum(hv_lo, hv_hi), hv_mid) * (1.0 - 1e-12)
+        hv_max_c = np.maximum(np.maximum(hv_lo, hv_hi), hv_mid) * (1.0 + 1e-12)
+    else:
+        re_min_c = re_mid * (1.0 - 1e-12)
+        re_max_c = re_mid * (1.0 + 1e-12)
+        hv_min_c = hv_mid * (1.0 - 1e-12)
+        hv_max_c = hv_mid * (1.0 + 1e-12)
+
+    low_min = int(np.count_nonzero(re_max_c < lower))
+    low_max = int(np.count_nonzero(re_min_c < lower))
+    high_min = int(np.count_nonzero(re_min_c > upper))
+    high_max = int(np.count_nonzero(re_max_c > upper))
+    if (not np.isfinite(re_mid).all()
+            or not (low_min <= raw['low'] <= low_max)
+            or not (high_min <= raw['high'] <= high_max)
+            or not (float(re_min_c.min()) <= raw['minimum'][0] <= float(re_max_c.min()))
+            or not (float(re_min_c.max()) <= raw['maximum'][0] <= float(re_max_c.max()))):
         raise ValueError(f'{side}: reconstructed Re differs from final nu_raw')
-    # The check reads saved evidence. Discard notices from the repeated correlation call.
-    with warning_scope({}), cache_warning_records(None):
-        nu = get(fluid).nu(topology, np.maximum(re, 1.), None, length * 1000., diameter * 1000., cp * mu / k)
-    expected = area * (np.maximum(nu, load_model_parameters()['nu']['laminar_floor']) * k / diameter)
-    if not np.allclose(hv, expected, rtol=1e-12, atol=0.) or not np.all(hv > 0):
+    if not np.all(hv > 0) or not np.all((hv >= hv_min_c) & (hv <= hv_max_c)):
         raise ValueError(f'{side}: saved h_v differs from the final Nu Re sample')
+    below = re_min_c < lower
     heat = np.abs(hv * (ts - tf) * volume)
     total = float(np.sum(heat))
     if not isfinite(total) or total <= 0:
@@ -576,7 +637,7 @@ def corner_heat_share(field, side, checks, volume):
     share = min(1.0, float(np.sum(heat[below])) / total)
     return dict(fluid=fluid, re_lower=lower, re_min=raw['minimum'][0], re_max=raw['maximum'][0],
                 cells_below=raw['low'], cells=raw['size'], heat_share=share,
-                hv_max_relative_error=float(np.max(np.abs(hv - expected) / hv)))
+                hv_max_relative_error=float(np.max(np.abs(hv - hv_mid) / hv)))
 
 
 def _finite_real_number(value: object) -> float | None:

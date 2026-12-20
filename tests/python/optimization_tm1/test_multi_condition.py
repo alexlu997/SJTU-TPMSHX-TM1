@@ -211,6 +211,8 @@ def test_nu_re_acceptance_keeps_all_other_gates(damage):
 def _corner_sample(monkeypatch, *, high_air=False, high_water=False, low_inlet=False, pair=('air', 'water'), spatial=False):
     """Three cells have unequal volumes and heat exchange in opposite directions."""
     from types import SimpleNamespace
+    from tm1.model_configs.model_parameters import load_model_parameters
+    from tm1.physical_models.fluid_props import get
 
     shape = (3, 1, 1)
     grid = dict(dimension=3, dx=np.array([1., 2., 3.]), dy=np.ones(1), dz=np.ones(1))
@@ -219,25 +221,78 @@ def _corner_sample(monkeypatch, *, high_air=False, high_water=False, low_inlet=F
         diameter = np.array([.6, .9, 1.2]).reshape(shape)
         area = np.array([.8, 1.1, 1.4]).reshape(shape)
         length = np.array([.9, 1.6, 1.3]).reshape(shape)
+    model_params = load_model_parameters()
+    r_air = float(model_params['envelope']['r_air_default'])
+    pr_air = float(model_params['nu']['pr_air'])
+    p_std = float(model_params['constants']['standard_pressure_pa'])
     params = dict(tpms_type='Gyroid', fluid_type_A=pair[0], fluid_type_B=pair[1], continuous_field=spatial,
+                  P_inA=p_std, P_inB=p_std,
                   thermal_geometry={('fields' if spatial else 'uniform'): dict(D_h=diameter, A_0=area)},
                   prepared=dict(properties={s: dict(rho=1., mu=1., k=1., cp=1.) for s in 'AB'}))
-    field = SimpleNamespace(grid=grid, fields={'Ts': np.zeros(shape)},
+    ts = np.full(shape, 320., dtype=float)
+    field = SimpleNamespace(grid=grid, fields={'Ts': ts},
                             metadata=dict(parameters=params, design_fields=dict(L_field_m=length)))
     checks = dict(inlet=[], final=[])
     for side, fluid in zip('AB', pair):
         bounds, allowed = ([400., 16000.], [360., 17600.]) if fluid == 'air' else ([90., 51000.], [81., 56100.])
         re = np.array(([500., 18000. if high_air else 800., 1000.] if fluid == 'air' else
                        [12., 85., 56500. if high_water else 110.])).reshape(shape)
-        # Use the specified Gyroid fits directly, independent of the production evaluator.
-        nu = (1.28 * .126 * .72**(1/3) * re**.7898 * (diameter / length)**.2409
-              if fluid == 'air' else .3941 * re**.6435)
-        hv = np.maximum(nu, 4.36) * area / diameter
+        # Pick positive local temperatures so local properties are well-defined and finite.
+        t_local = np.array([310., 330., 300.] if fluid == 'water' else [340., 350., 360.]).reshape(shape)
+        p_local = np.full(shape, 120000. if fluid == 'air' else p_std, dtype=float)
+        if fluid == 'air':
+            field.fields['P_thermal_' + side] = p_local
+        fl_model = get(fluid)
+        mu_loc = np.asarray(fl_model.mu(t_local, p_local), dtype=float)
+        k_loc = np.asarray(fl_model.k(t_local, p_local), dtype=float)
+        if fluid == 'air':
+            rho_loc = p_local / (r_air * t_local)
+            pr_loc = pr_air
+            nu = 1.28 * .126 * pr_loc**(1/3) * re**.7898 * (diameter / length)**.2409
+        else:
+            rho_loc = np.asarray(fl_model.rho(t_local, p_local), dtype=float)
+            cp_loc = float(fl_model.cp(t_local, p_local))
+            pr_loc = cp_loc * mu_loc / k_loc
+            nu = .3941 * re**.6435 * pr_loc**(1/3)
+        hv = np.maximum(nu, 4.36) * k_loc * area / diameter
         for axis in 'uvw':
-            field.fields[axis + 'c' + side] = re / diameter - 1e-12 if axis == 'u' else np.zeros(shape)
+            field.fields[axis + 'c' + side] = re * mu_loc / (rho_loc * diameter) - 1e-12 if axis == 'u' else np.zeros(shape)
         field.fields['h_v' + side] = hv
-        # The three unsigned cell heats are 1, 2 and 97. Only the first two are below Re 90.
-        field.fields['T' + side.lower()] = np.array([-1., 1., -97./3]).reshape(shape) / hv
+        # Scale Ts - Tf by setting Ts = t_local + target_heat / (hv * vol) would alter Ts across sides,
+        # so keep fixed t_local with exact signed cell heats [1, -2, 97] by adjusting cell widths? Instead,
+        # choose Ts=320 and set t_local slightly around 320 via fixed-point? Simpler: solve exact t_local?
+        # Wait: cell volumes are [1, 2, 3]. For |hv * (Ts - Tf) * V| = [1, 2, 97]:
+        # set Ts - Tf = [1/1, -2/2, 97/3] / hv (note hv is O(1e-1..1e0) -> huge dT if hv small, or rescale area!).
+        # Actually with diameter~1 m, k_loc~0.6 (water), hv ~ 2..20, so dT = [1, -1, 32.3]/hv is only ~0.05..15 K around 320 K!
+        # Re-evaluate at the exact resulting t_local? We can iterate 10 fixed-point steps so t_local and hv are self-consistent!
+        target_q_per_v = np.array([1., -1., 97. / 3.]).reshape(shape)
+        for _ in range(15):
+            mu_loc = np.asarray(fl_model.mu(t_local, p_local), dtype=float)
+            k_loc = np.asarray(fl_model.k(t_local, p_local), dtype=float)
+            if fluid == 'air':
+                rho_loc = p_local / (r_air * t_local)
+                nu = 1.28 * .126 * pr_air**(1/3) * re**.7898 * (diameter / length)**.2409
+            else:
+                rho_loc = np.asarray(fl_model.rho(t_local, p_local), dtype=float)
+                cp_loc = float(fl_model.cp(t_local, p_local))
+                nu = .3941 * re**.6435 * (cp_loc * mu_loc / k_loc)**(1/3)
+            hv = np.maximum(nu, 4.36) * k_loc * area / diameter
+            # Rescale target_q_per_v by 1e-2 so dT stays tiny (< 0.5 K) while ratios [1, 2, 97] remain exact!
+            t_local = ts - (target_q_per_v * 1e-2) / hv
+        mu_loc = np.asarray(fl_model.mu(t_local, p_local), dtype=float)
+        k_loc = np.asarray(fl_model.k(t_local, p_local), dtype=float)
+        if fluid == 'air':
+            rho_loc = p_local / (r_air * t_local)
+            nu = 1.28 * .126 * pr_air**(1/3) * re**.7898 * (diameter / length)**.2409
+        else:
+            rho_loc = np.asarray(fl_model.rho(t_local, p_local), dtype=float)
+            cp_loc = float(fl_model.cp(t_local, p_local))
+            nu = .3941 * re**.6435 * (cp_loc * mu_loc / k_loc)**(1/3)
+        hv = np.maximum(nu, 4.36) * k_loc * area / diameter
+        for axis in 'uvw':
+            field.fields[axis + 'c' + side] = re * mu_loc / (rho_loc * diameter) - 1e-12 if axis == 'u' else np.zeros(shape)
+        field.fields['h_v' + side] = hv
+        field.fields['T' + side.lower()] = t_local
         inlet_re = 54. if low_inlet and fluid == 'water' else 500.
         sample = dict(side=side, quantity='Re', constraint='parameter', bounds=bounds,
                       allowed_bounds=allowed, nonfinite=0, captured=True)
@@ -365,27 +420,25 @@ def test_corner_heat_share_clamps_pairwise_sum_1ulp_overshoot_and_keeps_guards()
     dz = np.full(shape[2], 0.002, dtype=np.float64)
     volume = dx[:, None, None] * dy[None, :, None] * dz[None, None, :]
 
-    rho, mu, k, cp = 996.0, 8.5e-4, 0.61, 4180.0
     d_h = 0.004
     a_0 = 800.0
     l_cell_m = 0.007
     lower_w, upper_w = nu_re_window('water')
     lower_a, upper_a = nu_re_window('air')
+    model_params = load_model_parameters()
+    r_air = float(model_params['envelope']['r_air_default'])
+    pr_air = float(model_params['nu']['pr_air'])
+    laminar_floor = float(model_params['nu']['laminar_floor'])
+    p_std = float(model_params['constants']['standard_pressure_pa'])
 
-    # Find deterministic seed that reproduces raw ratio > 1.0.
+    # Find deterministic seed that reproduces raw ratio > 1.0 using local water properties at Tb.
     rng = np.random.default_rng(42)
-    u_b = np.full(shape, 0.005, dtype=np.float64)  # Re ~ 23.4 < 90
     v_b = np.zeros(shape, dtype=np.float64)
     w_b = np.zeros(shape, dtype=np.float64)
     ts = np.full(shape, 320.0, dtype=np.float64)
-
-    u_hi = 0.05  # Re ~ 234 >= 90
-    re_low = rho * (0.005 + 1e-12) * d_h / mu
-    re_hi = rho * (u_hi + 1e-12) * d_h / mu
-    nu_low = float(get('water').nu('Gyroid', np.array([re_low]), None, l_cell_m * 1000.0, d_h * 1000.0, cp * mu / k)[0])
-    hv_low = a_0 * max(nu_low, load_model_parameters()['nu']['laminar_floor']) * k / d_h
-    nu_hi = float(get('water').nu('Gyroid', np.array([re_hi]), None, l_cell_m * 1000.0, d_h * 1000.0, cp * mu / k)[0])
-    hv_hi = a_0 * max(nu_hi, load_model_parameters()['nu']['laminar_floor']) * k / d_h
+    u_lo = 0.005  # Re ~ 23 < 90
+    u_hi = 0.05   # Re ~ 234 >= 90
+    water_model = get('water')
 
     found = False
     for _ in range(200):
@@ -397,7 +450,14 @@ def test_corner_heat_share_clamps_pairwise_sum_1ulp_overshoot_and_keeps_guards()
         # Evaluate overshoot on the stored Ts - Tb field (after IEEE-754 subtraction rounding).
         tb_flat = 320.0 - raw_dt
         stored_dt = 320.0 - tb_flat
-        hv_flat = np.where(below_flat, hv_low, hv_hi)
+        u_flat = np.where(below_flat, u_lo, u_hi)
+        rho_w = np.asarray(water_model.rho(tb_flat, p_std), dtype=float)
+        mu_w = np.asarray(water_model.mu(tb_flat, p_std), dtype=float)
+        k_w = np.asarray(water_model.k(tb_flat, p_std), dtype=float)
+        cp_w = np.asarray(water_model.cp(tb_flat, p_std), dtype=float)
+        re_w = rho_w * (u_flat + 1e-12) * d_h / mu_w
+        nu_w = water_model.nu('Gyroid', np.maximum(re_w, 1.0), None, l_cell_m * 1000.0, d_h * 1000.0, cp_w * mu_w / k_w)
+        hv_flat = a_0 * np.maximum(nu_w, laminar_floor) * k_w / d_h
         heat_flat = np.abs(hv_flat * stored_dt * volume.ravel())
         raw_ratio = float(np.sum(heat_flat[below_flat])) / float(np.sum(heat_flat))
         if raw_ratio > 1.0:
@@ -406,21 +466,26 @@ def test_corner_heat_share_clamps_pairwise_sum_1ulp_overshoot_and_keeps_guards()
     assert found, 'test failed to reproduce NumPy pairwise-sum 1-ULP overshoot on stored Ts - Tb'
 
     below_3d = below_flat.reshape(shape)
-    u_b = np.where(below_3d, 0.005, u_hi)
-    hv_b = np.where(below_3d, hv_low, hv_hi)
+    u_b = u_flat.reshape(shape)
+    hv_b = hv_flat.reshape(shape)
     tb = tb_flat.reshape(shape)
+    re_b_arr = re_w.reshape(shape)
     heat_stored = np.abs(hv_b * (ts - tb) * volume)
     assert float(np.sum(heat_stored[below_3d])) / float(np.sum(heat_stored)) > 1.0
 
-    # Side A: air fully within [400, 17600] (no low-Re cells).
-    rho_a, mu_a, k_a, cp_a = 1.1, 2.0e-5, 0.03, 1010.0
-    u_a = np.full(shape, 10.0, dtype=np.float64)
-    re_a_val = rho_a * (10.0 + 1e-12) * d_h / mu_a
-    nu_a = float(get('air').nu('Gyroid', np.array([re_a_val]), None, l_cell_m * 1000.0, d_h * 1000.0, cp_a * mu_a / k_a)[0])
-    hv_a = np.full(shape, a_0 * max(nu_a, load_model_parameters()['nu']['laminar_floor']) * k_a / d_h, dtype=np.float64)
+    # Side A: air fully within [400, 17600] using local pressure and temperature.
     ta = np.full(shape, 360.0, dtype=np.float64)
+    p_a = np.full(shape, 120000.0, dtype=np.float64)
+    air_model = get('air')
+    rho_a = p_a / (r_air * ta)
+    mu_a = np.asarray(air_model.mu(ta, p_a), dtype=float)
+    k_a = np.asarray(air_model.k(ta, p_a), dtype=float)
+    u_a = np.full(shape, 10.0, dtype=np.float64)
+    re_a_arr = rho_a * (u_a + 1e-12) * d_h / mu_a
+    nu_a = air_model.nu('Gyroid', np.maximum(re_a_arr, 1.0), None, l_cell_m * 1000.0, d_h * 1000.0, pr_air)
+    hv_a = a_0 * np.maximum(nu_a, laminar_floor) * k_a / d_h
+    re_a_val = float(re_a_arr[0, 0, 0])
 
-    re_b_arr = rho * (np.sqrt(u_b * u_b) + 1e-12) * d_h / mu
     checks = {
         'inlet': [
             {'side': 'A', 'source': ['nu', 'air', 'Gyroid'], 'quantity': 'Re', 'captured': True},
@@ -447,18 +512,19 @@ def test_corner_heat_share_clamps_pairwise_sum_1ulp_overshoot_and_keeps_guards()
             'parameters': {
                 'fluid_type_A': 'air', 'fluid_type_B': 'water', 'tpms_type': 'Gyroid',
                 'delta_levelset': 0.0, 'continuous_field': False,
+                'P_inA': 120000.0, 'P_inB': p_std,
                 'thermal_geometry': {'uniform': {'D_h': d_h, 'A_0': a_0}},
                 'prepared': {
                     'properties': {
-                        'A': {'rho': rho_a, 'mu': mu_a, 'k': k_a, 'cp': cp_a},
-                        'B': {'rho': rho, 'mu': mu, 'k': k, 'cp': cp},
+                        'A': {'rho': float(rho_a[0, 0, 0]), 'mu': float(mu_a[0, 0, 0]), 'k': float(k_a[0, 0, 0]), 'cp': 1010.0},
+                        'B': {'rho': float(rho_w[0]), 'mu': float(mu_w[0]), 'k': float(k_w[0]), 'cp': float(np.asarray(cp_w).reshape(-1)[0])},
                     },
                 },
             },
             'design_fields': {'L_field_m': np.array(l_cell_m)},
         },
         fields={
-            'ucA': u_a, 'vcA': v_b, 'wcA': w_b, 'h_vA': hv_a, 'Ta': ta,
+            'ucA': u_a, 'vcA': v_b, 'wcA': w_b, 'h_vA': hv_a, 'Ta': ta, 'P_thermal_A': p_a,
             'ucB': u_b, 'vcB': v_b, 'wcB': w_b, 'h_vB': hv_b, 'Tb': tb,
             'Ts': ts,
         },
@@ -513,14 +579,14 @@ def test_parametric_low_re_within_margin_tracking_and_guards():
     from tm1.postprocess.api import evaluate_qualification
     from tests.python.optimization_tm1.test_multi_condition import _row
 
-    props = {
-        'air': {'rho': 1.1, 'mu': 2.0e-5, 'k': 0.03, 'cp': 1010.0},
-        'water': {'rho': 996.0, 'mu': 8.5e-4, 'k': 0.61, 'cp': 4180.0},
-    }
     d_h = 0.004
     a_0 = 800.0
     l_cell = 0.007
-    laminar_floor = load_model_parameters()['nu']['laminar_floor']
+    model_params = load_model_parameters()
+    r_air = float(model_params['envelope']['r_air_default'])
+    pr_air = float(model_params['nu']['pr_air'])
+    laminar_floor = float(model_params['nu']['laminar_floor'])
+    p_std = float(model_params['constants']['standard_pressure_pa'])
 
     def _build_field(
         re_a0: float,
@@ -548,11 +614,34 @@ def test_parametric_low_re_within_margin_tracking_and_guards():
 
         fields = mutable_data(field.fields)
         fields['Ts'] = np.full(shape, 335.0, dtype=np.float64)
+        props_inlet = {}
         for side in ('A', 'B'):
             fl = fluids[side]
-            p = props[fl]
+            fl_model = get(fl)
             re_arr = re_map[side]
-            u_arr = re_arr * p['mu'] / (p['rho'] * d_h) - 1e-12
+            t_arr = np.full(shape, 320.0 if fl == 'water' else 350.0, dtype=np.float64)
+            if fl == 'water':
+                t_arr[0, 0, 0] = 285.0
+            fields['T' + side.lower()] = t_arr
+            p_field = np.full(shape, 120000.0 if fl == 'air' else p_std, dtype=np.float64)
+            if fl == 'air':
+                fields['P_thermal_' + side] = p_field
+            mu_loc = np.asarray(fl_model.mu(t_arr, p_field), dtype=float)
+            k_loc = np.asarray(fl_model.k(t_arr, p_field), dtype=float)
+            if fl == 'air':
+                rho_loc = p_field / (r_air * t_arr)
+                pr_loc = pr_air
+                cp_in = 1010.0
+            else:
+                rho_loc = np.asarray(fl_model.rho(t_arr, p_field), dtype=float)
+                cp_loc = np.asarray(fl_model.cp(t_arr, p_field), dtype=float)
+                pr_loc = cp_loc * mu_loc / k_loc
+                cp_in = float(cp_loc.reshape(-1)[0])
+            props_inlet[side] = {
+                'rho': float(rho_loc[0, 0, 0]), 'mu': float(mu_loc[0, 0, 0]),
+                'k': float(k_loc[0, 0, 0]), 'cp': cp_in,
+            }
+            u_arr = re_arr * mu_loc / (rho_loc * d_h) - 1e-12
             # Align cell (0,0,0) velocity within +/-2 ULPs so reconstructed Re matches target bit-for-bit at ULP boundaries.
             target_re0 = float(re_arr[0, 0, 0])
             u0 = float(u_arr[0, 0, 0])
@@ -565,20 +654,18 @@ def test_parametric_low_re_within_margin_tracking_and_guards():
             ]
             u_arr[0, 0, 0] = min(
                 candidates,
-                key=lambda uv: abs(p['rho'] * (abs(uv) + 1e-12) * d_h / p['mu'] - target_re0),
+                key=lambda uv: abs(float(rho_loc[0, 0, 0]) * (abs(uv) + 1e-12) * d_h / float(mu_loc[0, 0, 0]) - target_re0),
             )
             fields['uc' + side] = u_arr
             fields['vc' + side] = np.zeros(shape, dtype=np.float64)
             fields['wc' + side] = np.zeros(shape, dtype=np.float64)
-            nu_arr = get(fl).nu('Gyroid', np.maximum(re_arr, 1.0), None, l_cell * 1000.0, d_h * 1000.0, p['cp'] * p['mu'] / p['k'])
-            hv_arr = a_0 * np.maximum(nu_arr, laminar_floor) * p['k'] / d_h
+            re_actual = rho_loc * (np.abs(u_arr) + 1e-12) * d_h / mu_loc
+            re_map[side] = re_actual
+            nu_arr = fl_model.nu('Gyroid', np.maximum(re_actual, 1.0), None, l_cell * 1000.0, d_h * 1000.0, pr_loc)
+            hv_arr = a_0 * np.maximum(nu_arr, laminar_floor) * k_loc / d_h
             if corrupt_hv_side == side:
                 hv_arr = hv_arr * 1.05
             fields['h_v' + side] = hv_arr
-            t_arr = np.full(shape, 320.0 if fl == 'water' else 350.0, dtype=np.float64)
-            if fl == 'water':
-                t_arr[0, 0, 0] = 285.0
-            fields['T' + side.lower()] = t_arr
         if drop_field is not None:
             del fields[drop_field]
 
@@ -634,7 +721,7 @@ def test_parametric_low_re_within_margin_tracking_and_guards():
             'continuous_field': False,
             'df_mode': 'cfd_smooth',
             'thermal_geometry': {'uniform': {'D_h': d_h, 'A_0': a_0}},
-            'prepared': {'properties': {side: dict(props[fluids[side]]) for side in ('A', 'B')}},
+            'prepared': {'properties': {side: dict(props_inlet[side]) for side in ('A', 'B')}},
         }
         meta['design_fields'] = {'L_field_m': np.array(l_cell)}
         field = replace(field, fields=fields, metadata=meta)
@@ -662,15 +749,34 @@ def test_parametric_low_re_within_margin_tracking_and_guards():
         return err, accs.get(cid), ev['eligibility'], (coarse_formal, coarse_expl)
 
     # 1. All 5 matrix cases pass research admission, record both shares, and enter exploration track only.
+    def _expected_share(field_obj, side_label: str) -> float:
+        fl = field_obj.metadata['parameters']['fluid_type_' + side_label]
+        lo, _ = nu_re_window(fl)
+        fl_model = get(fl)
+        tf_arr = np.asarray(field_obj.fields['T' + side_label.lower()], dtype=float)
+        ts_arr = np.asarray(field_obj.fields['Ts'], dtype=float)
+        hv_arr = np.asarray(field_obj.fields['h_v' + side_label], dtype=float)
+        u_arr = np.asarray(field_obj.fields['uc' + side_label], dtype=float)
+        p_arr = np.asarray(field_obj.fields['P_thermal_' + side_label], dtype=float) if fl == 'air' else p_std
+        mu_arr = np.asarray(fl_model.mu(tf_arr, p_arr), dtype=float)
+        rho_arr = p_arr / (r_air * tf_arr) if fl == 'air' else np.asarray(fl_model.rho(tf_arr, p_arr), dtype=float)
+        re_arr = rho_arr * (np.abs(u_arr) + 1e-12) * d_h / mu_arr
+        dx_g, dy_g, dz_g = (np.asarray(field_obj.grid['d' + ax], dtype=float) for ax in 'xyz')
+        vol_g = dx_g[:, None, None] * dy_g[None, :, None] * dz_g[None, None, :]
+        heat_arr = np.abs(hv_arr * (ts_arr - tf_arr) * vol_g)
+        return float(np.sum(heat_arr[re_arr < lo])) / float(np.sum(heat_arr))
+
     matrix_cases = [
-        (500.0, 85.0, True, 0.0, 0.0979655553418237),
-        (500.0, 70.0, False, 0.0, 0.087466),
-        (380.0, 70.0, False, 0.020917, 0.087466),
-        (350.0, 85.0, False, 0.019627, 0.0979655553418237),
-        (350.0, 70.0, False, 0.019627, 0.087466),
+        (500.0, 85.0, True),
+        (500.0, 70.0, False),
+        (380.0, 70.0, False),
+        (350.0, 85.0, False),
+        (350.0, 70.0, False),
     ]
-    for re_a0, re_b0, expect_strict, exp_a, exp_b in matrix_cases:
+    for re_a0, re_b0, expect_strict in matrix_cases:
         cid, field, perf = _build_field(re_a0, re_b0)
+        exp_a = _expected_share(field, 'A')
+        exp_b = _expected_share(field, 'B')
         err, acc, elig, summary = _run_pipeline(cid, field, perf)
         assert err is None, f'unexpected rejection for ({re_a0}, {re_b0}): {err}'
         assert acc is not None and acc['passed'] is True
@@ -686,10 +792,11 @@ def test_parametric_low_re_within_margin_tracking_and_guards():
 
     # 2. Swapped fluid sides (A=water at Re=85, B=air at Re=500).
     cid, field, perf = _build_field(85.0, 500.0, fluid_a='water', fluid_b='air')
+    exp_swapped_a = _expected_share(field, 'A')
     err, acc, elig, _ = _run_pipeline(cid, field, perf)
     assert err is None and acc is not None and acc['strict_passed'] is True
     assert elig['formal_eligible'] is False and elig['exploration_eligible'] is True
-    assert elig['low_re_heat_share']['A'] == pytest.approx(0.0979655553418237, abs=1e-4)
+    assert elig['low_re_heat_share']['A'] == pytest.approx(exp_swapped_a, abs=1e-4)
     assert elig['low_re_heat_share']['B'] == 0.0
 
     # 3. Corrupted h_v or missing velocity field on lower-margin row (strict=True) must fail.
@@ -700,13 +807,14 @@ def test_parametric_low_re_within_margin_tracking_and_guards():
         assert acc is not None and acc['passed'] is False and acc['strict_passed'] is True
         assert elig['formal_eligible'] is False and elig['exploration_eligible'] is False
 
-    # 4. Explicit lower cap (0.05) rejects B=85 (share ~0.098 > 0.05) even though strict=True.
+    # 4. Explicit lower cap (0.05) rejects B=85 (share > 0.05) even though strict=True.
     cid, field, perf = _build_field(500.0, 85.0)
+    exp_cap_b = _expected_share(field, 'B')
     err, acc, elig, _ = _run_pipeline(cid, field, perf, corner_limit=0.05, cap=0.05)
     assert err is not None and 'exceeds the limit' in str(err)
     assert acc is not None and acc['passed'] is False and acc['strict_passed'] is True
     assert elig['formal_eligible'] is False and elig['exploration_eligible'] is False
-    assert elig['low_re_heat_share']['B'] == pytest.approx(0.0979655553418237, abs=1e-4)
+    assert elig['low_re_heat_share']['B'] == pytest.approx(exp_cap_b, abs=1e-4)
 
     # 5. High-Re within_margin (A=16500 in (16000, 17600]) must stay rejected, with or without B=85.
     for re_b0 in (110.0, 85.0):
@@ -740,14 +848,16 @@ def test_parametric_low_re_within_margin_tracking_and_guards():
 
     # 8. Same-side mixed low-Re + upper-margin high-Re (H3 & H1-rest) must compute/check shares AND reject exploration.
     mixed_same_side_cases = [
-        # (re_a0, re_a_rest, re_b0, re_b_rest, expect_strict, exp_a, exp_b)
-        (350.0, 16500.0, 85.0, 110.0, False, 0.00183049, 0.09796556),
-        (380.0, 800.0, 70.0, 52000.0, False, 0.02091697, 0.00181839),
-        (380.0, 16500.0, 110.0, 110.0, True, 0.001953088, 0.0),
-        (500.0, 800.0, 85.0, 52000.0, True, 0.0, None),
+        # (re_a0, re_a_rest, re_b0, re_b_rest, expect_strict)
+        (350.0, 16500.0, 85.0, 110.0, False),
+        (380.0, 800.0, 70.0, 52000.0, False),
+        (380.0, 16500.0, 110.0, 110.0, True),
+        (500.0, 800.0, 85.0, 52000.0, True),
     ]
-    for re_a0, re_a_rest, re_b0, re_b_rest, expect_strict, exp_a, exp_b in mixed_same_side_cases:
+    for re_a0, re_a_rest, re_b0, re_b_rest, expect_strict in mixed_same_side_cases:
         cid, field, perf = _build_field(re_a0, re_b0, re_a_rest=re_a_rest, re_b_rest=re_b_rest)
+        exp_a = _expected_share(field, 'A')
+        exp_b = _expected_share(field, 'B')
         err, acc, elig, summary = _run_pipeline(cid, field, perf)
         assert err is not None and 'optimization qualification failed' in str(err)
         assert acc is not None and acc['passed'] is False and acc['strict_passed'] is expect_strict
@@ -759,10 +869,7 @@ def test_parametric_low_re_within_margin_tracking_and_guards():
         assert elig['low_re_heat_share']['A'] is not None
         assert elig['low_re_heat_share']['B'] is not None
         assert elig['low_re_heat_share']['A'] == pytest.approx(exp_a, abs=1e-4)
-        if exp_b is not None:
-            assert elig['low_re_heat_share']['B'] == pytest.approx(exp_b, abs=1e-4)
-        else:
-            assert 0.0 < elig['low_re_heat_share']['B'] < 0.05
+        assert elig['low_re_heat_share']['B'] == pytest.approx(exp_b, abs=1e-4)
 
     # Swapped fluid sides on same-side mixed low+high (water on A, air on B).
     for re_a0, re_a_rest, re_b0, re_b_rest, expect_strict in (
@@ -814,15 +921,16 @@ def test_parametric_low_re_within_margin_tracking_and_guards():
     assert ev_tampered['eligibility']['exploration_eligible'] is False
 
     # 9. Native one-ULP lower-margin boundary (nextafter(ab_lo, -inf)) for both air (360) and water (81).
-    for fluid_side, ab_lo, exp_share, high_re in (
-        ('A', 360.0, 0.02006011099244593, 16500.0),
-        ('B', 81.0, 0.09525851729009278, 52000.0),
+    for fluid_side, ab_lo, high_re in (
+        ('A', 360.0, 16500.0),
+        ('B', 81.0, 52000.0),
     ):
         last_margin = math.nextafter(ab_lo, -math.inf)
         first_outside = math.nextafter(last_margin, -math.inf)
         for re_val, expect_strict in ((ab_lo, True), (last_margin, True), (first_outside, False)):
             re_a0, re_b0 = (re_val, 110.0) if fluid_side == 'A' else (500.0, re_val)
             cid, field, perf = _build_field(re_a0, re_b0)
+            exp_share = _expected_share(field, fluid_side)
             err, acc, elig, summary = _run_pipeline(cid, field, perf)
             assert err is None, f'boundary ({fluid_side}={re_val!r}) failed: {err}'
             assert acc is not None and acc['passed'] is True and acc['strict_passed'] is expect_strict

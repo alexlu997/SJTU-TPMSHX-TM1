@@ -967,13 +967,19 @@ void ThermalRun::heat_transfer(std::size_t s,bool warm) {
     if(!active(s)) return;
     const auto& a=side(s);const auto& geo=input.geometry;const auto& velocity=result.flow[s].velocity_real;
     const auto& g=geo.grid;
-    ranges.property(s,"property","main","scalar-hv-property",{},{&a.inlet_temperature,1},a.fluid==Fluid::air?6:15);
+    const bool local=physics[s].local_heat_transfer(warm);
+    const bool current_flow_pressure=physics[s].current_flow_pressure_heat_transfer();
+    const bool observe_eos_nu=uses_co2_eos(a.fluid) && local;
+    if(local && !uses_co2_eos(a.fluid))
+        ranges.property(s,"property","main","real-cell(x,y,z)-hv-property",
+            {g.nx,g.ny,g.nz},view(temperature[s]),a.fluid==Fluid::air?6:15);
+    else
+        ranges.property(s,"property","main","scalar-hv-property",{},{&a.inlet_temperature,1},a.fluid==Fluid::air?6:15);
     auto raw_range=ranges.nu(s,"nu_raw","main","real-cell(x,y,z)-hv-speed",{g.nx,g.ny,g.nz});
     auto source_range=ranges.nu(s,"nu","main","real-cell(x,y,z)-hv-speed",{g.nx,g.ny,g.nz});
     auto pr_range=source_range; pr_range.view="nu_pr"; pr_range.bounds=model_coefficients::co2_nu_pr_range;
     auto& observation=result.nu_observations[s];
-    const bool local=physics[s].local_heat_transfer(warm);
-    if(local) {
+    if(observe_eos_nu) {
         observation={};observation.available=true;observation.cells=hv[s].size();observation.pressure=a.inlet_pressure;
         observation.raw_min=observation.re_min=observation.pr_min=observation.temperature_min=std::numeric_limits<double>::infinity();
         observation.raw_max=observation.re_max=observation.pr_max=observation.temperature_max=-std::numeric_limits<double>::infinity();
@@ -981,6 +987,10 @@ void ThermalRun::heat_transfer(std::size_t s,bool warm) {
     for(std::size_t p=0;p<hv[s].size();++p) {
         auto property=properties.inlet[s];
         if(local) property=properties.sample(s,p,temperature[s]);
+        if(current_flow_pressure) {
+            const double absolute=result.flow[s].pressure_real[p];
+            property.rho=absolute/(model_coefficients::envelope_r_air*temperature[s][p]);
+        }
         const double speed=std::abs(std::sqrt(velocity[0][p]*velocity[0][p]+velocity[1][p]*velocity[1][p]
                                            +velocity[2][p]*velocity[2][p]))+1e-12;
         const double re=property.rho*speed*geo.hydraulic_diameter[p]/property.mu;
@@ -1028,7 +1038,8 @@ Full3DThermalEvidence ThermalRun::prepare(bool warm,std::size_t outer) {
         const auto sample_index=static_cast<std::int64_t>(outer);
         const char* provider=physics[s].transport_provider();
         record_property_samples(e.property_sampling,s,sample_index,"thermal_hv",provider,
-            physics[s].local_heat_transfer(warm)?"previous_thermal_or_seed":"inlet","inlet",
+            physics[s].local_heat_transfer(warm)?"previous_thermal_or_seed":"inlet",
+            physics[s].current_flow_pressure_heat_transfer()?"current_flow":"inlet",
             physics[s].local_heat_transfer(warm)?"local_evaluation":"scalar_evaluation",{"density","viscosity","conductivity","Pr"});
         record_property_samples(e.property_sampling,s,sample_index,true_h?"thermal_prepare":"thermal",
             "outer_property_state",outer?"previous_thermal_return":"inlet","inlet","copy",{"conductivity"});
@@ -1847,7 +1858,8 @@ std::array<SidePhysics,2> resolve_full_3d_physics(const Full3DInput& input,const
         selected[side]={fluid,energy,
             energy==EnergyRelation::eos_h_TP?ConductivitySource::local_eos:ConductivitySource::outer_transport,
             uses_co2_eos(fluid)?HeatTransferSampling::inlet_then_thermal_local_at_inlet_pressure:
-                HeatTransferSampling::inlet};
+                fluid==Fluid::air?HeatTransferSampling::thermal_local_at_current_flow_pressure:
+                HeatTransferSampling::thermal_local_at_inlet_pressure};
     }
     return selected;
 }

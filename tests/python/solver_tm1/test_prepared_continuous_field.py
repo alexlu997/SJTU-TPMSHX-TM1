@@ -153,6 +153,7 @@ def test_uniform_controls_match_uniform_prepared_geometry(tpms, monkeypatch, vol
 @pytest.mark.parametrize('tpms', ['Gyroid', 'Diamond'])
 @pytest.mark.parametrize('volume', [False, True])
 def test_nonuniform_local_hv_matches_independent_cell_formula(tpms, monkeypatch, volume):
+    from tm1.model_configs.model_parameters import load_model_parameters
     from tm1.physical_models.fluid_props import get
     from tm1.physical_models.nu_correlations import (
         NU_COEFFS, NU_LAM_FLOOR, NU_ROUGHNESS_FACTOR, Pr_AIR, WATER_NU_COEFFS,
@@ -167,18 +168,27 @@ def test_nonuniform_local_hv_matches_independent_cell_formula(tpms, monkeypatch,
     x = (np.cumsum(dx) - dx/2) / cfg.geometry.L_dom_m
     y = (np.cumsum(dy) - dy/2) / cfg.geometry.H_dom_m
     z = (np.cumsum(dz) - dz/2) / cfg.geometry.Lz_m if volume else np.zeros(len(dz))
+    r_air = float(load_model_parameters()['envelope']['r_air_default'])
     for side, fluid in enumerate((cfg.fluid_A, cfg.fluid_B)):
         model = get(fluid.type)
-        rho = float(model.rho(fluid.T_in_K, fluid.P_in_Pa))
-        mu = float(model.mu(fluid.T_in_K, fluid.P_in_Pa))
-        k_f = float(model.k(fluid.T_in_K, fluid.P_in_Pa))
-        Pr = Pr_AIR if side == 0 else float(model.cp(fluid.T_in_K, fluid.P_in_Pa)) * mu / k_f
+        temp_field = state[f'state.temperature.{side}'].reshape(shape)
+        pressure_field = state[f'state.result.flow.{side}.pressure_real'].reshape(shape)
         speed = np.sqrt(sum(state[f'state.result.flow.{side}.velocity_real.{axis}']**2
                             for axis in range(3))).reshape(shape)
         expected, raw_re, raw_nu = (np.empty(shape) for _ in range(3))
         for i, j, k in np.ndindex(shape):
             # Independent scalar geometry and published formula: neither
             # prepared thermal fields nor local_nusselt supply this oracle.
+            t_cell = float(temp_field[i, j, k])
+            p_cell = float(pressure_field[i, j, k])
+            mu = float(model.mu(t_cell, fluid.P_in_Pa))
+            k_f = float(model.k(t_cell, fluid.P_in_Pa))
+            if side == 0:
+                rho = p_cell / (r_air * t_cell)
+                Pr = Pr_AIR
+            else:
+                rho = float(model.rho(t_cell, fluid.P_in_Pa))
+                Pr = float(model.cp(t_cell, fluid.P_in_Pa)) * mu / k_f
             length = 4.5 + 1.7*x[i] + .8*y[j]**2 + .5*z[k] + .2*x[i]*z[k]
             wall = .32 + .1*x[i]**2 + .12*y[j] + .04*z[k]**2 + .01*x[i]*z[k]
             g = geometry(tpms, length, wall, cfg.geometry.k_s_W_mK)
@@ -308,8 +318,8 @@ def test_continuous_experimental_factors_reach_both_local_solver_fields(
             assert np.any(values[:, :, 0] != values[:, :, -1])
     parameters, state = case.parameters, native_prepared_state(case)
     for index, (side, direction, factor) in enumerate((
-            ('A', cfg.bc_A.dir, 2.8475190),
-            ('B', cfg.bc_B.dir, 4.198913430360186))):
+            ('A', cfg.bc_A.dir, 2.849716742132993),
+            ('B', cfg.bc_B.dir, 4.143566571631879))):
         order = ((1, 0, 2), (0, 1, 2), (0, 2, 1))[direction // 2]
         for name, field, scale in (('K_m2', 'permeability', 1.),
                                    ('cF_per_m', 'forchheimer', factor)):
