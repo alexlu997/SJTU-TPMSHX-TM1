@@ -565,7 +565,7 @@ def corner_heat_share(field, side, checks, volume):
     pr_air = float(model_params['nu']['pr_air'])
     laminar_floor = float(model_params['nu']['laminar_floor'])
 
-    def _eval_local_re_hv(temp_field):
+    def _eval_local_props(temp_field):
         if not np.all(np.isfinite(temp_field) & (temp_field > 0)):
             raise ValueError(f'{side}: nonpositive temperature during local h_v reconstruction')
         with warning_scope({}), cache_warning_records(None):
@@ -573,15 +573,20 @@ def corner_heat_share(field, side, checks, volume):
             k_loc = np.asarray(fluid_model.k(temp_field, p_abs), dtype=float)
             if fluid == 'air':
                 rho_loc = p_abs / (r_air * temp_field)
-                pr_loc = pr_air
+                pr_loc = np.full(volume.shape, pr_air, dtype=float)
             else:
                 rho_loc = np.asarray(fluid_model.rho(temp_field, p_abs), dtype=float)
                 cp_loc = np.asarray(fluid_model.cp(temp_field, p_abs), dtype=float)
                 pr_loc = cp_loc * mu_loc / k_loc
-            re_loc = rho_loc * speed * diameter / mu_loc
-            nu_loc = fluid_model.nu(topology, np.maximum(re_loc, 1.), None, length * 1000., diameter * 1000., pr_loc)
-        hv_loc = area * (np.maximum(nu_loc, laminar_floor) * k_loc / diameter)
-        return re_loc, hv_loc
+        if any(not np.all(np.isfinite(a) & (a > 0)) for a in (rho_loc, mu_loc, k_loc, pr_loc)):
+            raise ValueError(f'{side}: nonpositive transport property during local h_v reconstruction')
+        return rho_loc, mu_loc, k_loc, pr_loc
+
+    def _eval_nu_hv(re_field, k_field, pr_field):
+        with warning_scope({}), cache_warning_records(None):
+            nu_loc = fluid_model.nu(
+                topology, np.maximum(re_field, 1.), None, length * 1000., diameter * 1000., pr_field)
+        return area * (np.maximum(nu_loc, laminar_floor) * k_field / diameter)
 
     diag = field.metadata.get('diagnostics') if isinstance(field.metadata, Mapping) else None
     conv_detail = diag.get('convergence_detail') if isinstance(diag, Mapping) else None
@@ -598,18 +603,53 @@ def corner_heat_share(field, side, checks, volume):
         last_dt = _finite_real_number(raw_dt)
         if last_dt is None or last_dt < 0.0:
             raise ValueError(f'{side}: invalid outer_dT diagnostic')
-        outer_tol = _finite_real_number((parameters.get('prepared') or {}).get('outer_tol'))
-        max_allowed_dt = outer_tol if (outer_tol is not None and outer_tol > 0.0) else float(model_params['native_controls']['outer_tol_K'])
-        dt_bound = min(last_dt, max_allowed_dt)
+        if 'outer_tol_K' in parameters and parameters['outer_tol_K'] is not None:
+            outer_tol = _finite_real_number(parameters['outer_tol_K'])
+            if outer_tol is None or outer_tol <= 0.0:
+                raise ValueError(f'{side}: invalid outer_tol_K')
+            max_allowed_dt = outer_tol
+        else:
+            max_allowed_dt = float(model_params['native_controls']['outer_tol_K'])
+        if last_dt > max_allowed_dt:
+            raise ValueError(f'{side}: final outer_dT exceeds outer_tol_K')
+        dt_bound = last_dt
 
-    re_mid, hv_mid = _eval_local_re_hv(tf)
+    rho_mid, mu_mid, k_mid, pr_mid = _eval_local_props(tf)
+    re_mid = rho_mid * speed * diameter / mu_mid
+    hv_mid = _eval_nu_hv(re_mid, k_mid, pr_mid)
     if dt_bound > 0.0:
-        re_lo, hv_lo = _eval_local_re_hv(tf - dt_bound)
-        re_hi, hv_hi = _eval_local_re_hv(tf + dt_bound)
-        re_min_c = np.minimum(np.minimum(re_lo, re_hi), re_mid) * (1.0 - 1e-12)
-        re_max_c = np.maximum(np.maximum(re_lo, re_hi), re_mid) * (1.0 + 1e-12)
-        hv_min_c = np.minimum(np.minimum(hv_lo, hv_hi), hv_mid) * (1.0 - 1e-12)
-        hv_max_c = np.maximum(np.maximum(hv_lo, hv_hi), hv_mid) * (1.0 + 1e-12)
+        t_lo = tf - dt_bound
+        t_hi = tf + dt_bound
+        rho_lo, mu_lo, k_lo, pr_lo = _eval_local_props(t_lo)
+        rho_hi, mu_hi, k_hi, pr_hi = _eval_local_props(t_hi)
+        rho_min = np.minimum(rho_lo, rho_hi)
+        rho_max = np.maximum(rho_lo, rho_hi)
+        if fluid == 'water':
+            from tm1.model_configs.units import CELSIUS_ZERO_K
+            wd = model_params['water']['density']
+            if wd[2] != 0.0:
+                t_peak = float(CELSIUS_ZERO_K) - float(wd[1]) / (2.0 * float(wd[2]))
+                if t_peak > 0.0 and np.any((t_lo < t_peak) & (t_peak < t_hi)):
+                    with warning_scope({}), cache_warning_records(None):
+                        rho_peak = float(fluid_model.rho(t_peak, p_abs))
+                    inside = (t_lo < t_peak) & (t_peak < t_hi)
+                    rho_min = np.where(inside, np.minimum(rho_min, rho_peak), rho_min)
+                    rho_max = np.where(inside, np.maximum(rho_max, rho_peak), rho_max)
+        mu_min = np.minimum(mu_lo, mu_hi)
+        mu_max = np.maximum(mu_lo, mu_hi)
+        k_min = np.minimum(k_lo, k_hi)
+        k_max = np.maximum(k_lo, k_hi)
+        pr_min = np.minimum(pr_lo, pr_hi)
+        pr_max = np.maximum(pr_lo, pr_hi)
+        # Sound interval bounds across [tf - dt_bound, tf + dt_bound]: each
+        # empirical property is enclosed on the interval (including any water
+        # density vertex), Nu(Re, Pr) is non-decreasing in Re and Pr across the
+        # laminar-floor kink, and h_v = A_0 * Nu * k / D_h is non-decreasing in
+        # both Nu and k.
+        re_min_c = (rho_min * speed * diameter / mu_max) * (1.0 - 1e-12)
+        re_max_c = (rho_max * speed * diameter / mu_min) * (1.0 + 1e-12)
+        hv_min_c = _eval_nu_hv(re_min_c, k_min, pr_min) * (1.0 - 1e-12)
+        hv_max_c = _eval_nu_hv(re_max_c, k_max, pr_max) * (1.0 + 1e-12)
     else:
         re_min_c = re_mid * (1.0 - 1e-12)
         re_max_c = re_mid * (1.0 + 1e-12)

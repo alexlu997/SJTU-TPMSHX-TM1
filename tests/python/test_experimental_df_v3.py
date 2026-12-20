@@ -592,3 +592,51 @@ def test_application_coefficients_precede_real_seed_and_solver_setup(dim, fluid_
     messages = [*case.metadata['warnings'], *warning_messages(warnings)]
     for side in ('A', 'B'):
         assert any('[D-F extrap]' in msg and f'side={side}' in msg for msg in messages)
+
+
+@pytest.mark.parametrize('water_diamond_status,expect_warning,expect_air_status', [
+    ('approved', False, 'approved'),
+    ('rejected', True, 'evidence_pass_companion_blocked'),
+])
+def test_fit_experimental_effective_cli_water_gate_output(
+    monkeypatch, tmp_path, capsys, water_diamond_status, expect_warning, expect_air_status
+):
+    import pandas as pd
+    from tm1.development.validation.df_refit import fit_experimental_effective as mod
+
+    def _row(fluid, topology, sf, status, packaged_sf, scope='HX-effective'):
+        return dict(
+            fluid=fluid, topology=topology, L_mm=7.0, t_mm=0.6, n=10,
+            sF=sf, rmsre=0.05, bias=0.0, status=status, packaged_sF=packaged_sf, scope=scope,
+        )
+
+    air_df = pd.DataFrame([_row('air', 'Gyroid', 2.0, 'approved', 2.0, 'specimen-effective')])
+    sco2_df = pd.DataFrame([_row('sco2', 'Gyroid', 2.5, 'approved', 2.5, 'HX-effective')])
+    water_hx_df = pd.DataFrame([
+        _row('water', 'Diamond', 4.89, water_diamond_status, 4.89 if water_diamond_status == 'approved' else np.nan),
+        _row('water', 'Gyroid', 4.20, 'historical_1d_reference', np.nan),
+    ])
+    air_hx_df = pd.DataFrame([
+        _row('air', 'Diamond', 1.80, 'approved', 1.80),
+        _row('air', 'Gyroid', 2.75, 'historical_1d_reference', np.nan),
+    ])
+    records = [('air', 'Gyroid', 1.0, 1.0, 3.0), ('sco2', 'Gyroid', 1.0, 1.0, 3.5)]
+    empty_q = pd.DataFrame([dict(topology='Diamond', case='1', quality_valid=True, exclusion_reason='')])
+
+    monkeypatch.setattr(mod, 'REPORT_DIR', tmp_path)
+    monkeypatch.setattr(mod, 'fit_air', lambda: (air_df.copy(), records[:1]))
+    monkeypatch.setattr(mod, 'evaluate_sco2', lambda: (sco2_df.copy(), records[1:]))
+    monkeypatch.setattr(mod, 'fit_water_hx', lambda: (water_hx_df.copy(), empty_q.copy()))
+    monkeypatch.setattr(mod, 'fit_air_hx', lambda: (air_hx_df.copy(), empty_q.copy()))
+
+    assert mod.main() == 0
+    out = capsys.readouterr().out
+    gate_msg = 'Water failed the fixed 10% accuracy gate'
+    assert (gate_msg in out) is expect_warning
+    saved = pd.read_csv(tmp_path / 'experimental_effective_candidates.csv')
+    air_d = saved[(saved.fluid == 'air') & (saved.topology == 'Diamond')].iloc[0]
+    assert air_d.status == expect_air_status
+    if expect_warning:
+        assert np.isnan(air_d.packaged_sF)
+    else:
+        assert air_d.packaged_sF == pytest.approx(1.80)

@@ -318,7 +318,10 @@ def main() -> int:
     sco2, s_records = evaluate_sco2()
     water_hx, water_quality = fit_water_hx()
     air_hx, air_quality = fit_air_hx()
-    if not water_hx.status.isin(("approved", "historical_1d_reference")).all():
+    water_hx_ok = bool(
+        water_hx.status.isin(("approved", "historical_1d_reference")).all()
+    )
+    if not water_hx_ok:
         blocked = air_hx.status == "approved"
         air_hx.loc[blocked, "status"] = "evidence_pass_companion_blocked"
         air_hx.loc[blocked, "packaged_sF"] = np.nan
@@ -341,7 +344,7 @@ def main() -> int:
                    index=False, encoding="utf-8-sig")
     print(candidates[["fluid", "topology", "L_mm", "t_mm", "n", "sF",
                       "rmsre", "bias", "status", "scope"]].to_string(index=False))
-    if not (water_hx.status == "approved").all():
+    if not water_hx_ok:
         print("\nWater failed the fixed 10% accuracy gate; neither water nor "
               "its matching HX-air companion is packaged for production.")
     print("\nRejected shared fit:\n" + counter.to_string(index=False))

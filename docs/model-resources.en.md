@@ -178,7 +178,7 @@ At `7/0.6 mm`, experimental mode uses `sF = 2.849716742132993` for air (`shangha
 | Shanghai experiment | Straight flow along +x | Flow through staggered openings along −y |
 | --- | --- | --- |
 | April 1 | Air. This side supplied the air fit. | Water. External pipe and manifold losses contribute to the measured drop. |
-| April 7 | Water. Use the high-flow measurements to test the water factor. | Air. Use the measurements to test the air factor after the fluids exchange channels. |
+| April 7 | Water. This side supplied the water fit (11 groups with `u >= 0.10 m/s`). | Air. Use the measurements to test the air factor after the fluids exchange channels. |
 
 The solver reports the static pressure drop between the core inlet and outlet. The test rig has taps on the external pipes. The straight-channel fit can absorb part of the unknown external loss. For the staggered paths, the predicted core pressure drop is normally lower than the measured pressure drop. The difference alone cannot identify pipe or manifold loss. Install pressure taps at both core faces. Keep the external taps to measure the pressure drop between each core face and its external tap.
 

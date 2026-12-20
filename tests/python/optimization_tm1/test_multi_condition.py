@@ -258,13 +258,7 @@ def _corner_sample(monkeypatch, *, high_air=False, high_water=False, low_inlet=F
         for axis in 'uvw':
             field.fields[axis + 'c' + side] = re * mu_loc / (rho_loc * diameter) - 1e-12 if axis == 'u' else np.zeros(shape)
         field.fields['h_v' + side] = hv
-        # Scale Ts - Tf by setting Ts = t_local + target_heat / (hv * vol) would alter Ts across sides,
-        # so keep fixed t_local with exact signed cell heats [1, -2, 97] by adjusting cell widths? Instead,
-        # choose Ts=320 and set t_local slightly around 320 via fixed-point? Simpler: solve exact t_local?
-        # Wait: cell volumes are [1, 2, 3]. For |hv * (Ts - Tf) * V| = [1, 2, 97]:
-        # set Ts - Tf = [1/1, -2/2, 97/3] / hv (note hv is O(1e-1..1e0) -> huge dT if hv small, or rescale area!).
-        # Actually with diameter~1 m, k_loc~0.6 (water), hv ~ 2..20, so dT = [1, -1, 32.3]/hv is only ~0.05..15 K around 320 K!
-        # Re-evaluate at the exact resulting t_local? We can iterate 10 fixed-point steps so t_local and hv are self-consistent!
+        # Solve local temperatures to keep exact relative cell heat weights [1, 2, 97].
         target_q_per_v = np.array([1., -1., 97. / 3.]).reshape(shape)
         for _ in range(15):
             mu_loc = np.asarray(fl_model.mu(t_local, p_local), dtype=float)
@@ -277,7 +271,6 @@ def _corner_sample(monkeypatch, *, high_air=False, high_water=False, low_inlet=F
                 cp_loc = float(fl_model.cp(t_local, p_local))
                 nu = .3941 * re**.6435 * (cp_loc * mu_loc / k_loc)**(1/3)
             hv = np.maximum(nu, 4.36) * k_loc * area / diameter
-            # Rescale target_q_per_v by 1e-2 so dT stays tiny (< 0.5 K) while ratios [1, 2, 97] remain exact!
             t_local = ts - (target_q_per_v * 1e-2) / hv
         mu_loc = np.asarray(fl_model.mu(t_local, p_local), dtype=float)
         k_loc = np.asarray(fl_model.k(t_local, p_local), dtype=float)
@@ -975,3 +968,164 @@ def test_parametric_low_re_within_margin_tracking_and_guards():
     assert acc is not None and 'low_re_corners' not in acc
     assert elig['low_re_heat_share'] == {'A': None, 'B': None}
     assert elig['formal_eligible'] is False and elig['exploration_eligible'] is False
+
+
+def test_corner_admission_uses_outer_tol_K_and_rejects_out_of_bounds_lag(monkeypatch):
+    from tm1.applications.optimization.multi_condition import _optimization_acceptance
+    from tm1.model_configs.model_parameters import load_model_parameters
+    from tm1.physical_models.fluid_props import get
+
+    mp = load_model_parameters()
+    r_air = float(mp['envelope']['r_air_default'])
+    pr_air = float(mp['nu']['pr_air'])
+    floor = float(mp['nu']['laminar_floor'])
+    air = get('air')
+
+    def _make_lag_case(*, outer_tol_k, last_dt, actual_lag):
+        field, qualification, checks = _corner_sample(monkeypatch, pair=('air', 'water'))
+        if outer_tol_k is not None:
+            field.metadata['parameters']['outer_tol_K'] = outer_tol_k
+        else:
+            field.metadata['parameters'].pop('outer_tol_K', None)
+        field.metadata['diagnostics'] = {'convergence_detail': {'outer_dT': [{'Ta': last_dt, 'Tb': 0.0}]}}
+
+        # Re-evaluate side A h_v and nu_raw at T_prev = Ta + actual_lag for the fixed saved velocity.
+        tf_a = np.asarray(field.fields['Ta'], dtype=float)
+        t_prev = tf_a + actual_lag
+        p_a = np.asarray(field.fields['P_thermal_A'], dtype=float)
+        u_a = np.asarray(field.fields['ucA'], dtype=float)
+        geom = field.metadata['parameters']['thermal_geometry']['uniform']
+        dh, area = float(geom['D_h']), float(geom['A_0'])
+        length = float(field.metadata['design_fields']['L_field_m'])
+        mu_p = np.asarray(air.mu(t_prev, p_a), dtype=float)
+        k_p = np.asarray(air.k(t_prev, p_a), dtype=float)
+        rho_p = p_a / (r_air * t_prev)
+        re_p = rho_p * (np.abs(u_a) + 1e-12) * dh / mu_p
+        nu_p = np.maximum(
+            air.nu('Gyroid', np.maximum(re_p, 1.0), None, length * 1000.0, dh * 1000.0, pr_air),
+            floor,
+        )
+        field.fields['h_vA'] = area * (nu_p * k_p / dh)
+        row_a = next(r for r in checks['final'] if r['side'] == 'A')
+        row_a['minimum'] = [float(re_p.min()), []]
+        row_a['maximum'] = [float(re_p.max()), []]
+        row_a['low'] = int((re_p < row_a['bounds'][0]).sum())
+        row_a['high'] = int((re_p > row_a['bounds'][1]).sum())
+        return field, qualification
+
+    # Configured 0.1 K tolerance with 0.05 K final outer step admits a 0.05 K lagged sample.
+    field, qual = _make_lag_case(outer_tol_k=0.1, last_dt=0.05, actual_lag=0.05)
+    verdict = _optimization_acceptance(field, qual, False, corner_limit=0.05)
+    assert verdict['passed'] is True
+    assert verdict['low_re_corners']['passed'] is True
+
+    # A sample lagged by 0.08 K exceeds the recorded 0.05 K outer step and is rejected.
+    field, qual = _make_lag_case(outer_tol_k=0.1, last_dt=0.05, actual_lag=0.08)
+    verdict = _optimization_acceptance(field, qual, False, corner_limit=0.05)
+    assert verdict['passed'] is False
+    assert any('differs' in r for r in verdict['low_re_corners']['reasons'])
+
+    # A final outer step exceeding configured outer_tol_K (0.15 > 0.1) is rejected.
+    field, qual = _make_lag_case(outer_tol_k=0.1, last_dt=0.15, actual_lag=0.05)
+    verdict = _optimization_acceptance(field, qual, False, corner_limit=0.05)
+    assert verdict['passed'] is False
+    assert any('outer_tol_K' in r for r in verdict['low_re_corners']['reasons'])
+
+    # Default outer_tol_K (0.01 K) rejects an unconfigured 0.05 K final outer step.
+    field, qual = _make_lag_case(outer_tol_k=None, last_dt=0.05, actual_lag=0.05)
+    verdict = _optimization_acceptance(field, qual, False, corner_limit=0.05)
+    assert verdict['passed'] is False
+    assert any('outer_tol_K' in r for r in verdict['low_re_corners']['reasons'])
+
+
+def test_corner_admission_encloses_nu_laminar_floor_kink_counterexample(monkeypatch):
+    from tm1.applications.optimization.multi_condition import _optimization_acceptance
+    from tm1.model_configs.model_parameters import load_model_parameters
+    from tm1.physical_models.fluid_props import get
+
+    mp = load_model_parameters()
+    r_air = float(mp['envelope']['r_air_default'])
+    pr_air = float(mp['nu']['pr_air'])
+    floor = float(mp['nu']['laminar_floor'])
+    air = get('air')
+
+    field, qualification, checks = _corner_sample(monkeypatch, pair=('air', 'water'))
+    # Set Gyroid air geometry with D_h / L = 0.5 and T_final = 320 K, outer_dT = 0.008 K.
+    length = 0.007
+    dh = 0.5 * length
+    area = 1.0
+    field.metadata['design_fields']['L_field_m'] = np.array(length)
+    field.metadata['parameters']['thermal_geometry']['uniform'] = {'D_h': dh, 'A_0': area}
+    field.metadata['parameters']['outer_tol_K'] = 0.01
+    field.metadata['diagnostics'] = {'convergence_detail': {'outer_dT': [{'Ta': 0.008, 'Tb': 0.0}]}}
+
+    t_final = np.full((3, 1, 1), 320.0, dtype=float)
+    t_prev = np.full((3, 1, 1), 320.002, dtype=float)
+    p_a = np.full((3, 1, 1), 101325.0, dtype=float)
+    re_target = np.array([92.26331166864556, 500.0, 500.0]).reshape(3, 1, 1)
+    rho_prev = p_a / (r_air * t_prev)
+    mu_prev = np.asarray(air.mu(t_prev, p_a), dtype=float)
+    k_prev = np.asarray(air.k(t_prev, p_a), dtype=float)
+    u_a = re_target * mu_prev / (rho_prev * dh) - 1e-12
+    nu_prev = np.maximum(
+        air.nu('Gyroid', np.maximum(re_target, 1.0), None, length * 1000.0, dh * 1000.0, pr_air),
+        floor,
+    )
+    hv_prev = area * (nu_prev * k_prev / dh)
+
+    # Keep cell 0 heat share small (below 5% cap) while Ts != Ta.
+    field.fields['Ta'] = t_final
+    field.fields['Ts'] = np.array([320.01, 325.0, 325.0]).reshape(3, 1, 1)
+    field.fields['P_thermal_A'] = p_a
+    field.fields['ucA'] = u_a
+    field.fields['vcA'] = np.zeros_like(u_a)
+    field.fields['wcA'] = np.zeros_like(u_a)
+    field.fields['h_vA'] = hv_prev
+
+    # Recompute side B (water) consistently for the updated shared D_h and A_0.
+    water = get('water')
+    tb = np.full((3, 1, 1), 310.0, dtype=float)
+    p_b = float(field.metadata['parameters']['P_inB'])
+    re_b = np.full((3, 1, 1), 110.0, dtype=float)
+    rho_b = np.asarray(water.rho(tb, p_b), dtype=float)
+    mu_b = np.asarray(water.mu(tb, p_b), dtype=float)
+    k_b = np.asarray(water.k(tb, p_b), dtype=float)
+    pr_b = np.asarray(water.cp(tb, p_b), dtype=float) * mu_b / k_b
+    nu_b = np.maximum(
+        water.nu('Gyroid', re_b, None, length * 1000.0, dh * 1000.0, pr_b),
+        floor,
+    )
+    field.fields['Tb'] = tb
+    field.fields['ucB'] = re_b * mu_b / (rho_b * dh) - 1e-12
+    field.fields['vcB'] = np.zeros_like(tb)
+    field.fields['wcB'] = np.zeros_like(tb)
+    field.fields['h_vB'] = area * (nu_b * k_b / dh)
+    row_b = next(r for r in checks['final'] if r['side'] == 'B')
+    row_b['minimum'] = [110.0, []]
+    row_b['maximum'] = [110.0, []]
+    row_b['low'] = 0
+    row_b['high'] = 0
+    row_b['status'] = 'within_original'
+    row_b['within_limit'] = True
+
+    row_a = next(r for r in checks['final'] if r['side'] == 'A')
+    row_a['minimum'] = [float(re_target.min()), []]
+    row_a['maximum'] = [float(re_target.max()), []]
+    row_a['low'] = int((re_target < row_a['bounds'][0]).sum())
+    row_a['high'] = int((re_target > row_a['bounds'][1]).sum())
+    row_a['status'] = 'outside_limit'
+    row_a['within_limit'] = False
+
+    # Verify the cell sits strictly below a 3-point sample minimum at the Nu floor kink.
+    hv_kink_scaled = float(hv_prev[0, 0, 0] * dh / area)
+    assert hv_kink_scaled == pytest.approx(0.11964092217, rel=1e-9)
+
+    verdict = _optimization_acceptance(field, qualification, False, corner_limit=0.05)
+    assert verdict['passed'] is True
+    assert verdict['low_re_corners']['passed'] is True
+
+    # Perturbing h_v outside the sound interval must still be rejected.
+    field.fields['h_vA'] = hv_prev * 0.999
+    rejected = _optimization_acceptance(field, qualification, False, corner_limit=0.05)
+    assert rejected['passed'] is False
+    assert any('saved h_v differs' in r for r in rejected['low_re_corners']['reasons'])
