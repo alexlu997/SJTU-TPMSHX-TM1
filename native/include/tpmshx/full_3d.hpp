@@ -148,7 +148,6 @@ struct Full3DThermalEvidence {
     std::array<std::array<std::vector<double>,6>,2> enthalpy_boundary_power;
     std::optional<ModelHResult3D> model_h;
     std::optional<EnthalpyResult> true_h;
-    std::optional<StaggeredTemperatureResult> staggered;
     // Same-state existing model h(T) and physical W ledger, including Nz=1.
     std::array<std::array<double,5>,2> temperature_cp_coefficients{};
     std::optional<std::string> temperature_algorithm;
@@ -209,7 +208,6 @@ struct Full3DThermalRunState {
     // retain only their distinct iteration history and work state.
     std::optional<ModelHRunState2D> model_h_2d;
     std::optional<ModelHRunState3D> model_h_3d;
-    std::optional<StaggeredTemperatureRunState> staggered;
     std::optional<EnthalpyRunState> enthalpy;
 };
 

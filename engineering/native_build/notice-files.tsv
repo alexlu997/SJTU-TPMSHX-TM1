@@ -1,7 +1,6 @@
 engineering/native_build/dependencies-lock.toml	dependencies-lock.toml
 native/geometry/fields-sources.md	geometry/fields-sources.md
 native/geometry/README.md	geometry/README.md
-engineering/native_build/licenses/AMGCL.txt	licenses/AMGCL.txt
 engineering/native_build/licenses/classical-amg-sources.md	licenses/classical-amg-sources.md
 engineering/native_build/licenses/CoolProp-bundled.txt	licenses/CoolProp-bundled.txt
 engineering/native_build/licenses/CoolProp.txt	licenses/CoolProp.txt

@@ -8,10 +8,9 @@ set(TPMSHX_COOLPROP_LIBRARY "" CACHE FILEPATH "Previously built CoolProp 8.0.0 s
 set(TPMSHX_MODEL_INCLUDE_DIR "${TPMSHX_NATIVE_DEPS_ROOT}/generated" CACHE PATH "Generated model coefficient headers")
 set(CP_SOURCE "${TPMSHX_NATIVE_DEPS_ROOT}/src/CoolProp-8.0.0")
 set(SUPERLU_SOURCE "${TPMSHX_NATIVE_DEPS_ROOT}/src/superlu-7.0.1")
-set(AMGCL_SOURCE "${TPMSHX_NATIVE_DEPS_ROOT}/src/amgcl-1.5.0")
 foreach(required IN ITEMS "${TPMSHX_COOLPROP_LIBRARY}" "${CP_SOURCE}/include/AbstractState.h"
         "${TPMSHX_MODEL_INCLUDE_DIR}/tpmshx/model_coefficients.hpp"
-        "${SUPERLU_SOURCE}/SRC/slu_ddefs.h" "${AMGCL_SOURCE}/amgcl/amg.hpp")
+        "${SUPERLU_SOURCE}/SRC/slu_ddefs.h")
     if(NOT EXISTS "${required}")
         message(FATAL_ERROR "Missing locked dependency: ${required}; run the explicit fetch/build script")
     endif()
@@ -31,10 +30,6 @@ add_subdirectory("${TPMSHX_ROOT}/native/geometry" geometry)
 include("${TPMSHX_ROOT}/engineering/native_build/cmake/models.cmake")
 
 include("${CMAKE_CURRENT_LIST_DIR}/superlu-lu-only.cmake")
-add_library(tpmshx_amgcl INTERFACE)
-add_library(AMGCL::AMGCL ALIAS tpmshx_amgcl)
-target_include_directories(tpmshx_amgcl SYSTEM INTERFACE "${AMGCL_SOURCE}")
-target_compile_definitions(tpmshx_amgcl INTERFACE AMGCL_NO_BOOST)
 
 # EOS-free finite-volume rows, sweeps and physical energy ledgers. Consumers
 # link this owner directly; do not obtain shared rows through the EOS driver.
@@ -76,6 +71,8 @@ target_link_libraries(tpmshx_quick_design PUBLIC tpmshx_models tpmshx_temperatur
 add_library(tpmshx_enthalpy STATIC "${TPMSHX_ROOT}/native/solver/enthalpy_driver.cpp"
     "${TPMSHX_ROOT}/native/solver/enthalpy_eos.cpp")
 target_include_directories(tpmshx_enthalpy PUBLIC "${TPMSHX_ROOT}/native/include")
+target_include_directories(tpmshx_enthalpy SYSTEM PRIVATE "${TPMSHX_NATIVE_DEPS_ROOT}/src/Eigen-5.0.1")
+target_compile_definitions(tpmshx_enthalpy PRIVATE EIGEN_MPL2_ONLY)
 target_link_libraries(tpmshx_enthalpy PUBLIC tpmshx_models tpmshx_energy)
 target_compile_options(tpmshx_enthalpy PRIVATE ${TPMSHX_SOLVER_FP_OPTIONS})
 add_library(tpmshx_model_h_2d STATIC "${TPMSHX_ROOT}/native/solver/model_h_2d.cpp")
@@ -89,7 +86,9 @@ target_include_directories(tpmshx_model_h_3d SYSTEM PRIVATE "${TPMSHX_NATIVE_DEP
 target_compile_definitions(tpmshx_model_h_3d PRIVATE EIGEN_MPL2_ONLY)
 target_compile_options(tpmshx_model_h_3d PRIVATE ${TPMSHX_SOLVER_FP_OPTIONS})
 add_library(tpmshx_temperature_staggered STATIC "${TPMSHX_ROOT}/native/solver/temperature_staggered.cpp")
-target_link_libraries(tpmshx_temperature_staggered PUBLIC tpmshx_models tpmshx_energy SuperLU::LU AMGCL::AMGCL)
+target_include_directories(tpmshx_temperature_staggered SYSTEM PRIVATE "${TPMSHX_NATIVE_DEPS_ROOT}/src/Eigen-5.0.1")
+target_compile_definitions(tpmshx_temperature_staggered PRIVATE EIGEN_MPL2_ONLY)
+target_link_libraries(tpmshx_temperature_staggered PUBLIC tpmshx_models tpmshx_energy SuperLU::LU Threads::Threads)
 target_compile_options(tpmshx_temperature_staggered PRIVATE ${TPMSHX_SOLVER_FP_OPTIONS})
 include("${TPMSHX_ROOT}/engineering/native_build/cmake/pressure-reference.cmake")
 add_custom_target(tpmshx_state_build_identity

@@ -154,6 +154,7 @@ EnergyAudit thermal_energy_audit_sou(
     const GridView& grid, const FluidEnergyView& a, const FluidEnergyView& b,
     ArrayView<const double> t_s, ArrayView<const double> k_ss,
     ArrayView<double> residual_a, ArrayView<double> residual_b,
-    ArrayView<double> residual_s);
+    ArrayView<double> residual_s,
+    ThreadPool* pool = nullptr);
 
 }  // namespace tpmshx

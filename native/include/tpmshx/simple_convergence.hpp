@@ -8,6 +8,7 @@
 #include <vector>
 
 namespace tpmshx {
+class ThreadPool;
 
 enum class SimplePhase { idle, active, completed, cancelled, failed };
 
@@ -57,7 +58,7 @@ public:
                     const SimpleF2Control& control, std::size_t minimum_iterations);
     SimpleF2Monitor(const SimpleF2State&, const SimpleF2Control&);
     SimpleF2State snapshot() const;
-    double velocity_delta(SimpleFacesView<const double> velocity);
+    double velocity_delta(SimpleFacesView<const double> velocity, ThreadPool* pool = nullptr);
     bool should_evaluate_momentum(std::size_t iteration, double velocity_delta) const;
     SimpleStop submit(std::size_t iteration, double momentum, const SimpleMassAudit& mass,
                       double velocity_delta);

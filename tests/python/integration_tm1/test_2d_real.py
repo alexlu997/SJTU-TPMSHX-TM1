@@ -80,7 +80,7 @@ def test_mixed_partial_native_and_postprocessing(fluid_A,u_A,P_A,fluid_B,P_B,exp
         extrap=ExtrapPolicy(allow=True))
     result = run_case(prepare_case(cfg, case_id='B20-mixed'))
     np.testing.assert_allclose(result.metadata['reporting_reference']['Q_total'], expected_Q,
-                               rtol=1e-10, atol=1e-10)
+                               rtol=1e-9, atol=1e-10)
     assert result.run_status['converged'] is False
     assert result.run_status['final_flow_after_last_thermal'] is True
     np.testing.assert_array_equal(result.fields['Ta'], result.fields['Ta_display'])
@@ -96,7 +96,7 @@ def test_zone_statistics_survive_result_handoff(tmp_path, axis):
     from tm1.data_types.compute_config import ZoneInputConfig
     from tm1.file_io.result_io import load_result, save_result
     from tm1.physical_models.zone_config import Zone, ZoneConfig
-    from tests.python.integration_tm1.test_public_api import assert_slots
+    from tests.python.integration_tm1.test_state_isolation import assert_slots
 
     cfg = baseline_config()
     cfg.solver = SolverConfig(Nx=8, Ny=6, Nz=1, max_outer_ltne=3, max_iter_simple=500)

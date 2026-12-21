@@ -2,7 +2,7 @@
 
 This target owns the standard, CO2-table and asymmetric geometry calculations.
 It also owns grids, physical ports, axis maps, continuous XY/XYZ fields, sigmoid, linear LUTs, zones and Gaussian filtering.
-It has no link dependency on the full solver, CoolProp, Eigen, SuperLU or AMGCL.
+It has no link dependency on the full solver, CoolProp, Eigen, or SuperLU.
 The build uses generated model data, the C++ standard runtime and a restricted C17 FITPACK subset.
 The numerical kernels do not call Python, NumPy or scikit-image at runtime.
 The Python application uses the nanobind extension `_tm1_geometry`.

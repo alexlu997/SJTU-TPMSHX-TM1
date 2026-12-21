@@ -16,6 +16,7 @@ struct ModelHFluid3D {
     ArrayView<const double> conductivity, hv, mass_x, mass_y, mass_z;
     TemperatureBoundary boundary;  // no capacity_flux: use raw signed mass
     ArrayView<const double> source{};  // optional manufactured source, W/m3
+    double constant_cp = 0.;  // when > 0, overrides polynomial cp(T) with constant cp
 };
 
 struct ModelHBoundaryAudit3D {

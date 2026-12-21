@@ -8,8 +8,8 @@
 
 ## Native stages and routes
 
-- **Flow**: steady compressible/incompressible Darcy-Forchheimer SIMPLE (`F2`) with Anderson acceleration, AMGCL/SuperLU pressure solves, and staggered velocity faces.
-- **Thermal**: LTNE solid-fluid coupled energy (`T_a`, `T_b`, `T_s`) via staggered temperature / `model-h` / conservative `T-SOU` schemes.
+- **Flow**: steady compressible/incompressible Darcy-Forchheimer SIMPLE (`F2`) with parallel structured geometric multigrid / classical AMG / SuperLU pressure solves and staggered velocity faces.
+- **Thermal**: LTNE solid-fluid coupled conservative energy (`T_a`, `T_b`, `T_s`) via unified coupled Newton-GMRES + 3D Block-GMG (`model-h`, `true-h` EOS, and constant-$c_p$ routes).
 - **Quick Design**: coupled 1D/lumped solver over `(L_cell, t, Lx, Ly, Lz)` for rapid sizing and optional 3D verification.
 - **Continuation**: 2D and 3D runs support cooperative cancellation (`CancelToken`), checkpoint pause (`checkpoint.h5`), and exact resume via `run.resume`.
 

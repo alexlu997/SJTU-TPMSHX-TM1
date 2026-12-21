@@ -67,17 +67,6 @@ scipy-patch-exclusions = ["single/complex/ILU files: not compiled", "Python allo
 macos-system-blas = "Accelerate framework, macOS >=13.3, dgemm/dgemv/dtrsm/dtrsv $NEWLAPACK LP64 symbols; already supplied by the operating system, no copied or downloaded binary"
 error-boundary = "Project C solve wrapper intercepts USER_MALLOC/FREE/ABORT with a thread-local allocation ledger and bounded error return; raw vendor calls outside this boundary are unsupported"
 
-[sources.amgcl]
-version = "1.5.0"
-repository = "https://github.com/ddemidov/amgcl.git"
-ref = "1.5.0"
-commit = "f4614a7e9ccfe716c4c96df75dc349157229609a"
-directory = "amgcl-1.5.0"
-license = "MIT"
-license-url = "https://raw.githubusercontent.com/ddemidov/amgcl/f4614a7e9ccfe716c4c96df75dc349157229609a/LICENSE.md"
-build-options = ["header-only", "AMGCL_NO_BOOST", "builtin<double>", "single-threaded", "no OpenMP/MPI/GPU"]
-algorithm-boundary = "Staggered-temperature MAC candidate only: RS direct interpolation differs from PyAMG classical interpolation and requires its own qualification. Pressure uses the locked PyAMG/SciPy original-algorithm excerpts in native/solver/classical_amg*."
-
 # CoolProp 8 CPM inputs are fetched explicitly; CMake consumes local sources offline.
 
 [sources.eigen]

@@ -2,6 +2,8 @@
 #include "tpmshx/port_check.hpp"
 #include "tpmshx/conservative_energy.hpp"
 #include "tpmshx/model_coefficients.hpp"
+#include "tpmshx/thread_pool.hpp"
+#include "eos_pt_table.hpp"
 #include "true_h_preparation.hpp"
 #include "model_h_common.hpp"
 #include "full_3d_fields.hpp"
@@ -203,10 +205,7 @@ Full3DThermalMode thermal_mode(const Full3DInput& in,const Full3DControl& c) {
 }
 
 bool uses_coupled_model_h_route(const Full3DInput& in,const Full3DControl& c) {
-    const auto mode=thermal_mode(in,c);
-    if(mode==Full3DThermalMode::model_h)return true;
-    return mode==Full3DThermalMode::temperature
-        && (in.geometry.grid.nz==1 || (!c.conservative && c.force_cell_centered));
+    return thermal_mode(in,c)!=Full3DThermalMode::true_h;
 }
 
 std::size_t model_h_3d_budget(const Full3DControl& c) {
@@ -273,12 +272,13 @@ void validate(const Full3DInput& in,const Full3DControl& c) {
         validate_opening(s.inlet_opening,s.inlet_rectangle,dx,dz);
         validate_opening(s.outlet_opening,s.outlet_rectangle,dx,dz);
     }
+    if(!c.conservative)
+        throw std::invalid_argument("non-conservative LTNE mode has been retired; use conservative energy");
     model_h_common::validate_iteration_overrides(c.model_h_iterations);
     if(c.model_h_iterations.active()) {
         const auto mode=thermal_mode(in,c);
-        const bool integral=mode==Full3DThermalMode::model_h || (mode==Full3DThermalMode::temperature
-            && (g.nz==1 || (!c.conservative && c.force_cell_centered))
-            && !uses_co2_eos(in.a.fluid) && (!in.solve_b || !uses_co2_eos(in.b.fluid)));
+        const bool integral=mode!=Full3DThermalMode::true_h
+            && !uses_co2_eos(in.a.fluid) && (!in.solve_b || !uses_co2_eos(in.b.fluid));
         if(!integral)throw std::invalid_argument("model-h iteration controls require an integral h(T) route");
     }
     if(!c.enthalpy.cpu_threads)throw std::invalid_argument("CPU thread count must be positive");
@@ -367,21 +367,27 @@ Values block_average(const Values& values,const std::array<std::size_t,3>& n) {
 }
 // scipy.ndimage.zoom(order=1, mode='nearest', grid_mode=False): points are
 // aligned at the first and last samples, including staggered endpoints.
-Values prolong(const Values& v,const std::array<std::size_t,3>& n,const std::array<std::size_t,3>& target) {
-    Values out(target[0]*target[1]*target[2]);
-    for(std::size_t i=0;i<target[0];++i) for(std::size_t j=0;j<target[1];++j) for(std::size_t k=0;k<target[2];++k) {
-        const std::array<std::size_t,3> p{i,j,k};std::array<std::size_t,3> lower{},upper{};std::array<double,3> fraction{};
-        for(std::size_t d=0;d<3;++d) {
-            const double coordinate=target[d]>1?double(p[d])*double(n[d]-1)/double(target[d]-1):0.;
-            lower[d]=static_cast<std::size_t>(std::floor(coordinate));upper[d]=std::min(lower[d]+1,n[d]-1);
-            fraction[d]=coordinate-double(lower[d]);
+Values prolong(const Values& v,const std::array<std::size_t,3>& n,const std::array<std::size_t,3>& target,
+               ThreadPool* pool=nullptr) {
+    const std::size_t total = target[0]*target[1]*target[2];
+    Values out(total);
+    auto run_slabs = [&](std::size_t i_lo, std::size_t i_hi) {
+        for(std::size_t i=i_lo;i<i_hi;++i) for(std::size_t j=0;j<target[1];++j) for(std::size_t k=0;k<target[2];++k) {
+            const std::array<std::size_t,3> p{i,j,k};std::array<std::size_t,3> lower{},upper{};std::array<double,3> fraction{};
+            for(std::size_t d=0;d<3;++d) {
+                const double coordinate=target[d]>1?double(p[d])*double(n[d]-1)/double(target[d]-1):0.;
+                lower[d]=static_cast<std::size_t>(std::floor(coordinate));upper[d]=std::min(lower[d]+1,n[d]-1);
+                fraction[d]=coordinate-double(lower[d]);
+            }
+            double value=0.;
+            for(std::size_t x=0;x<2;++x) for(std::size_t y=0;y<2;++y) for(std::size_t z=0;z<2;++z)
+                value+=v[index(n,x?upper[0]:lower[0],y?upper[1]:lower[1],z?upper[2]:lower[2])]
+                    *(x?fraction[0]:1.-fraction[0])*(y?fraction[1]:1.-fraction[1])*(z?fraction[2]:1.-fraction[2]);
+            out[index(target,p)]=value;
         }
-        double value=0.;
-        for(std::size_t x=0;x<2;++x) for(std::size_t y=0;y<2;++y) for(std::size_t z=0;z<2;++z)
-            value+=v[index(n,x?upper[0]:lower[0],y?upper[1]:lower[1],z?upper[2]:lower[2])]
-                *(x?fraction[0]:1.-fraction[0])*(y?fraction[1]:1.-fraction[1])*(z?fraction[2]:1.-fraction[2]);
-        out[index(target,p)]=value;
-    }
+    };
+    if (pool && pool->thread_count() > 1 && total >= 32768) pool->parallel_for(0, target[0], 2, run_slabs);
+    else run_slabs(0, target[0]);
     return out;
 }
 Values open_intersections(const Values& fine,const Values& coarse,double lo,double hi) {
@@ -476,9 +482,10 @@ void bootstrap(const Full3DSide& a,const Full3DFlowState& geometry, Full3DFlowSt
         if(c.last.stop==SimpleStop::pressure_failure)throw std::runtime_error(c.last.linear.detail);
         Values pin(fg.nx*fg.nz);
         for(std::size_t i=0;i<fg.nx;++i) for(std::size_t k=0;k<fg.nz;++k)pin[i*fg.nz+k]=fine.pressure[(i*fg.ny+fg.ny-1)*fg.nz+k];
+        ThreadPool bpool(std::max<std::size_t>(1, parent.cpu_threads));
         for(std::size_t d=0;d<3;++d) {auto from=cn,to=fn;++from[d];++to[d];
-            Values* dest[]{&fine.u,&fine.v,&fine.w};const Values* source[]{&c.u,&c.v,&c.w};*dest[d]=prolong(*source[d],from,to);}
-        fine.pressure=prolong(c.pressure,cn,fn);
+            Values* dest[]{&fine.u,&fine.v,&fine.w};const Values* source[]{&c.u,&c.v,&c.w};*dest[d]=prolong(*source[d],from,to,&bpool);}
+        fine.pressure=prolong(c.pressure,cn,fn,&bpool);
         if(finite(fine.u)&&finite(fine.v)&&finite(fine.w)&&finite(fine.pressure)&&finite(fine.density)) {
             for(std::size_t i=0;i<fg.nx;++i) for(std::size_t k=0;k<fg.nz;++k) {
                 const auto p=i*fg.nz+k;
@@ -558,6 +565,7 @@ struct TransportProperties {
     explicit TransportProperties(const Full3DInput& i):input(i) {}
     const Full3DSide& side(std::size_t s) const { return s?input.b:input.a; }
     void check_water(const std::array<Values,3>& temperature,const std::array<Values,2>& pressure);
+    void prefetch_parallel(std::size_t s,const Values& temperature,std::size_t cpu_threads);
     const FluidProperties& sample(std::size_t s,std::size_t p,const Values& temperature);
 };
 
@@ -565,6 +573,55 @@ void TransportProperties::check_water(const std::array<Values,3>& t,const std::a
     for(std::size_t s=0;s<2;++s) if(side(s).fluid==Fluid::water)
         for(std::size_t p=0;p<t[s].size();++p)
             evaluator.check_water(t[s][p],(s==0 || input.solve_b)?pressure[s][p]:side(s).inlet_pressure);
+}
+
+void TransportProperties::prefetch_parallel(std::size_t s,const Values& temperature,std::size_t cpu_threads) {
+    const std::size_t n=temperature.size();
+    if(n<8192 || cpu_threads<=1)return;
+    auto& sampled=sampled_temperature[s];auto& values=sampled_values[s];
+    if(values.empty()) {
+        sampled.assign(n,std::numeric_limits<double>::quiet_NaN());
+        values.resize(n);
+    }
+    const Fluid fl=side(s).fluid;
+    const double p_in=side(s).inlet_pressure;
+    const std::size_t lanes=std::min<std::size_t>(std::max<std::size_t>(1,cpu_threads),16);
+    ThreadPool pool(lanes);
+    EosPtTable table;
+    if(uses_co2_eos(fl)) {
+        double t_min=std::numeric_limits<double>::infinity(), t_max=-std::numeric_limits<double>::infinity();
+        bool any_stale=false;
+        for(std::size_t p=0;p<n;++p) {
+            if(sampled[p]!=temperature[p]) {
+                any_stale=true;
+                if(std::isfinite(temperature[p])) {
+                    t_min=std::min(t_min,temperature[p]);
+                    t_max=std::max(t_max,temperature[p]);
+                }
+            }
+        }
+        if(!any_stale)return;
+        if(std::isfinite(t_min) && std::isfinite(t_max))
+            table.build_transport(fl,t_min,t_max,p_in,p_in,pool,513,1);
+    }
+    std::vector<std::exception_ptr> errors(lanes);
+    pool.parallel_for_chunks(0,n,1024,[&](std::size_t lo,std::size_t hi,std::size_t lane) {
+        try {
+            PropertyEvaluator local;
+            for(std::size_t p=lo;p<hi;++p) {
+                if(sampled[p]!=temperature[p]) {
+                    FluidProperties prop{};
+                    if(!table.lookup_transport(temperature[p],p_in,prop))
+                        prop=local.transport(fl,temperature[p],p_in);
+                    values[p]=prop;
+                    sampled[p]=temperature[p];
+                }
+            }
+        } catch(...) {
+            if(!errors[lane])errors[lane]=std::current_exception();
+        }
+    });
+    for(auto& err:errors)if(err)std::rethrow_exception(err);
 }
 
 const FluidProperties& TransportProperties::sample(std::size_t s,std::size_t p,const Values& temperature) {
@@ -604,6 +661,10 @@ struct FlowRun {
             trace.decision=c.coarse_bootstrap?"not-started":"disabled";
             for(std::size_t d=0;d<3;++d)trace.fine_shape[d]=physical[side(s).solver_axes[d]];
         }
+    }
+    bool sequential_large_flow() const {
+        const auto& g = input.geometry.grid;
+        return input.solve_b && g.nx * g.ny * g.nz >= 32768 && control.enthalpy.cpu_threads >= 4;
     }
     Simple3DControl call_control(std::size_t s, std::size_t cap, const Full3DFlowState&) const;
     void seed(std::size_t s, const Full3DFlowState& geometry, Full3DFlowState&,
@@ -698,7 +759,9 @@ Simple3DControl FlowRun::call_control(std::size_t s, std::size_t cap, const Full
     c.cancel=control.cancel;
     c.context=control.context;
     const std::size_t total_threads = std::max<std::size_t>(1, control.enthalpy.cpu_threads);
-    c.cpu_threads = input.solve_b ? std::max<std::size_t>(1, total_threads / 2) : total_threads;
+    c.cpu_threads = (input.solve_b && !sequential_large_flow())
+        ? std::max<std::size_t>(1, total_threads / 2)
+        : total_threads;
     return c;
 }
 
@@ -790,7 +853,26 @@ void FlowRun::prepare(std::size_t s, std::size_t outer, const std::optional<Pres
         {local_grid.nx,local_grid.ny,local_grid.nz},view(next_temperature),air?2:3);
     Values rho_new(flow.density.size()),mu_new(flow.viscosity.size());
     const auto physical_shape=shape(g);
-    for(std::size_t p=0;p<rho_new.size();++p) {
+    if(!local_sco2) properties.prefetch_parallel(s,temperature,control.enthalpy.cpu_threads);
+    if(local_sco2 && rho_new.size()>=8192 && control.enthalpy.cpu_threads>1) {
+        const std::size_t lanes=std::min<std::size_t>(control.enthalpy.cpu_threads,16);
+        std::vector<std::exception_ptr> errors(lanes);
+        ThreadPool pool(lanes);
+        pool.parallel_for_chunks(0,rho_new.size(),1024,[&](std::size_t lo,std::size_t hi,std::size_t lane) {
+            try {
+                PropertyEvaluator local;
+                for(std::size_t p=lo;p<hi;++p) {
+                    const double absolute=flow.pressure_reference+geometry.pressure[p];
+                    const auto property=local.transport(a.fluid,next_temperature[p],absolute);
+                    rho_new[p]=property.rho;
+                    mu_new[p]=property.mu;
+                }
+            } catch(...) {
+                if(!errors[lane])errors[lane]=std::current_exception();
+            }
+        });
+        for(auto& err:errors)if(err)std::rethrow_exception(err);
+    } else for(std::size_t p=0;p<rho_new.size();++p) {
         const double absolute=flow.pressure_reference+geometry.pressure[p];
         FluidProperties property;
         if(local_sco2) property=properties.evaluator.transport(a.fluid,next_temperature[p],absolute);
@@ -916,8 +998,7 @@ struct ThermalRun {
                TransportProperties& p,RangeRecorder& observations)
         :input(i),control(c),result(r),properties(p),ranges(observations),
          mode(thermal_mode(i,c)),physics(resolve_full_3d_physics(i,c)),
-         cell_centered(mode==Full3DThermalMode::temperature
-             && (i.geometry.grid.nz==1 || (!c.conservative && c.force_cell_centered))) {}
+         cell_centered(mode==Full3DThermalMode::temperature) {}
     void initialize_side(std::size_t s);
     void initialize_temperature();
     void heat_transfer(std::size_t s,bool warm);
@@ -994,6 +1075,7 @@ void ThermalRun::heat_transfer(std::size_t s,bool warm) {
         observation.raw_min=observation.re_min=observation.pr_min=observation.temperature_min=std::numeric_limits<double>::infinity();
         observation.raw_max=observation.re_max=observation.pr_max=observation.temperature_max=-std::numeric_limits<double>::infinity();
     }
+    if(local) properties.prefetch_parallel(s,temperature[s],control.enthalpy.cpu_threads);
     for(std::size_t p=0;p<hv[s].size();++p) {
         auto property=properties.inlet[s];
         if(local) property=properties.sample(s,p,temperature[s]);
@@ -1079,13 +1161,12 @@ Full3DThermalEvidence ThermalRun::prepare(bool warm,std::size_t outer) {
                 warm?view(temperature[s]):ArrayView<const double>{&a.inlet_temperature,1},8);
         e.rho_cp[s]=rho_cp[s];
         if(cc || model_h) {
-            if(a.fluid==Fluid::air) e.temperature_cp_coefficients[s]=model_coefficients::model_h_air;
+            if(!control.variable_rho_cp) {
+                e.temperature_cp_coefficients[s]={properties.inlet[s].cp,0.,0.,0.,0.};
+            } else if(a.fluid==Fluid::air) e.temperature_cp_coefficients[s]=model_coefficients::model_h_air;
             else if(a.fluid==Fluid::water) e.temperature_cp_coefficients[s]=model_coefficients::model_h_water;
             else throw std::invalid_argument("full CC model enthalpy requires air or water on solved sides");
         }
-        if(!model_h && !cc && control.conservative && control.strict_mass_balance
-           && (a.fluid!=Fluid::air || control.variable_rho_cp))
-            balance_outflow(g,a.direction,e.face_velocity[s],multiply(epsilon(s),view(rho_cp[s])));
     }
     return e;
 }
@@ -1094,6 +1175,8 @@ void warm_start_model_h_coarse(const Full3DInput& input, const Full3DControl& co
                                const Full3DThermalEvidence& e,
                                const std::array<Values, 2>& conductivity,
                                const std::array<Values, 2>& hv,
+                               std::array<double, 2> constant_cp,
+                               bool strict_balance,
                                std::array<Values, 3>& temperature) {
     const auto& g = input.geometry.grid;
     const std::size_t n = g.nx * g.ny * g.nz;
@@ -1102,164 +1185,388 @@ void warm_start_model_h_coarse(const Full3DInput& input, const Full3DControl& co
         if (src.size && std::any_of(src.data, src.data + src.size, [](double v) { return v != 0.; })) return;
     }
     std::array<std::size_t, 3> fn{g.nx, g.ny, g.nz};
-    std::array<std::size_t, 3> cn = fn;
-    while (cn[0] * cn[1] * cn[2] > 16384 && (cn[0] >= 12 || cn[1] >= 12 || cn[2] >= 8)) {
-        bool shrunk = false;
-        if (cn[0] >= 12) { cn[0] /= 2; shrunk = true; }
-        if (cn[1] >= 12) { cn[1] /= 2; shrunk = true; }
-        if (cn[2] >= 8) { cn[2] /= 2; shrunk = true; }
-        if (!shrunk) break;
+    std::vector<std::array<std::size_t, 3>> fmg_shapes;
+    std::array<std::size_t, 3> cur = fn;
+    while (cur[0] * cur[1] * cur[2] > 16384 && (cur[0] >= 12 || cur[1] >= 12 || cur[2] >= 8)) {
+        std::array<std::size_t, 3> next = cur;
+        if (next[0] >= 12) next[0] /= 2;
+        if (next[1] >= 12) next[1] /= 2;
+        if (next[2] >= 8) next[2] /= 2;
+        if (next == cur || next[2] <= 1) break;
+        fmg_shapes.push_back(next);
+        cur = next;
     }
-    if (cn == fn || cn[2] <= 1) return;
+    if (fmg_shapes.empty()) return;
 
     try {
-        // Partition fine indices [0..fn[d]) into cn[d] contiguous coarse bins.
-        std::array<std::vector<std::size_t>, 3> bounds;
-        std::array<Values, 3> cw;
+        const double t_lo = std::min(input.a.inlet_temperature, input.b.inlet_temperature);
+        const double t_hi = std::max(input.a.inlet_temperature, input.b.inlet_temperature);
         const std::array<ArrayView<const double>, 3> fw{g.dx, g.dy, g.dz};
-        for (std::size_t d = 0; d < 3; ++d) {
-            bounds[d].resize(cn[d] + 1);
-            cw[d].resize(cn[d]);
-            for (std::size_t q = 0; q <= cn[d]; ++q) bounds[d][q] = (fn[d] * q) / cn[d];
-            for (std::size_t q = 0; q < cn[d]; ++q) {
-                double w = 0.;
-                for (std::size_t idx = bounds[d][q]; idx < bounds[d][q + 1]; ++idx) w += fw[d][idx];
-                cw[d][q] = w;
-            }
-        }
-        const GridView cg{cn[0], cn[1], cn[2], view(cw[0]), view(cw[1]), view(cw[2])};
-        const std::size_t nc = cn[0] * cn[1] * cn[2];
-
-        std::array<Values, 2> ck{Values(nc, 0.), Values(nc, 0.)};
-        std::array<Values, 2> chv{Values(nc, 0.), Values(nc, 0.)};
-        Values cks(nc, 0.);
         const auto& fks = input.geometry.solid_conductivity;
-        for (std::size_t I = 0; I < cn[0]; ++I) {
-            for (std::size_t J = 0; J < cn[1]; ++J) {
-                for (std::size_t K = 0; K < cn[2]; ++K) {
-                    const std::size_t P = (I * cn[1] + J) * cn[2] + K;
-                    double vsum = 0., k0 = 0., k1 = 0., h0 = 0., h1 = 0., ks_acc = 0.;
-                    for (std::size_t i = bounds[0][I]; i < bounds[0][I + 1]; ++i) {
-                        for (std::size_t j = bounds[1][J]; j < bounds[1][J + 1]; ++j) {
-                            for (std::size_t k = bounds[2][K]; k < bounds[2][K + 1]; ++k) {
-                                const std::size_t p = (i * fn[1] + j) * fn[2] + k;
-                                const double vol = g.dx[i] * g.dy[j] * g.dz[k];
-                                vsum += vol;
-                                k0 += conductivity[0][p] * vol;
-                                k1 += conductivity[1][p] * vol;
-                                h0 += hv[0][p] * vol;
-                                h1 += hv[1][p] * vol;
-                                ks_acc += fks[p] * vol;
+
+        // Solve coarse-to-fine FMG cascade (e.g. 15k -> 125k -> 1M) so the fine grid
+        // always starts from a 2x-coarser converged thermal field rather than jumping 64x.
+        ThreadPool pool(std::max<std::size_t>(1, control.enthalpy.cpu_threads));
+        std::array<std::size_t, 3> prev_shape{};
+        std::array<Values, 3> prev_t;
+        bool have_prev = false;
+
+        for (auto it = fmg_shapes.rbegin(); it != fmg_shapes.rend(); ++it) {
+            const auto cn = *it;
+            std::array<std::vector<std::size_t>, 3> bounds;
+            std::array<Values, 3> cw;
+            for (std::size_t d = 0; d < 3; ++d) {
+                bounds[d].resize(cn[d] + 1);
+                cw[d].resize(cn[d]);
+                for (std::size_t q = 0; q <= cn[d]; ++q) bounds[d][q] = (fn[d] * q) / cn[d];
+                for (std::size_t q = 0; q < cn[d]; ++q) {
+                    double w = 0.;
+                    for (std::size_t idx = bounds[d][q]; idx < bounds[d][q + 1]; ++idx) w += fw[d][idx];
+                    cw[d][q] = w;
+                }
+            }
+            const GridView cg{cn[0], cn[1], cn[2], view(cw[0]), view(cw[1]), view(cw[2])};
+            const std::size_t nc = cn[0] * cn[1] * cn[2];
+
+            std::array<Values, 2> ck{Values(nc, 0.), Values(nc, 0.)};
+            std::array<Values, 2> chv{Values(nc, 0.), Values(nc, 0.)};
+            Values cks(nc, 0.);
+            pool.parallel_for(0, cn[0], 2, [&](std::size_t I_lo, std::size_t I_hi) {
+                for (std::size_t I = I_lo; I < I_hi; ++I) {
+                    for (std::size_t J = 0; J < cn[1]; ++J) {
+                        for (std::size_t K = 0; K < cn[2]; ++K) {
+                            const std::size_t P = (I * cn[1] + J) * cn[2] + K;
+                            double vsum = 0., k0 = 0., k1 = 0., h0 = 0., h1 = 0., ks_acc = 0.;
+                            for (std::size_t i = bounds[0][I]; i < bounds[0][I + 1]; ++i) {
+                                for (std::size_t j = bounds[1][J]; j < bounds[1][J + 1]; ++j) {
+                                    for (std::size_t k = bounds[2][K]; k < bounds[2][K + 1]; ++k) {
+                                        const std::size_t p = (i * fn[1] + j) * fn[2] + k;
+                                        const double vol = g.dx[i] * g.dy[j] * g.dz[k];
+                                        vsum += vol;
+                                        k0 += conductivity[0][p] * vol;
+                                        k1 += conductivity[1][p] * vol;
+                                        h0 += hv[0][p] * vol;
+                                        h1 += hv[1][p] * vol;
+                                        ks_acc += fks[p] * vol;
+                                    }
+                                }
+                            }
+                            const double iv = vsum > 0. ? 1. / vsum : 0.;
+                            ck[0][P] = k0 * iv; ck[1][P] = k1 * iv;
+                            chv[0][P] = h0 * iv; chv[1][P] = h1 * iv;
+                            cks[P] = ks_acc * iv;
+                        }
+                    }
+                }
+            });
+
+            // Exact conservative coarse face mass fluxes.
+            std::array<Faces, 2> cmass{empty_faces(cg), empty_faces(cg)};
+            for (std::size_t s = 0; s < 2; ++s) {
+                pool.parallel_for(0, cn[0] + 1, 2, [&](std::size_t I_lo, std::size_t I_hi) {
+                    for (std::size_t I = I_lo; I < I_hi; ++I) {
+                        const std::size_t fi = bounds[0][I];
+                        for (std::size_t J = 0; J < cn[1]; ++J) {
+                            for (std::size_t K = 0; K < cn[2]; ++K) {
+                                double m = 0.;
+                                for (std::size_t j = bounds[1][J]; j < bounds[1][J + 1]; ++j)
+                                    for (std::size_t k = bounds[2][K]; k < bounds[2][K + 1]; ++k)
+                                        m += e.mass[s][0][(fi * fn[1] + j) * fn[2] + k];
+                                cmass[s][0][(I * cn[1] + J) * cn[2] + K] = m;
                             }
                         }
                     }
-                    const double iv = vsum > 0. ? 1. / vsum : 0.;
-                    ck[0][P] = k0 * iv; ck[1][P] = k1 * iv;
-                    chv[0][P] = h0 * iv; chv[1][P] = h1 * iv;
-                    cks[P] = ks_acc * iv;
-                }
-            }
-        }
-
-        // Exact conservative coarse face mass fluxes (exact sum over fine faces on each coarse face).
-        std::array<Faces, 2> cmass{empty_faces(cg), empty_faces(cg)};
-        for (std::size_t s = 0; s < 2; ++s) {
-            // X-faces: (cn[0]+1, cn[1], cn[2])
-            for (std::size_t I = 0; I <= cn[0]; ++I) {
-                const std::size_t fi = bounds[0][I];
-                for (std::size_t J = 0; J < cn[1]; ++J) {
-                    for (std::size_t K = 0; K < cn[2]; ++K) {
-                        double m = 0.;
-                        for (std::size_t j = bounds[1][J]; j < bounds[1][J + 1]; ++j)
-                            for (std::size_t k = bounds[2][K]; k < bounds[2][K + 1]; ++k)
-                                m += e.mass[s][0][(fi * fn[1] + j) * fn[2] + k];
-                        cmass[s][0][(I * cn[1] + J) * cn[2] + K] = m;
-                    }
-                }
-            }
-            // Y-faces: (cn[0], cn[1]+1, cn[2])
-            for (std::size_t I = 0; I < cn[0]; ++I) {
-                for (std::size_t J = 0; J <= cn[1]; ++J) {
-                    const std::size_t fj = bounds[1][J];
-                    for (std::size_t K = 0; K < cn[2]; ++K) {
-                        double m = 0.;
-                        for (std::size_t i = bounds[0][I]; i < bounds[0][I + 1]; ++i)
-                            for (std::size_t k = bounds[2][K]; k < bounds[2][K + 1]; ++k)
-                                m += e.mass[s][1][(i * (fn[1] + 1) + fj) * fn[2] + k];
-                        cmass[s][1][(I * (cn[1] + 1) + J) * cn[2] + K] = m;
-                    }
-                }
-            }
-            // Z-faces: (cn[0], cn[1], cn[2]+1)
-            for (std::size_t I = 0; I < cn[0]; ++I) {
-                for (std::size_t J = 0; J < cn[1]; ++J) {
-                    for (std::size_t K = 0; K <= cn[2]; ++K) {
-                        const std::size_t fk = bounds[2][K];
-                        double m = 0.;
-                        for (std::size_t i = bounds[0][I]; i < bounds[0][I + 1]; ++i)
-                            for (std::size_t j = bounds[1][J]; j < bounds[1][J + 1]; ++j)
-                                m += e.mass[s][2][(i * fn[1] + j) * (fn[2] + 1) + fk];
-                        cmass[s][2][(I * cn[1] + J) * (cn[2] + 1) + K] = m;
-                    }
-                }
-            }
-        }
-
-        // Area-weighted coarse inlet openings in each side's native boundary patch order.
-        std::array<Values, 2> copen;
-        std::array<TemperatureBoundary, 2> cbc{};
-        for (std::size_t s = 0; s < 2; ++s) {
-            const auto& sd = s ? input.b : input.a;
-            const std::size_t ax = static_cast<std::size_t>(sd.direction) / 2;
-            const std::size_t cax0 = (ax == 0) ? 1U : 0U;
-            const std::size_t cax1 = (ax == 2) ? 1U : 2U;
-            copen[s].assign(cn[cax0] * cn[cax1], 0.);
-            for (std::size_t P0 = 0; P0 < cn[cax0]; ++P0) {
-                for (std::size_t P1 = 0; P1 < cn[cax1]; ++P1) {
-                    double oa = 0., ta = 0.;
-                    for (std::size_t p0 = bounds[cax0][P0]; p0 < bounds[cax0][P0 + 1]; ++p0) {
-                        for (std::size_t p1 = bounds[cax1][P1]; p1 < bounds[cax1][P1 + 1]; ++p1) {
-                            const double area = fw[cax0][p0] * fw[cax1][p1];
-                            ta += area;
-                            // sd.inlet_opening is indexed in solver_axes[0], solver_axes[2].
-                            std::array<std::size_t, 3> pt{};
-                            pt[cax0] = p0; pt[cax1] = p1;
-                            const std::size_t sq = pt[sd.solver_axes[0]] * fn[sd.solver_axes[2]] + pt[sd.solver_axes[2]];
-                            const double op = sd.inlet_opening.size ? sd.inlet_opening[sq] : 1.;
-                            oa += op * area;
+                });
+                pool.parallel_for(0, cn[0], 2, [&](std::size_t I_lo, std::size_t I_hi) {
+                    for (std::size_t I = I_lo; I < I_hi; ++I) {
+                        for (std::size_t J = 0; J <= cn[1]; ++J) {
+                            const std::size_t fj = bounds[1][J];
+                            for (std::size_t K = 0; K < cn[2]; ++K) {
+                                double m = 0.;
+                                for (std::size_t i = bounds[0][I]; i < bounds[0][I + 1]; ++i)
+                                    for (std::size_t k = bounds[2][K]; k < bounds[2][K + 1]; ++k)
+                                        m += e.mass[s][1][(i * (fn[1] + 1) + fj) * fn[2] + k];
+                                cmass[s][1][(I * (cn[1] + 1) + J) * cn[2] + K] = m;
+                            }
+                        }
+                        for (std::size_t J = 0; J < cn[1]; ++J) {
+                            for (std::size_t K = 0; K <= cn[2]; ++K) {
+                                const std::size_t fk = bounds[2][K];
+                                double m = 0.;
+                                for (std::size_t i = bounds[0][I]; i < bounds[0][I + 1]; ++i)
+                                    for (std::size_t j = bounds[1][J]; j < bounds[1][J + 1]; ++j)
+                                        m += e.mass[s][2][(i * fn[1] + j) * (fn[2] + 1) + fk];
+                                cmass[s][2][(I * cn[1] + J) * (cn[2] + 1) + K] = m;
+                            }
                         }
                     }
-                    copen[s][P0 * cn[cax1] + P1] = ta > 0. ? std::clamp(oa / ta, 0., 1.) : 0.;
-                }
+                });
             }
-            cbc[s] = {sd.direction, sd.inlet_temperature, {}, view(copen[s]), {}};
+
+            // Area-weighted coarse inlet openings in each side's native boundary patch order.
+            std::array<Values, 2> copen;
+            std::array<TemperatureBoundary, 2> cbc{};
+            for (std::size_t s = 0; s < 2; ++s) {
+                const auto& sd = s ? input.b : input.a;
+                const std::size_t ax = static_cast<std::size_t>(sd.direction) / 2;
+                const std::size_t cax0 = (ax == 0) ? 1U : 0U;
+                const std::size_t cax1 = (ax == 2) ? 1U : 2U;
+                copen[s].assign(cn[cax0] * cn[cax1], 0.);
+                for (std::size_t P0 = 0; P0 < cn[cax0]; ++P0) {
+                    for (std::size_t P1 = 0; P1 < cn[cax1]; ++P1) {
+                        double oa = 0., ta = 0.;
+                        for (std::size_t p0 = bounds[cax0][P0]; p0 < bounds[cax0][P0 + 1]; ++p0) {
+                            for (std::size_t p1 = bounds[cax1][P1]; p1 < bounds[cax1][P1 + 1]; ++p1) {
+                                const double area = fw[cax0][p0] * fw[cax1][p1];
+                                ta += area;
+                                std::array<std::size_t, 3> pt{};
+                                pt[cax0] = p0; pt[cax1] = p1;
+                                const std::size_t sq = pt[sd.solver_axes[0]] * fn[sd.solver_axes[2]] + pt[sd.solver_axes[2]];
+                                const double op = sd.inlet_opening.size ? sd.inlet_opening[sq] : 1.;
+                                oa += op * area;
+                            }
+                        }
+                        copen[s][P0 * cn[cax1] + P1] = ta > 0. ? std::clamp(oa / ta, 0., 1.) : 0.;
+                    }
+                }
+                cbc[s] = {sd.direction, sd.inlet_temperature, {}, view(copen[s]), {}};
+            }
+
+            std::array<Values, 3> ct;
+            if (have_prev) {
+                for (std::size_t s = 0; s < 3; ++s) {
+                    ct[s] = prolong(prev_t[s], prev_shape, cn);
+                    if (!finite(ct[s])) return;
+                    for (double& v : ct[s]) v = std::clamp(v, t_lo, t_hi);
+                }
+            } else {
+                ct = {
+                    Values(nc, input.a.inlet_temperature),
+                    Values(nc, input.b.inlet_temperature),
+                    Values(nc, .5 * (input.a.inlet_temperature + input.b.inlet_temperature))
+                };
+            }
+
+            ModelHControl3D mc;
+            mc.max_iterations = have_prev ? 18 : 25;
+            mc.q_relative_tolerance = 1e-3;
+            mc.temperature_tolerance = have_prev ? 2e-2 : 1e-2;
+            mc.warm_start = true;
+            mc.cancel = control.cancel;
+            mc.context = control.context;
+            mc.cpu_threads = control.enthalpy.cpu_threads;
+            mc.strict_energy_balance = strict_balance;
+            const ModelHFluid3D ca{input.a.fluid, view(ck[0]), view(chv[0]), view(cmass[0][0]), view(cmass[0][1]), view(cmass[0][2]), cbc[0], {}, constant_cp[0]};
+            const ModelHFluid3D cb{input.b.fluid, view(ck[1]), view(chv[1]), view(cmass[1][0]), view(cmass[1][1]), view(cmass[1][2]), cbc[1], {}, constant_cp[1]};
+            const TemperatureStateView cfields{writable(ct[0]), writable(ct[1]), writable(ct[2])};
+            const auto cres = solve_model_h_3d(cg, ca, cb, view(cks), {}, cfields, mc);
+            if (cres.stop == TemperatureStop::cancelled) throw Cancelled{};
+            if (cres.stop == TemperatureStop::converged || cres.iterations > 0) {
+                prev_t = std::move(ct);
+                prev_shape = cn;
+                have_prev = true;
+            } else {
+                break;
+            }
         }
 
-        std::array<Values, 3> ct{
-            Values(nc, input.a.inlet_temperature),
-            Values(nc, input.b.inlet_temperature),
-            Values(nc, .5 * (input.a.inlet_temperature + input.b.inlet_temperature))
-        };
-        ModelHControl3D mc;
-        mc.max_iterations = 25;
-        mc.q_relative_tolerance = 1e-3;
-        mc.temperature_tolerance = 1e-2;
-        mc.warm_start = true;
-        mc.cancel = control.cancel;
-        mc.context = control.context;
-        mc.cpu_threads = control.enthalpy.cpu_threads;
-        mc.strict_energy_balance = strict_model_h(input);
-        const ModelHFluid3D ca{input.a.fluid, view(ck[0]), view(chv[0]), view(cmass[0][0]), view(cmass[0][1]), view(cmass[0][2]), cbc[0], {}};
-        const ModelHFluid3D cb{input.b.fluid, view(ck[1]), view(chv[1]), view(cmass[1][0]), view(cmass[1][1]), view(cmass[1][2]), cbc[1], {}};
-        const TemperatureStateView cfields{writable(ct[0]), writable(ct[1]), writable(ct[2])};
-        const auto cres = solve_model_h_3d(cg, ca, cb, view(cks), {}, cfields, mc);
-        if (cres.stop == TemperatureStop::cancelled) throw Cancelled{};
-        if (cres.stop == TemperatureStop::converged || cres.iterations > 0) {
-            const double t_lo = std::min(input.a.inlet_temperature, input.b.inlet_temperature);
-            const double t_hi = std::max(input.a.inlet_temperature, input.b.inlet_temperature);
+        if (have_prev) {
             std::array<Values, 3> prolonged;
             for (std::size_t s = 0; s < 3; ++s) {
-                prolonged[s] = prolong(ct[s], cn, fn);
+                prolonged[s] = prolong(prev_t[s], prev_shape, fn, &pool);
+                if (!finite(prolonged[s])) return;
+                for (double& v : prolonged[s]) v = std::clamp(v, t_lo, t_hi);
+            }
+            temperature = std::move(prolonged);
+        }
+    } catch (const Cancelled&) {
+        throw;
+    } catch (...) {
+        // Coarse warm-start is advisory only; keep default fine-grid initial temperature on any error.
+    }
+}
+
+void warm_start_true_h_coarse(const Full3DInput& input, const Full3DControl& control,
+                              const std::array<SidePhysics, 2>& physics,
+                              const Full3DThermalEvidence& e,
+                              const std::array<Values, 2>& hv,
+                              std::array<Values, 3>& temperature) {
+    const auto& g = input.geometry.grid;
+    const std::size_t n = g.nx * g.ny * g.nz;
+    if (n < 32768 || g.nx < 16 || g.ny < 16 || g.nz < 8) return;
+    std::array<std::size_t, 3> fn{g.nx, g.ny, g.nz};
+    std::vector<std::array<std::size_t, 3>> fmg_shapes;
+    std::array<std::size_t, 3> cur = fn;
+    while (cur[0] * cur[1] * cur[2] > 16384 && (cur[0] >= 12 || cur[1] >= 12 || cur[2] >= 8)) {
+        std::array<std::size_t, 3> next = cur;
+        if (next[0] >= 12) next[0] /= 2;
+        if (next[1] >= 12) next[1] /= 2;
+        if (next[2] >= 8) next[2] /= 2;
+        if (next == cur || next[2] <= 1) break;
+        fmg_shapes.push_back(next);
+        cur = next;
+    }
+    if (fmg_shapes.empty()) return;
+
+    try {
+        const double t_lo = std::min(input.a.inlet_temperature, input.b.inlet_temperature);
+        const double t_hi = std::max(input.a.inlet_temperature, input.b.inlet_temperature);
+        const std::array<ArrayView<const double>, 3> fw{g.dx, g.dy, g.dz};
+        const auto& fks = input.geometry.solid_conductivity;
+        const std::array<ArrayView<const double>, 2> feps{input.geometry.epsilon_a, input.geometry.epsilon_b};
+        ThreadPool pool(std::max<std::size_t>(1, control.enthalpy.cpu_threads));
+
+        std::array<std::size_t, 3> prev_shape{};
+        std::array<Values, 3> prev_t;
+        bool have_prev = false;
+
+        for (auto it = fmg_shapes.rbegin(); it != fmg_shapes.rend(); ++it) {
+            const auto cn = *it;
+            std::array<std::vector<std::size_t>, 3> bounds;
+            std::array<Values, 3> cw;
+            for (std::size_t d = 0; d < 3; ++d) {
+                bounds[d].resize(cn[d] + 1);
+                cw[d].resize(cn[d]);
+                for (std::size_t q = 0; q <= cn[d]; ++q) bounds[d][q] = (fn[d] * q) / cn[d];
+                for (std::size_t q = 0; q < cn[d]; ++q) {
+                    double w = 0.;
+                    for (std::size_t idx = bounds[d][q]; idx < bounds[d][q + 1]; ++idx) w += fw[d][idx];
+                    cw[d][q] = w;
+                }
+            }
+            const GridView cg{cn[0], cn[1], cn[2], view(cw[0]), view(cw[1]), view(cw[2])};
+            const std::size_t nc = cn[0] * cn[1] * cn[2];
+
+            std::array<Values, 2> ck{Values(nc, 0.), Values(nc, 0.)};
+            std::array<Values, 2> chv{Values(nc, 0.), Values(nc, 0.)};
+            std::array<Values, 2> ceps{Values(nc, 0.), Values(nc, 0.)};
+            std::array<Values, 2> cpres{Values(nc, 0.), Values(nc, 0.)};
+            Values cks(nc, 0.);
+            pool.parallel_for(0, cn[0], 2, [&](std::size_t I_lo, std::size_t I_hi) {
+                for (std::size_t I = I_lo; I < I_hi; ++I) {
+                    for (std::size_t J = 0; J < cn[1]; ++J) {
+                        for (std::size_t K = 0; K < cn[2]; ++K) {
+                            const std::size_t P = (I * cn[1] + J) * cn[2] + K;
+                            double vsum = 0., k0 = 0., k1 = 0., h0 = 0., h1 = 0.;
+                            double e0 = 0., e1 = 0., p0 = 0., p1 = 0., ks_acc = 0.;
+                            for (std::size_t i = bounds[0][I]; i < bounds[0][I + 1]; ++i) {
+                                for (std::size_t j = bounds[1][J]; j < bounds[1][J + 1]; ++j) {
+                                    for (std::size_t k = bounds[2][K]; k < bounds[2][K + 1]; ++k) {
+                                        const std::size_t p = (i * fn[1] + j) * fn[2] + k;
+                                        const double vol = g.dx[i] * g.dy[j] * g.dz[k];
+                                        vsum += vol;
+                                        k0 += e.conductivity[0][p] * vol; k1 += e.conductivity[1][p] * vol;
+                                        h0 += hv[0][p] * vol; h1 += hv[1][p] * vol;
+                                        e0 += feps[0][p] * vol; e1 += feps[1][p] * vol;
+                                        p0 += e.pressure[0][p] * vol; p1 += e.pressure[1][p] * vol;
+                                        ks_acc += fks[p] * vol;
+                                    }
+                                }
+                            }
+                            const double iv = vsum > 0. ? 1. / vsum : 0.;
+                            ck[0][P] = k0 * iv; ck[1][P] = k1 * iv;
+                            chv[0][P] = h0 * iv; chv[1][P] = h1 * iv;
+                            ceps[0][P] = e0 * iv; ceps[1][P] = e1 * iv;
+                            cpres[0][P] = p0 * iv; cpres[1][P] = p1 * iv;
+                            cks[P] = ks_acc * iv;
+                        }
+                    }
+                }
+            });
+
+            std::array<Faces, 2> cmass{empty_faces(cg), empty_faces(cg)};
+            for (std::size_t s = 0; s < 2; ++s) {
+                pool.parallel_for(0, cn[0] + 1, 2, [&](std::size_t I_lo, std::size_t I_hi) {
+                    for (std::size_t I = I_lo; I < I_hi; ++I) {
+                        const std::size_t fi = bounds[0][I];
+                        for (std::size_t J = 0; J < cn[1]; ++J) {
+                            for (std::size_t K = 0; K < cn[2]; ++K) {
+                                double m = 0.;
+                                for (std::size_t j = bounds[1][J]; j < bounds[1][J + 1]; ++j)
+                                    for (std::size_t k = bounds[2][K]; k < bounds[2][K + 1]; ++k)
+                                        m += e.mass[s][0][(fi * fn[1] + j) * fn[2] + k];
+                                cmass[s][0][(I * cn[1] + J) * cn[2] + K] = m;
+                            }
+                        }
+                    }
+                });
+                pool.parallel_for(0, cn[0], 2, [&](std::size_t I_lo, std::size_t I_hi) {
+                    for (std::size_t I = I_lo; I < I_hi; ++I) {
+                        for (std::size_t J = 0; J <= cn[1]; ++J) {
+                            const std::size_t fj = bounds[1][J];
+                            for (std::size_t K = 0; K < cn[2]; ++K) {
+                                double m = 0.;
+                                for (std::size_t i = bounds[0][I]; i < bounds[0][I + 1]; ++i)
+                                    for (std::size_t k = bounds[2][K]; k < bounds[2][K + 1]; ++k)
+                                        m += e.mass[s][1][(i * (fn[1] + 1) + fj) * fn[2] + k];
+                                cmass[s][1][(I * (cn[1] + 1) + J) * cn[2] + K] = m;
+                            }
+                        }
+                        for (std::size_t J = 0; J < cn[1]; ++J) {
+                            for (std::size_t K = 0; K <= cn[2]; ++K) {
+                                const std::size_t fk = bounds[2][K];
+                                double m = 0.;
+                                for (std::size_t i = bounds[0][I]; i < bounds[0][I + 1]; ++i)
+                                    for (std::size_t j = bounds[1][J]; j < bounds[1][J + 1]; ++j)
+                                        m += e.mass[s][2][(i * fn[1] + j) * (fn[2] + 1) + fk];
+                                cmass[s][2][(I * cn[1] + J) * (cn[2] + 1) + K] = m;
+                            }
+                        }
+                    }
+                });
+            }
+
+            std::array<Values, 3> ct;
+            if (have_prev) {
+                for (std::size_t s = 0; s < 3; ++s) {
+                    ct[s] = prolong(prev_t[s], prev_shape, cn);
+                    if (!finite(ct[s])) return;
+                    for (double& v : ct[s]) v = std::clamp(v, t_lo, t_hi);
+                }
+            } else {
+                ct = {
+                    Values(nc, input.a.inlet_temperature),
+                    Values(nc, input.b.inlet_temperature),
+                    Values(nc, .5 * (input.a.inlet_temperature + input.b.inlet_temperature))
+                };
+            }
+            Values cha(nc, 0.), chb(nc, 0.);
+            auto cc = control.enthalpy;
+            cc.cancel = control.cancel;
+            cc.context = control.context;
+            cc.reference_independent_update = true;
+            cc.max_iterations = have_prev ? 15 : 30;
+            cc.temperature_update_tolerance = have_prev ? 2e-2 : 1e-2;
+            cc.coupled_energy_tolerance = 1e-4;
+            cc.equation_energy_tolerance = 1e-4;
+            const EnthalpySideView ca{
+                input.a.fluid, input.a.inlet_temperature, input.a.inlet_pressure, view(cpres[0]),
+                view(ceps[0]), view(chv[0]), view(cmass[0][0]), view(cmass[0][1]), view(cmass[0][2]),
+                input.a.direction, physics[0].energy, physics[0].conductivity,
+                physics[0].conductivity == ConductivitySource::local_eos ? ArrayView<const double>{} : view(ck[0])
+            };
+            const EnthalpySideView cb{
+                input.b.fluid, input.b.inlet_temperature, input.b.inlet_pressure, view(cpres[1]),
+                view(ceps[1]), view(chv[1]), view(cmass[1][0]), view(cmass[1][1]), view(cmass[1][2]),
+                input.b.direction, physics[1].energy, physics[1].conductivity,
+                physics[1].conductivity == ConductivitySource::local_eos ? ArrayView<const double>{} : view(ck[1])
+            };
+            const EnthalpyStateView cfields{writable(cha), writable(chb), writable(ct[0]), writable(ct[1]), writable(ct[2]), true, true, true};
+            const auto cres = solve_enthalpy(cg, ca, cb, view(cks), cfields, cc);
+            if (cres.stop == EnthalpyStop::cancelled) throw Cancelled{};
+            if (cres.stop == EnthalpyStop::converged || cres.iterations > 0) {
+                prev_t = std::move(ct);
+                prev_shape = cn;
+                have_prev = true;
+            } else {
+                break;
+            }
+        }
+
+        if (have_prev) {
+            std::array<Values, 3> prolonged;
+            for (std::size_t s = 0; s < 3; ++s) {
+                prolonged[s] = prolong(prev_t[s], prev_shape, fn, &pool);
                 if (!finite(prolonged[s])) return;
                 for (double& v : prolonged[s]) v = std::clamp(v, t_lo, t_hi);
             }
@@ -1275,12 +1582,17 @@ void warm_start_model_h_coarse(const Full3DInput& input, const Full3DControl& co
 void ThermalRun::begin(std::size_t outer) {
     pending.emplace();auto& run=*pending;
     run.evidence=prepare(outer>0 || control.initial_solid_temperature.has_value(),outer);
-    if (outer == 0 && mode == Full3DThermalMode::model_h && input.solve_b
-        && !control.initial_solid_temperature.has_value()) {
-        warm_start_model_h_coarse(input, control, run.evidence, conductivity, hv, temperature);
-    }
     run.record.outer_index=outer;run.evidence.outer_index=outer;
     run.initial=temperature;
+    if (outer == 0 && mode != Full3DThermalMode::true_h && input.solve_b
+        && input.geometry.grid.nz > 1 && !control.initial_solid_temperature.has_value()) {
+        const std::array<double, 2> ccp{
+            (mode == Full3DThermalMode::model_h || control.variable_rho_cp) ? 0. : properties.inlet[0].cp,
+            (mode == Full3DThermalMode::model_h || control.variable_rho_cp) ? 0. : properties.inlet[1].cp
+        };
+        const bool strict = (mode == Full3DThermalMode::model_h) ? strict_model_h(input) : true;
+        warm_start_model_h_coarse(input, control, run.evidence, conductivity, hv, ccp, strict, temperature);
+    }
     const bool uses_mh=uses_coupled_model_h_route(input,control);
     run.remaining=uses_mh ? model_h_3d_budget(control)
         : detail::volume_thermal_controls(control.thermal_iterations,control.model_h_iterations.max_iterations,
@@ -1305,8 +1617,48 @@ void ThermalRun::start(const Full3DThermalRunState* saved) {
         active(s)?side(s).inlet_opening:ArrayView<const double>{},view(e.inlet_capacity[s])};
     const TemperatureStateView fields{writable(temperature[0]),writable(temperature[1]),writable(temperature[2])};
     const auto prescribed=input.solve_b?ArrayView<const double>{}:view(run.initial[1]);
-    if(mode==Full3DThermalMode::model_h) {
-        auto ba=bc[0],bb=bc[1];ba.capacity_flux={};bb.capacity_flux={};
+    if(true_h) {
+        if(std::any_of(input.sources.begin(),input.sources.end(),[](auto source){
+            return source.size && std::any_of(source.data,source.data+source.size,[](double x){return x!=0.;});}))
+            throw std::invalid_argument("full 3D true-h energy does not support physical sources");
+        for(const auto& t:temperature)if(!finite(t))throw std::domain_error("nonfinite full 3D thermal return");
+        ranges.temperature(temperature,"main","real-cell(x,y,z)-return");
+        // The next checkpoint must own an active EOS solve, not completed preparation.
+        start_enthalpy();
+        return;
+    }
+    auto ba=bc[0],bb=bc[1];ba.capacity_flux={};bb.capacity_flux={};
+    auto* audit=&e.physical_audit.emplace();
+    if(g.nz==1 && mode!=Full3DThermalMode::model_h) {
+        for(std::size_t s=0;s<2;++s)
+            if(active(s)&&std::any_of(e.mass[s][2].begin(),e.mass[s][2].end(),[](double value){return value!=0.;}))
+                throw std::invalid_argument("Nz=1 model enthalpy requires zero mass on both z boundaries");
+        const double depth=sum(g.dz);
+        const GridView planar{g.nx,g.ny,1,g.dx,g.dy,{&unit_depth,1}};
+        for(std::size_t s=0;s<2;++s)for(std::size_t axis=0;axis<2;++axis) {
+            planar_mass[s][axis]=e.mass[s][axis];
+            for(double& value:planar_mass[s][axis])value/=depth;
+        }
+        ModelHControl2D mc;
+        mc.max_iterations=run.budget;
+        mc.q_relative_tolerance=2e-8;
+        mc.warm_start=true;
+        mc.cancel=control.cancel;
+        mc.context=control.context;
+        mc.second_order_b=false;
+        mc.strict_energy_balance=true;
+        mc.step_limit=run.startup_alpha_max;
+        mc.cpu_threads=control.enthalpy.cpu_threads;
+        const auto settings=model_h_common::apply_iteration_tolerances(mc,control.model_h_iterations,total);
+        if(!saved)run.record.model_h_iterations.push_back(settings);
+        const ModelHFluid2D a{input.a.fluid,view(conductivity[0]),view(hv[0]),view(planar_mass[0][0]),view(planar_mass[0][1]),ba};
+        const ModelHFluid2D b{input.b.fluid,view(conductivity[1]),view(hv[1]),view(planar_mass[1][0]),view(planar_mass[1][1]),bb};
+        if(saved) {
+            auto state=*saved->model_h_2d;state.iteration.temperature=temperature;
+            model_h_2d=std::make_unique<ModelHRun2D>(planar,a,b,geo.solid_conductivity,fields,mc,state,prescribed,audit);
+        } else model_h_2d=std::make_unique<ModelHRun2D>(planar,a,b,geo.solid_conductivity,fields,mc,prescribed,audit);
+    } else {
+        // Unified 3D Coupled Newton-GMRES + Block-GMG thermal solver for both variable-cp and constant-cp routes.
         ModelHControl3D mc;
         mc.max_iterations=run.budget;
         mc.q_relative_tolerance=1e-4;
@@ -1314,111 +1666,21 @@ void ThermalRun::start(const Full3DThermalRunState* saved) {
         mc.cancel=control.cancel;
         mc.context=control.context;
         mc.cpu_threads=control.enthalpy.cpu_threads;
-        mc.strict_energy_balance=strict_model_h(input);
+        mc.strict_energy_balance=(mode==Full3DThermalMode::model_h) ? strict_model_h(input) : true;
         mc.step_limit=run.startup_alpha_max;
         const auto settings=model_h_common::apply_iteration_tolerances(mc,control.model_h_iterations,total);
         if(!saved)run.record.model_h_iterations.push_back(settings);
-        const ModelHFluid3D a{input.a.fluid,view(conductivity[0]),view(hv[0]),view(e.mass[0][0]),view(e.mass[0][1]),view(e.mass[0][2]),ba,input.sources[0]};
-        const ModelHFluid3D b{input.b.fluid,view(conductivity[1]),view(hv[1]),view(e.mass[1][0]),view(e.mass[1][1]),view(e.mass[1][2]),bb,input.sources[1]};
-        auto* audit=&e.physical_audit.emplace();
+        const double cp_a=(mode==Full3DThermalMode::model_h || control.variable_rho_cp) ? 0. : properties.inlet[0].cp;
+        const double cp_b=(mode==Full3DThermalMode::model_h || control.variable_rho_cp) ? 0. : properties.inlet[1].cp;
+        const ModelHFluid3D a{input.a.fluid,view(conductivity[0]),view(hv[0]),view(e.mass[0][0]),view(e.mass[0][1]),view(e.mass[0][2]),ba,input.sources[0],cp_a};
+        const ModelHFluid3D b{input.b.fluid,view(conductivity[1]),view(hv[1]),view(e.mass[1][0]),view(e.mass[1][1]),view(e.mass[1][2]),bb,input.sources[1],cp_b};
         if(saved) {
             auto state=*saved->model_h_3d;state.iteration.temperature=temperature;
-            model_h_3d=std::make_unique<ModelHRun3D>(g,a,b,geo.solid_conductivity,input.sources[2],fields,mc,state,ArrayView<const double>{},audit);
-        } else model_h_3d=std::make_unique<ModelHRun3D>(g,a,b,geo.solid_conductivity,input.sources[2],fields,mc,ArrayView<const double>{},audit);
-    } else {
-        if(g.nz>1 && (control.conservative || !control.force_cell_centered)) {
-            const StaggeredTemperatureFluid a{view(conductivity[0]),view(hv[0]),epsilon(0),view(rho_cp[0]),views(e.face_velocity[0]),bc[0],input.sources[0]};
-            const StaggeredTemperatureFluid b{view(conductivity[1]),view(hv[1]),epsilon(1),view(rho_cp[1]),views(e.face_velocity[1]),bc[1],input.sources[1]};
-            auto* audit=control.conservative && !true_h?&e.physical_audit.emplace():nullptr;
-            if(saved) {
-                auto state=*saved->staggered;state.iteration.temperature=temperature;
-                staggered.restore_active(g,a,b,geo.solid_conductivity,fields,tc,control.conservative,
-                    control.red_black_energy,state,prescribed,input.sources[2],audit);
-            } else staggered.start(g,a,b,geo.solid_conductivity,fields,tc,control.conservative,
-                control.red_black_energy,prescribed,input.sources[2],audit);
-        } else {
-            if(std::any_of(input.sources.begin(),input.sources.end(),[](auto source){
-                return source.size && std::any_of(source.data,source.data+source.size,[](double x){return x!=0.;});}))
-                throw std::invalid_argument("nonzero 3D MMS sources require staggered velocities");
-            if(true_h) {
-                const auto& va=result.flow[0].velocity_real;
-                const auto vb=views(result.flow[1].velocity_real);
-                planar_capacity=e.inlet_capacity;
-                if(g.nz==1) {
-                    tc.chunk_iterations=500;tc.q_relative_tolerance=2e-8;
-                    tc.alpha_a=.7;tc.alpha_solid=1.;tc.alpha_b=1.;tc.second_order_b=false;
-                    for(std::size_t s=0;s<2;++s) {
-                        for(double& value:planar_capacity[s])value/=sum(g.dz);
-                        bc[s].capacity_flux=view(planar_capacity[s]);
-                    }
-                }
-                const auto scheme=g.nz==1?TemperatureScheme::cell_centered_2d:TemperatureScheme::cell_centered_3d;
-                const TemperatureFluidView a{view(conductivity[0]),view(hv[0]),epsilon(0),view(rho_cp[0]),view(va[0]),view(va[1]),view(va[2]),bc[0]};
-                const TemperatureFluidView b{view(conductivity[1]),view(hv[1]),epsilon(1),view(rho_cp[1]),vb[0],vb[1],vb[2],bc[1]};
-                validate_true_h_preparation(scheme,g,a,b,geo.solid_conductivity,fields,tc,false);
-            } else {
-                auto ba=bc[0],bb=bc[1];ba.capacity_flux={};bb.capacity_flux={};
-                auto* audit=&e.physical_audit.emplace();
-                if(g.nz==1) {
-                    for(std::size_t s=0;s<2;++s)
-                        if(active(s)&&std::any_of(e.mass[s][2].begin(),e.mass[s][2].end(),[](double value){return value!=0.;}))
-                            throw std::invalid_argument("Nz=1 model enthalpy requires zero mass on both z boundaries");
-                    const double depth=sum(g.dz);
-                    const GridView planar{g.nx,g.ny,1,g.dx,g.dy,{&unit_depth,1}};
-                    for(std::size_t s=0;s<2;++s)for(std::size_t axis=0;axis<2;++axis) {
-                        planar_mass[s][axis]=e.mass[s][axis];
-                        for(double& value:planar_mass[s][axis])value/=depth;
-                    }
-                    ModelHControl2D mc;
-                    mc.max_iterations=run.budget;
-                    mc.q_relative_tolerance=2e-8;
-                    mc.warm_start=true;
-                    mc.cancel=control.cancel;
-                    mc.context=control.context;
-                    mc.second_order_b=false;
-                    mc.strict_energy_balance=true;
-                    mc.step_limit=run.startup_alpha_max;
-                    mc.cpu_threads=control.enthalpy.cpu_threads;
-                    const auto settings=model_h_common::apply_iteration_tolerances(mc,control.model_h_iterations,total);
-                    if(!saved)run.record.model_h_iterations.push_back(settings);
-                    const ModelHFluid2D a{input.a.fluid,view(conductivity[0]),view(hv[0]),view(planar_mass[0][0]),view(planar_mass[0][1]),ba};
-                    const ModelHFluid2D b{input.b.fluid,view(conductivity[1]),view(hv[1]),view(planar_mass[1][0]),view(planar_mass[1][1]),bb};
-                    if(saved) {
-                        auto state=*saved->model_h_2d;state.iteration.temperature=temperature;
-                        model_h_2d=std::make_unique<ModelHRun2D>(planar,a,b,geo.solid_conductivity,fields,mc,state,prescribed,audit);
-                    } else model_h_2d=std::make_unique<ModelHRun2D>(planar,a,b,geo.solid_conductivity,fields,mc,prescribed,audit);
-                } else {
-                    ModelHControl3D mc;
-                    mc.max_iterations=run.budget;
-                    mc.q_relative_tolerance=1e-4;
-                    mc.warm_start=true;
-                    mc.cancel=control.cancel;
-                    mc.context=control.context;
-                    mc.cpu_threads=control.enthalpy.cpu_threads;
-                    mc.strict_energy_balance=true;
-                    mc.step_limit=run.startup_alpha_max;
-                    const auto settings=model_h_common::apply_iteration_tolerances(mc,control.model_h_iterations,total);
-                    if(!saved)run.record.model_h_iterations.push_back(settings);
-                    const ModelHFluid3D a{input.a.fluid,view(conductivity[0]),view(hv[0]),view(e.mass[0][0]),view(e.mass[0][1]),view(e.mass[0][2]),ba,{}};
-                    const ModelHFluid3D b{input.b.fluid,view(conductivity[1]),view(hv[1]),view(e.mass[1][0]),view(e.mass[1][1]),view(e.mass[1][2]),bb,{}};
-                    if(saved) {
-                        auto state=*saved->model_h_3d;state.iteration.temperature=temperature;
-                        model_h_3d=std::make_unique<ModelHRun3D>(g,a,b,geo.solid_conductivity,ArrayView<const double>{},fields,mc,state,prescribed,audit);
-                    } else model_h_3d=std::make_unique<ModelHRun3D>(g,a,b,geo.solid_conductivity,ArrayView<const double>{},fields,mc,prescribed,audit);
-                }
-            }
-        }
+            model_h_3d=std::make_unique<ModelHRun3D>(g,a,b,geo.solid_conductivity,input.sources[2],fields,mc,state,prescribed,audit);
+        } else model_h_3d=std::make_unique<ModelHRun3D>(g,a,b,geo.solid_conductivity,input.sources[2],fields,mc,prescribed,audit);
     }
     if((model_h_3d && model_h_3d->phase()==ModelHPhase::cancelled)
-       || (model_h_2d && model_h_2d->phase()==ModelHPhase::cancelled)
-       || (!model_h_3d && !model_h_2d && staggered.phase()==TemperaturePhase::cancelled))throw Cancelled{};
-    if(true_h) {
-        if(staggered.phase()==TemperaturePhase::completed)e.staggered=staggered.take_result();
-        for(const auto& t:temperature)if(!finite(t))throw std::domain_error("nonfinite full 3D thermal return");
-        ranges.temperature(temperature,"main","real-cell(x,y,z)-return");
-        // The next checkpoint must own an active EOS solve, not completed preparation.
-        start_enthalpy();
-    }
+       || (model_h_2d && model_h_2d->phase()==ModelHPhase::cancelled))throw Cancelled{};
 }
 
 void ThermalRun::start_enthalpy(const EnthalpyRunState* saved) {
@@ -1427,10 +1689,13 @@ void ThermalRun::start_enthalpy(const EnthalpyRunState* saved) {
         for(std::size_t s=0;s<2;++s) {
             auto faces=e.face_velocity[s];
             balance_outflow(g,side(s).direction,faces,multiply(epsilon(s),view(result.flow[s].density_real)));
-            const auto projected=staggered.project_capacity_faces(g,epsilon(s),view(result.flow[s].density_real),views(faces));
+            const auto projected=staggered.project_capacity_faces(g,epsilon(s),view(result.flow[s].density_real),views(faces),control.enthalpy.cpu_threads);
             e.mass[s]=mass_faces(g,projected.velocity,epsilon(s),result.flow[s].density_real);
             if(const auto* error=port_check::energy_error(g,side(s),e.mass[s]))throw std::invalid_argument(error);
             e.enthalpy[s].resize(temperature[s].size());
+        }
+        if(run.record.outer_index==0 && !control.initial_solid_temperature.has_value()) {
+            warm_start_true_h_coarse(input,control,physics,e,hv,temperature);
         }
         for(std::size_t s=0;s<2;++s) {
             record_property_samples(e.property_sampling,s,static_cast<std::int64_t>(run.record.outer_index),"thermal",
@@ -1523,8 +1788,7 @@ bool ThermalRun::advance() {
             audit.prescribed_b_power*=depth;
         }
     } else {
-        if(staggered.phase()==TemperaturePhase::active && staggered.advance()==TemperaturePhase::active)return false;
-        e.staggered=staggered.take_result();solved=e.staggered->iteration;
+        throw std::logic_error("full 3D thermal run has no active solver");
     }
     if(solved.stop==TemperatureStop::cancelled)throw Cancelled{};
     record.thermal_converged=solved.stop==TemperatureStop::converged;
@@ -1596,6 +1860,7 @@ void ThermalRun::evaluate_properties(std::size_t outer, bool defer_a_density,
         if(s==0 || !(control.variable_rho_cp && a.fluid==Fluid::air && active(s)))mask|=8;
         if((s==0 && !control.variable_rho_cp) || (s==1 && !(control.variable_rho_cp && a.fluid==Fluid::air && active(s))))mask|=1;
         observations.property(s,"property","property-refresh","real-cell(x,y,z)",{g.nx,g.ny,g.nz},view(temperature[s]),mask);
+        properties.prefetch_parallel(s,temperature[s],control.enthalpy.cpu_threads);
         for(std::size_t p=0;p<temperature[s].size();++p) {
             const auto property=properties.sample(s,p,temperature[s]);
             next_conductivity[s][p]=epsilon(s)[p]*property.k+dispersion[s];
@@ -1627,7 +1892,6 @@ void ThermalRun::snapshot(Full3DRunState& state) const {
         if(enthalpy) {saved.enthalpy=enthalpy->snapshot();saved.enthalpy->fields={};}
         else if(model_h_2d) {saved.model_h_2d=model_h_2d->snapshot();saved.model_h_2d->iteration.temperature={};}
         else if(model_h_3d) {saved.model_h_3d=model_h_3d->snapshot();saved.model_h_3d->iteration.temperature={};}
-        else {saved.staggered=staggered.snapshot_active();saved.staggered->iteration.temperature={};}
     }
 }
 
@@ -1640,7 +1904,7 @@ void ThermalRun::restore_fields(const Full3DRunState& state) {
 void ThermalRun::restore_active(const std::optional<Full3DThermalRunState>& state) {
     if(state) {
         pending=state;start(&*state);
-        pending->model_h_2d.reset();pending->model_h_3d.reset();pending->staggered.reset();
+        pending->model_h_2d.reset();pending->model_h_3d.reset();
         pending->enthalpy.reset();
     }
 }
@@ -1686,7 +1950,21 @@ void finish_result(const Full3DInput& input,const Full3DControl& control,
         // Kept capacity routes report EOS duty separately from their thermal update.
         const auto reporting_energy=mode==Full3DThermalMode::true_h
             ?physics[s].energy:EnergyRelation::eos_h_TP;
-        for(std::size_t p=0;p<temperature[s].size();++p) {
+        if(uses_co2_eos(a.fluid) && temperature[s].size()>=8192 && control.enthalpy.cpu_threads>1) {
+            const std::size_t lanes=std::min<std::size_t>(control.enthalpy.cpu_threads,16);
+            std::vector<std::exception_ptr> errors(lanes);
+            ThreadPool pool(lanes);
+            pool.parallel_for_chunks(0,temperature[s].size(),1024,[&](std::size_t lo,std::size_t hi,std::size_t lane) {
+                try {
+                    EnthalpyEOS local_eos;
+                    for(std::size_t p=lo;p<hi;++p)
+                        local_eos.validate(a.fluid,temperature[s][p],f.pressure_real[p],"3D final report state");
+                } catch(...) {
+                    if(!errors[lane])errors[lane]=std::current_exception();
+                }
+            });
+            for(auto& err:errors)if(err)std::rethrow_exception(err);
+        } else for(std::size_t p=0;p<temperature[s].size();++p) {
             if(a.fluid==Fluid::water) properties.evaluator.check_water(temperature[s][p],f.pressure_real[p]);
             else if(uses_co2_eos(a.fluid)) eos.validate(a.fluid,temperature[s][p],f.pressure_real[p],"3D final report state");
         }
@@ -2036,11 +2314,7 @@ std::array<SidePhysics,2> resolve_full_3d_physics(const Full3DInput& input,const
     if(!input.solve_b && input.a.fluid==Fluid::sco2)
         throw std::invalid_argument("single-A sCO2 execution is retired");
     const auto mode=thermal_mode(input,control);
-    const bool cc=mode==Full3DThermalMode::temperature
-        && (input.geometry.grid.nz==1 || (!control.conservative && control.force_cell_centered));
-    const auto relation=mode==Full3DThermalMode::true_h?EnergyRelation::eos_h_TP:
-        (mode==Full3DThermalMode::model_h || cc)?
-            EnergyRelation::integral_cp_T:EnergyRelation::capacity_temperature;
+    const auto relation=mode==Full3DThermalMode::true_h?EnergyRelation::eos_h_TP:EnergyRelation::integral_cp_T;
     std::array<SidePhysics,2> selected;
     for(std::size_t side=0;side<2;++side) {
         const auto fluid=side?input.b.fluid:input.a.fluid;
@@ -2127,7 +2401,8 @@ Full3DPhase Full3DRun::advance_step(bool drain_flow, bool allow_checkpoint_pair,
                 const bool initial=initial_flow(impl_->phase);
                 const auto outer=runtime.result.outer.size();
                 const std::string stage=initial?"init":"outer"+std::to_string(outer-1);
-                const bool eligible=*side==0 && input.solve_b && control.enthalpy.cpu_threads>1 && !control.simple.progress;
+                const bool eligible=*side==0 && input.solve_b && control.enthalpy.cpu_threads>1
+                    && !control.simple.progress && !runtime.flow.sequential_large_flow();
                 auto& saved=impl_->checkpoint_flow;
                 if(allow_checkpoint_pair && eligible && !saved)
                     saved=std::make_unique<CheckpointFlow>(runtime,initial,probe);
@@ -2413,15 +2688,13 @@ void validate_continuation(const Full3DInput& input,const Full3DControl& control
     if(state.thermal) {
         const auto& run=*state.thermal;const auto& e=run.evidence;const auto& record=run.record;
         const auto mode=thermal_mode(input,control);const bool eos=mode==Full3DThermalMode::true_h;
-        const bool staggered=g.nz>1 && (control.conservative || !control.force_cell_centered);
         const bool model=mode==Full3DThermalMode::model_h;
-        const auto owners=run.model_h_2d.has_value()+run.model_h_3d.has_value()+run.staggered.has_value()
+        const auto owners=run.model_h_2d.has_value()+run.model_h_3d.has_value()
             +run.enthalpy.has_value();
         if(owners!=1 || e.outer_index!=outer || record.outer_index!=outer || e.mode!=mode
            || (run.enthalpy.has_value()!=eos)
-           || (run.staggered && (model || !staggered))
            || (run.model_h_2d && (eos || g.nz!=1))
-           || (run.model_h_3d && !(model || (!eos && !staggered && g.nz>1)))
+           || (run.model_h_3d && (eos || g.nz<=1))
            || record.rejected_startup_iterations.size()!=record.rejected_startup_reasons.size())
             throw std::invalid_argument("invalid full 3D continuation thermal owner");
         const bool integral=run.model_h_2d.has_value() || run.model_h_3d.has_value();
@@ -2480,7 +2753,7 @@ void validate_continuation(const Full3DInput& input,const Full3DControl& control
                 throw std::invalid_argument("full 3D continuation thermal input differs from the current state");
             for(std::size_t d=0;d<3;++d) {
                 check(e.face_velocity[side][d],faces[d]);
-                check(e.mass[side][d],model || (mode==Full3DThermalMode::temperature && !staggered) || run.enthalpy?faces[d]:0);
+                check(e.mass[side][d],faces[d]);
             }
             check(e.enthalpy[side],run.enthalpy?n:0);
             const auto direction=side?input.b.direction:input.a.direction;
@@ -2490,7 +2763,6 @@ void validate_continuation(const Full3DInput& input,const Full3DControl& control
         const auto empty=[&](const auto& fields) {for(const auto& field:fields)check(field,0);};
         if(run.model_h_2d)empty(run.model_h_2d->iteration.temperature);
         if(run.model_h_3d)empty(run.model_h_3d->iteration.temperature);
-        if(run.staggered)empty(run.staggered->iteration.temperature);
         if(run.enthalpy)empty(run.enthalpy->fields);
     }
 

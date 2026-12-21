@@ -181,13 +181,6 @@ template<class Archive,class Value> void walk(Archive& archive,Value& value,Temp
 template<class Archive,class Value> void walk(Archive& archive,Value& value,MacProjectionInfo*) {
     FIELD(skipped) FIELD(used_bordered_lu) FIELD(cg_iterations) FIELD(rhs_mean) FIELD(residual_relative)
 }
-template<class Archive,class Value> void walk(Archive& archive,Value& value,StaggeredFluidResidual*) {
-    FIELD(available) FIELD(cells) FIELD(sum) FIELD(maximum) FIELD(exchange)
-    FIELD(global_ratio) FIELD(cell_ratio)
-}
-template<class Archive,class Value> void walk(Archive& archive,Value& value,StaggeredTemperatureResult*) {
-    FIELD(iteration) FIELD(projection) FIELD(residual)
-}
 template<class Archive,class Value> void walk(Archive& archive,Value& value,PhysicalHeatLedger*) {
     FIELD(advective_out) FIELD(diffusive_out) FIELD(residual) FIELD(source_integral) FIELD(solved)
     FIELD(prescribed_b_power) FIELD(boundary_complete)
@@ -196,7 +189,7 @@ template<class Archive,class Value> void walk(Archive& archive,Value& value,Full
     FIELD(property_sampling) FIELD(mode) FIELD(outer_index) FIELD(temperature) FIELD(pressure)
     FIELD(hv) FIELD(rho_cp) FIELD(conductivity) FIELD(mass) FIELD(face_velocity)
     FIELD(inlet_capacity) FIELD(enthalpy) FIELD(actual_conductivity) FIELD(enthalpy_boundary_power) FIELD(model_h)
-    FIELD(true_h) FIELD(staggered) FIELD(temperature_cp_coefficients) FIELD(temperature_algorithm) FIELD(physical_audit)
+    FIELD(true_h) FIELD(temperature_cp_coefficients) FIELD(temperature_algorithm) FIELD(physical_audit)
 }
 template<class Archive,class Value> void walk(Archive& archive,Value& value,Full3DOuterRecord*) {
     FIELD(outer_index) FIELD(thermal_iterations) FIELD(thermal_residual) FIELD(temperature_change) FIELD(inlet_pressure)
@@ -248,12 +241,6 @@ template<class Archive,class Value> void walk(Archive& archive,Value& value,Mode
 template<class Archive,class Value> void walk(Archive& archive,Value& value,ModelHRunState3D*) {
     FIELD(iteration) FIELD(result)
 }
-template<class Archive,class Value> void walk(Archive& archive,Value& value,TemperatureRunState*) {
-    FIELD(temperature) FIELD(result)
-}
-template<class Archive,class Value> void walk(Archive& archive,Value& value,StaggeredTemperatureRunState*) {
-    FIELD(iteration) FIELD(velocity) FIELD(projection)
-}
 template<class Archive,class Value> void walk(Archive& archive,Value& value,EnthalpySideState*) {
     FIELD(transport)
 }
@@ -263,7 +250,7 @@ template<class Archive,class Value> void walk(Archive& archive,Value& value,Enth
 template<class Archive,class Value> void walk(Archive& archive,Value& value,Full3DThermalRunState*) {
     FIELD(evidence) FIELD(record) FIELD(initial) FIELD(budget) FIELD(remaining)
     FIELD(startup_attempt) FIELD(startup_alpha_max)
-    FIELD(model_h_2d) FIELD(model_h_3d) FIELD(staggered) FIELD(enthalpy)
+    FIELD(model_h_2d) FIELD(model_h_3d) FIELD(enthalpy)
 }
 template<class Archive,class Value> void walk(Archive& archive,Value& value,Full2DSide*) {
     FIELD(fluid) FIELD(direction) FIELD(inlet_temperature) FIELD(inlet_pressure) FIELD(inlet_velocity)

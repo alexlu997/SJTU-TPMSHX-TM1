@@ -38,6 +38,15 @@ public:
                                              SimpleFacesView<const double> d,
                                              ArrayView<const double> rho_eps,
                                              ThreadPool* pool = nullptr);
+    // Direct 7-point structured 3D assembly bypassing CSR value writes.
+    // Returns false if any active cell is degenerate (diagonal < 1e-30),
+    // signaling the caller to fall back to CSR assemble_unchecked().
+    bool assemble_structured_3d_unchecked(const GridView& grid,
+                                          SimpleFacesView<const double> velocity,
+                                          SimpleFacesView<const double> d,
+                                          ArrayView<const double> rho_eps,
+                                          StructuredPressure3D& out,
+                                          ThreadPool* pool = nullptr) const;
     const PressureSystem& system() const { return system_; }
     const std::vector<unsigned char>& cell_kind() const { return system_.pin_mask; }
 private:

@@ -8,6 +8,7 @@
 #include <vector>
 
 namespace tpmshx {
+class ThreadPool;
 
 // Pressure system used by the native SIMPLE drivers. SuperLU is called only
 // through the protected C allocation/ABORT boundary; no C++ frame is jumped.
@@ -20,6 +21,16 @@ struct PressureSystem {
     std::vector<unsigned char> pin_mask;
 };
 
+// Direct 7-point symmetric structured 3D pressure system used by Simple3DSolver
+// on large grids (> 2,000 cells) to avoid per-iteration CSR build/validate/unpack.
+// cx[p] is the positive conductance between p and p + ny*nz (zero if either is pinned);
+// cy[p] between p and p + nz; cz[p] between p and p + 1.
+struct StructuredPressure3D {
+    std::size_t nx = 0, ny = 0, nz = 0;
+    std::vector<double> diag, inv_diag, cx, cy, cz, rhs;
+    std::vector<unsigned char> pin_mask;
+};
+
 struct PressureControl {
     int dimension = 3;  // 2D uses LU. The 3D solver depends on the cell count.
     double relative_tolerance = 1e-7;  // SIMPLE tolerance for 3D grids above 2,000 cells.
@@ -29,6 +40,7 @@ struct PressureControl {
     // Optional structured 3D grid shape and thread budget for parallel GMG-PCG.
     std::size_t nx = 0, ny = 0, nz = 0;
     std::size_t cpu_threads = 1;
+    ThreadPool* external_pool = nullptr;
 };
 
 struct PressureResult {
@@ -68,6 +80,9 @@ public:
     PressureCandidate(const PressureCandidate&) = delete;
     PressureCandidate& operator=(const PressureCandidate&) = delete;
     PressureResult solve(const PressureSystem&, const PressureControl& = {});
+    // Direct structured 3D solve bypassing CSR assembly/validation/unpack.
+    // Returns success=false without throwing if GMG fails so caller can fall back to CSR.
+    PressureResult solve_structured_3d(const StructuredPressure3D&, const PressureControl& = {});
     PressureState snapshot() const;
     void restore(const PressureState&);
     // Copy the live ordering, hierarchy and work arrays for an independent stream.

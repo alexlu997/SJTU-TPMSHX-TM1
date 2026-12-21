@@ -132,8 +132,9 @@ inline double fast_norm(const Eigen::VectorXd& v, ThreadPool* pool = nullptr) {
 }
 
 // Parallel Arnoldi projection: h[0..cols-1] = V(:,0..cols-1)^T * w, then w -= V(:,0..cols-1) * h.
-inline void arnoldi_project(const Eigen::MatrixXd& V, int cols, Eigen::VectorXd& w,
-                            Eigen::VectorXd& h_out, ThreadPool* pool) {
+// Returns the updated Euclidean norm ||w||_2 fused into the subtraction pass.
+inline double arnoldi_project(const Eigen::MatrixXd& V, int cols, Eigen::VectorXd& w,
+                              Eigen::VectorXd& h_out, ThreadPool* pool) {
     const Eigen::Index n = w.size();
     if (!pool || pool->thread_count() <= 1 || n < 16384) {
         auto Vk = V.leftCols(cols);
@@ -143,9 +144,9 @@ inline void arnoldi_project(const Eigen::MatrixXd& V, int cols, Eigen::VectorXd&
             throw std::domain_error("nonfinite coupled model-h Arnoldi dot product");
         }
         w.noalias() -= Vk * hk;
-        return;
+        return fast_norm(w, nullptr);
     }
-    // Single parallel pass for all cols dot products, then parallel row-chunk update.
+    // Single parallel pass for all cols dot products, then parallel row-chunk update fused with norm^2.
     const std::size_t n_sz = static_cast<std::size_t>(n);
     const std::size_t threads = pool->thread_count();
     const std::size_t chunks = std::min<std::size_t>(threads, std::max<std::size_t>(1, n_sz / 4096));
@@ -164,12 +165,142 @@ inline void arnoldi_project(const Eigen::MatrixXd& V, int cols, Eigen::VectorXd&
     if (!h_out.head(cols).allFinite()) {
         throw std::domain_error("nonfinite coupled model-h Arnoldi dot product");
     }
-    pool->parallel_for(0, n_sz, 4096, [&](std::size_t lo, std::size_t hi) {
-        const Eigen::Index len = static_cast<Eigen::Index>(hi - lo);
-        const Eigen::Index off = static_cast<Eigen::Index>(lo);
-        w.segment(off, len).noalias() -= V.block(off, 0, len, cols) * h_out.head(cols);
-    });
+    const double sq = pool->parallel_reduce(
+        0, n_sz, 4096, 0.,
+        [&](std::size_t lo, std::size_t hi) {
+            const Eigen::Index len = static_cast<Eigen::Index>(hi - lo);
+            const Eigen::Index off = static_cast<Eigen::Index>(lo);
+            auto seg = w.segment(off, len);
+            seg.noalias() -= V.block(off, 0, len, cols) * h_out.head(cols);
+            return seg.squaredNorm();
+        },
+        [](double a, double b) { return a + b; });
+    if (std::isfinite(sq) && sq > 0.) {
+        const double nrm = std::sqrt(sq);
+        if (std::isfinite(nrm)) return nrm;
+    }
+    return w.stableNorm();
 }
+
+inline bool fast_all_finite(const double* data, std::size_t n, ThreadPool* pool = nullptr) {
+    if (pool && pool->thread_count() > 1 && n >= 32768) {
+        return pool->parallel_reduce(
+            0, n, 8192, 1,
+            [&](std::size_t lo, std::size_t hi) -> int {
+                for (std::size_t i = lo; i < hi; ++i) if (!std::isfinite(data[i])) return 0;
+                return 1;
+            },
+            [](int a, int b) { return a && b ? 1 : 0; }) != 0;
+    }
+    for (std::size_t i = 0; i < n; ++i) if (!std::isfinite(data[i])) return false;
+    return true;
+}
+
+inline bool fast_scale_copy_finite(double* dst, const double* src, double scale,
+                                   std::size_t n, ThreadPool* pool = nullptr) {
+    if (pool && pool->thread_count() > 1 && n >= 32768) {
+        return pool->parallel_reduce(
+            0, n, 8192, 1,
+            [&](std::size_t lo, std::size_t hi) -> int {
+                int ok = 1;
+                for (std::size_t i = lo; i < hi; ++i) {
+                    const double v = src[i] * scale;
+                    dst[i] = v;
+                    if (!std::isfinite(v)) ok = 0;
+                }
+                return ok;
+            },
+            [](int a, int b) { return (a && b) ? 1 : 0; }) != 0;
+    }
+    bool ok = true;
+    for (std::size_t i = 0; i < n; ++i) {
+        const double v = src[i] * scale;
+        dst[i] = v;
+        if (!std::isfinite(v)) ok = false;
+    }
+    return ok;
+}
+
+inline double fast_norm_checked(const Eigen::VectorXd& v, bool& finite_out, ThreadPool* pool = nullptr) {
+    const std::size_t n = static_cast<std::size_t>(v.size());
+    if (pool && pool->thread_count() > 1 && n >= 16384) {
+        struct Res { double sq = 0.; int ok = 1; };
+        const Res res = pool->parallel_reduce(
+            0, n, 8192, Res{},
+            [&](std::size_t lo, std::size_t hi) {
+                const double* vp = v.data();
+                double acc = 0.;
+                int ok = 1;
+                for (std::size_t i = lo; i < hi; ++i) {
+                    const double x = vp[i];
+                    if (!std::isfinite(x)) ok = 0;
+                    acc += x * x;
+                }
+                return Res{acc, ok};
+            },
+            [](const Res& a, const Res& b) { return Res{a.sq + b.sq, (a.ok && b.ok) ? 1 : 0}; });
+        finite_out = (res.ok != 0);
+        if (!finite_out) return std::numeric_limits<double>::quiet_NaN();
+        if (std::isfinite(res.sq) && res.sq > 0.) {
+            const double nrm = std::sqrt(res.sq);
+            if (std::isfinite(nrm)) return nrm;
+        }
+        return v.stableNorm();
+    }
+    finite_out = v.allFinite();
+    if (!finite_out) return std::numeric_limits<double>::quiet_NaN();
+    const double nrm = v.norm();
+    if (std::isfinite(nrm) && nrm > 0.) return nrm;
+    return v.stableNorm();
+}
+
+inline void fast_sub(double* dst, const double* a, const double* b,
+                     std::size_t n, ThreadPool* pool = nullptr) {
+    if (pool && pool->thread_count() > 1 && n >= 32768) {
+        pool->parallel_for(0, n, 8192, [&](std::size_t lo, std::size_t hi) {
+            for (std::size_t i = lo; i < hi; ++i) dst[i] = a[i] - b[i];
+        });
+    } else {
+        for (std::size_t i = 0; i < n; ++i) dst[i] = a[i] - b[i];
+    }
+}
+
+inline void fast_add(double* dst, const double* a, const double* b,
+                     std::size_t n, ThreadPool* pool = nullptr) {
+    if (pool && pool->thread_count() > 1 && n >= 32768) {
+        pool->parallel_for(0, n, 8192, [&](std::size_t lo, std::size_t hi) {
+            for (std::size_t i = lo; i < hi; ++i) dst[i] = a[i] + b[i];
+        });
+    } else {
+        for (std::size_t i = 0; i < n; ++i) dst[i] = a[i] + b[i];
+    }
+}
+
+// Reusable Arnoldi workspace to avoid reallocating/page-faulting O(n * restart)
+// matrices on every Newton step for large 3D grids.
+struct GmresWorkspace {
+    Eigen::MatrixXd V;
+    Eigen::MatrixXd H;
+    Eigen::VectorXd cs, sn, g, h_tmp, h_corr, y_vec;
+    Eigen::VectorXd r, z, w, trial_delta, ax, next_r;
+
+    void ensure(Eigen::Index n, int m) {
+        if (V.rows() != n || V.cols() != m + 1) V.resize(n, m + 1);
+        if (H.rows() != m + 1 || H.cols() != m) H.resize(m + 1, m);
+        if (cs.size() != m) cs.resize(m);
+        if (sn.size() != m) sn.resize(m);
+        if (g.size() != m + 1) g.resize(m + 1);
+        if (h_tmp.size() != m + 1) h_tmp.resize(m + 1);
+        if (h_corr.size() != m + 1) h_corr.resize(m + 1);
+        if (y_vec.size() != m) y_vec.resize(m);
+        if (r.size() != n) r.resize(n);
+        if (z.size() != n) z.resize(n);
+        if (w.size() != n) w.resize(n);
+        if (trial_delta.size() != n) trial_delta.resize(n);
+        if (ax.size() != n) ax.resize(n);
+        if (next_r.size() != n) next_r.resize(n);
+    }
+};
 
 template <class ApplyA, class ApplyPrecond, class RebuildPrecond, class CancelCheck>
 GmresStepOutcome solve_coupled_gmres(
@@ -181,9 +312,11 @@ GmresStepOutcome solve_coupled_gmres(
     RebuildPrecond&& rebuild_precond,
     CancelCheck&& is_cancelled,
     const GmresDiagnosticContext& diag_ctx = {},
-    ThreadPool* pool = nullptr) {
+    ThreadPool* pool = nullptr,
+    GmresWorkspace* workspace = nullptr) {
     const Eigen::Index n = rhs.size();
-    if (!rhs.allFinite()) {
+    const std::size_t n_sz = static_cast<std::size_t>(n);
+    if (!fast_all_finite(rhs.data(), n_sz, pool)) {
         throw std::domain_error("nonfinite coupled model-h residual vector");
     }
     const double rhs_norm = fast_norm(rhs, pool);
@@ -197,19 +330,29 @@ GmresStepOutcome solve_coupled_gmres(
     }
 
     const int m = std::max(1, std::min<int>(policy.restart, static_cast<int>(n)));
-    Eigen::VectorXd r = rhs;
+    GmresWorkspace local_ws;
+    GmresWorkspace& ws = workspace ? *workspace : local_ws;
+    ws.ensure(n, m);
+
+    Eigen::MatrixXd& V = ws.V;
+    Eigen::MatrixXd& H = ws.H;
+    Eigen::VectorXd& cs = ws.cs;
+    Eigen::VectorXd& sn = ws.sn;
+    Eigen::VectorXd& g = ws.g;
+    Eigen::VectorXd& h_tmp = ws.h_tmp;
+    Eigen::VectorXd& h_corr = ws.h_corr;
+    Eigen::VectorXd& y_vec = ws.y_vec;
+    Eigen::VectorXd& r = ws.r;
+    Eigen::VectorXd& z = ws.z;
+    Eigen::VectorXd& w = ws.w;
+    Eigen::VectorXd& trial_delta = ws.trial_delta;
+    Eigen::VectorXd& ax = ws.ax;
+    Eigen::VectorXd& next_r = ws.next_r;
+
+    fast_scale_copy_finite(r.data(), rhs.data(), 1., n_sz, pool);
     double r_norm = rhs_norm;
     int total_steps = 0;
     bool can_rebuild = factor_is_reused;
-
-    // Pre-allocate contiguous Arnoldi workspace once for this step.
-    Eigen::MatrixXd V(n, m + 1);
-    Eigen::MatrixXd H = Eigen::MatrixXd::Zero(m + 1, m);
-    Eigen::VectorXd cs = Eigen::VectorXd::Zero(m);
-    Eigen::VectorXd sn = Eigen::VectorXd::Zero(m);
-    Eigen::VectorXd g = Eigen::VectorXd::Zero(m + 1);
-    Eigen::VectorXd h_tmp(m + 1), h_corr(m + 1);
-    Eigen::VectorXd z(n), w(n), y_vec(m), trial_delta(n), ax(n), next_r(n);
 
     auto try_rebuild = [&](std::uint8_t reason) -> bool {
         if (!can_rebuild) return false;
@@ -219,10 +362,10 @@ GmresStepOutcome solve_coupled_gmres(
         out.rebuild_reason = reason;
         // Recompute exact defect for the fresh Arnoldi cycle.
         apply_a(out.delta, ax);
-        if (!ax.allFinite()) {
+        if (!fast_all_finite(ax.data(), n_sz, pool)) {
             throw std::domain_error("nonfinite coupled model-h operator product");
         }
-        r.noalias() = rhs - ax;
+        fast_sub(r.data(), rhs.data(), ax.data(), n_sz, pool);
         r_norm = fast_norm(r, pool);
         if (!std::isfinite(r_norm)) {
             throw std::domain_error("nonfinite coupled model-h recomputed defect");
@@ -250,41 +393,40 @@ GmresStepOutcome solve_coupled_gmres(
         }
 
         H.setZero();
+        cs.setZero();
+        sn.setZero();
         g.setZero();
         g[0] = r_norm;
-        V.col(0).noalias() = r * (1. / r_norm);
-        if (!V.col(0).allFinite()) {
+        if (!fast_scale_copy_finite(V.col(0).data(), r.data(), 1. / r_norm, n_sz, pool)) {
             throw std::domain_error("nonfinite coupled model-h Arnoldi initial vector");
         }
 
         int k = 0;
         for (; k < cycle_limit; ++k) {
             apply_precond(V.col(k), z);
-            if (!z.allFinite()) {
+            if (!fast_all_finite(z.data(), n_sz, pool)) {
                 // Non-finite preconditioner back-substitution always fails at once.
                 throw std::domain_error("nonfinite coupled model-h preconditioner solve");
             }
             apply_a(z, w);
-            if (!w.allFinite()) {
-                throw std::domain_error("nonfinite coupled model-h matrix-vector product");
-            }
 
             // Classical Gram-Schmidt (BLAS-2 GEMV) with conditional DGKS re-orthogonalization.
-            const double w_norm_before = fast_norm(w, pool);
+            bool w_finite = true;
+            const double w_norm_before = fast_norm_checked(w, w_finite, pool);
+            if (!w_finite) {
+                throw std::domain_error("nonfinite coupled model-h matrix-vector product");
+            }
             if (!std::isfinite(w_norm_before)) {
                 throw std::domain_error("nonfinite coupled model-h Arnoldi norm");
             }
-            arnoldi_project(V, k + 1, w, h_tmp, pool);
+            double h_next = arnoldi_project(V, k + 1, w, h_tmp, pool);
             H.col(k).head(k + 1) = h_tmp.head(k + 1);
-
-            double h_next = fast_norm(w, pool);
             if (!std::isfinite(h_next)) {
                 throw std::domain_error("nonfinite coupled model-h Arnoldi norm");
             }
             if (h_next < 0.7 * w_norm_before) {
-                arnoldi_project(V, k + 1, w, h_corr, pool);
+                h_next = arnoldi_project(V, k + 1, w, h_corr, pool);
                 H.col(k).head(k + 1).noalias() += h_corr.head(k + 1);
-                h_next = fast_norm(w, pool);
                 if (!std::isfinite(h_next)) {
                     throw std::domain_error("nonfinite coupled model-h Arnoldi norm");
                 }
@@ -292,8 +434,7 @@ GmresStepOutcome solve_coupled_gmres(
 
             H(k + 1, k) = h_next;
             if (h_next > 0.) {
-                V.col(k + 1).noalias() = w * (1. / h_next);
-                if (!V.col(k + 1).allFinite()) {
+                if (!fast_scale_copy_finite(V.col(k + 1).data(), w.data(), 1. / h_next, n_sz, pool)) {
                     throw std::domain_error("nonfinite coupled model-h Arnoldi vector");
                 }
             } else {
@@ -390,23 +531,23 @@ GmresStepOutcome solve_coupled_gmres(
         } else {
             w.noalias() = V.leftCols(k) * y_vec.head(k);
         }
-        if (!w.allFinite()) {
+        if (!fast_all_finite(w.data(), n_sz, pool)) {
             throw std::domain_error("nonfinite coupled model-h Krylov combination");
         }
         apply_precond(w, z);
-        if (!z.allFinite()) {
+        if (!fast_all_finite(z.data(), n_sz, pool)) {
             throw std::domain_error("nonfinite coupled model-h preconditioner update");
         }
 
-        trial_delta.noalias() = out.delta + z;
-        if (!trial_delta.allFinite()) {
+        fast_add(trial_delta.data(), out.delta.data(), z.data(), n_sz, pool);
+        if (!fast_all_finite(trial_delta.data(), n_sz, pool)) {
             throw std::domain_error("nonfinite coupled model-h direction update");
         }
         apply_a(trial_delta, ax);
-        if (!ax.allFinite()) {
+        if (!fast_all_finite(ax.data(), n_sz, pool)) {
             throw std::domain_error("nonfinite coupled model-h true residual product");
         }
-        next_r.noalias() = rhs - ax;
+        fast_sub(next_r.data(), rhs.data(), ax.data(), n_sz, pool);
         const double next_norm = fast_norm(next_r, pool);
         if (!std::isfinite(next_norm)) {
             throw std::domain_error("nonfinite coupled model-h true residual norm");
@@ -670,6 +811,7 @@ class CoupledModelHSystem {
     bool base_matrix_built_ = false;
     Eigen::VectorXd row_scale_;
     Eigen::VectorXd scaled_buf_;
+    GmresWorkspace gmres_ws_;
     double row_scale_min_ = 1., row_scale_max_ = 1.;
     NaturalIlut ilut_;
     BlockThermalGmg block_gmg_;
@@ -758,20 +900,7 @@ class CoupledModelHSystem {
         const EnergyPhase epb{side_b_.conductivity, side_b_.hv, side_b_.source, {}, side_b_.boundary, true, side_b_.strict_boundary};
         const CoupledSideView* sides[]{&side_a_, &side_b_};
 
-        active_sou_.resize(dof_, dof_);
-        active_sou_.reserve(static_cast<Eigen::Index>(est_per_cell * n_));
-        RowAccum row_acc;
-
-        auto emit_row = [&](int row) {
-            row_acc.sort();
-            active_sou_.startVec(row);
-            for (int i = 0; i < row_acc.count; ++i) {
-                const auto& kv = row_acc.entries[static_cast<std::size_t>(i)];
-                active_sou_.insertBackByOuterInner(row, kv.first) = kv.second;
-            }
-        };
-
-        auto add_diffusion = [&](std::size_t p, const std::array<std::size_t, 3>& c, int phase,
+        auto add_diffusion = [&](RowAccum& row_acc, std::size_t p, const std::array<std::size_t, 3>& c, int phase,
                                  const detail::EnergyDiffusion& diff) {
             const int row = dof_index(p, phase);
             double diag = 0.;
@@ -795,7 +924,7 @@ class CoupledModelHSystem {
             row_acc.add(row, diag);
         };
 
-        auto reserve_fluid_advection = [&](const std::array<std::size_t, 3>& c, int s) {
+        auto reserve_fluid_advection = [&](RowAccum& row_acc, const std::array<std::size_t, 3>& c, int s) {
             const auto& side = *sides[s];
             for (std::size_t axis = 0; axis < 3; ++axis) {
                 const std::size_t count = mesh_.count[axis];
@@ -824,8 +953,7 @@ class CoupledModelHSystem {
             }
         };
 
-        // Emit rows in strictly ascending DOF order: cell p, phases (0, [1], 2).
-        for (std::size_t p = 0; p < n_; ++p) {
+        auto fill_cell_rows = [&](std::size_t p, RowAccum& acc_a, RowAccum& acc_b, RowAccum& acc_s) {
             const auto c = mesh_.coord(p);
             const double vol = mesh_.volume(c);
             const double ha = side_a_.hv[p] * vol;
@@ -833,48 +961,103 @@ class CoupledModelHSystem {
             const int ra = dof_index(p, 0);
             const int rs = dof_index(p, 2);
 
-            // Phase A row
-            row_acc.clear();
-            add_diffusion(p, c, 0, detail::energy_diffusion(mesh_, epa, p));
+            acc_a.clear();
+            add_diffusion(acc_a, p, c, 0, detail::energy_diffusion(mesh_, epa, p));
             if (ha != 0.) {
-                row_acc.add(ra, ha);
-                row_acc.add(rs, -ha);
+                acc_a.add(ra, ha);
+                acc_a.add(rs, -ha);
             }
-            reserve_fluid_advection(c, 0);
-            emit_row(ra);
+            reserve_fluid_advection(acc_a, c, 0);
+            acc_a.sort();
 
-            // Phase B row (when solved)
             if (solve_b_) {
                 const int rb = dof_index(p, 1);
-                row_acc.clear();
-                add_diffusion(p, c, 1, detail::energy_diffusion(mesh_, epb, p));
+                acc_b.clear();
+                add_diffusion(acc_b, p, c, 1, detail::energy_diffusion(mesh_, epb, p));
                 if (hb != 0.) {
-                    row_acc.add(rb, hb);
-                    row_acc.add(rs, -hb);
+                    acc_b.add(rb, hb);
+                    acc_b.add(rs, -hb);
                 }
-                reserve_fluid_advection(c, 1);
-                emit_row(rb);
+                reserve_fluid_advection(acc_b, c, 1);
+                acc_b.sort();
             }
 
-            // Solid phase row
-            row_acc.clear();
-            add_diffusion(p, c, 2, detail::energy_diffusion(mesh_, ks_, p));
+            acc_s.clear();
+            add_diffusion(acc_s, p, c, 2, detail::energy_diffusion(mesh_, ks_, p));
             if (ha != 0.) {
-                row_acc.add(rs, ha);
-                row_acc.add(ra, -ha);
+                acc_s.add(rs, ha);
+                acc_s.add(ra, -ha);
             }
             if (hb != 0.) {
-                row_acc.add(rs, hb);
+                acc_s.add(rs, hb);
                 if (solve_b_) {
-                    row_acc.add(dof_index(p, 1), -hb);
+                    acc_s.add(dof_index(p, 1), -hb);
                 }
             }
-            emit_row(rs);
-        }
+            acc_s.sort();
+        };
 
-        active_sou_.finalize();
-        active_sou_.makeCompressed();
-        check_32bit_capacity(static_cast<std::size_t>(active_sou_.nonZeros()));
+        active_sou_.resize(dof_, dof_);
+        if (pool_.thread_count() > 1 && n_ >= 8192) {
+            std::vector<int> row_counts(static_cast<std::size_t>(dof_), 0);
+            pool_.parallel_for(0, n_, 2048, [&](std::size_t lo, std::size_t hi) {
+                RowAccum acc_a, acc_b, acc_s;
+                for (std::size_t p = lo; p < hi; ++p) {
+                    fill_cell_rows(p, acc_a, acc_b, acc_s);
+                    row_counts[static_cast<std::size_t>(dof_index(p, 0))] = acc_a.count;
+                    if (solve_b_) row_counts[static_cast<std::size_t>(dof_index(p, 1))] = acc_b.count;
+                    row_counts[static_cast<std::size_t>(dof_index(p, 2))] = acc_s.count;
+                }
+            });
+            std::size_t total_nnz = 0;
+            for (int c_nnz : row_counts) total_nnz += static_cast<std::size_t>(c_nnz);
+            check_32bit_capacity(total_nnz);
+            active_sou_.resizeNonZeros(static_cast<Eigen::Index>(total_nnz));
+            int* outer = active_sou_.outerIndexPtr();
+            int running = 0;
+            for (int r = 0; r < dof_; ++r) {
+                outer[r] = running;
+                running += row_counts[static_cast<std::size_t>(r)];
+            }
+            outer[dof_] = running;
+            int* inner = active_sou_.innerIndexPtr();
+            double* vals = active_sou_.valuePtr();
+            pool_.parallel_for(0, n_, 2048, [&](std::size_t lo, std::size_t hi) {
+                RowAccum acc_a, acc_b, acc_s;
+                auto write_row = [&](int row, const RowAccum& acc) {
+                    const int pos = outer[row];
+                    for (int i = 0; i < acc.count; ++i) {
+                        inner[pos + i] = acc.entries[static_cast<std::size_t>(i)].first;
+                        vals[pos + i] = acc.entries[static_cast<std::size_t>(i)].second;
+                    }
+                };
+                for (std::size_t p = lo; p < hi; ++p) {
+                    fill_cell_rows(p, acc_a, acc_b, acc_s);
+                    write_row(dof_index(p, 0), acc_a);
+                    if (solve_b_) write_row(dof_index(p, 1), acc_b);
+                    write_row(dof_index(p, 2), acc_s);
+                }
+            });
+        } else {
+            active_sou_.reserve(static_cast<Eigen::Index>(est_per_cell * n_));
+            RowAccum acc_a, acc_b, acc_s;
+            auto emit_row = [&](int row, const RowAccum& acc) {
+                active_sou_.startVec(row);
+                for (int i = 0; i < acc.count; ++i) {
+                    const auto& kv = acc.entries[static_cast<std::size_t>(i)];
+                    active_sou_.insertBackByOuterInner(row, kv.first) = kv.second;
+                }
+            };
+            for (std::size_t p = 0; p < n_; ++p) {
+                fill_cell_rows(p, acc_a, acc_b, acc_s);
+                emit_row(dof_index(p, 0), acc_a);
+                if (solve_b_) emit_row(dof_index(p, 1), acc_b);
+                emit_row(dof_index(p, 2), acc_s);
+            }
+            active_sou_.finalize();
+            active_sou_.makeCompressed();
+            check_32bit_capacity(static_cast<std::size_t>(active_sou_.nonZeros()));
+        }
         base_sou_values_.assign(active_sou_.valuePtr(), active_sou_.valuePtr() + active_sou_.nonZeros());
         row_scale_.setOnes(dof_);
     }
@@ -917,6 +1100,7 @@ public:
     int dof() const { return dof_; }
     std::size_t cells() const { return n_; }
     bool solve_b() const { return solve_b_; }
+    ThreadPool& pool() { return pool_; }
     ModelHIlutState ilut_state() const { return ilut_state_; }
     const std::array<std::vector<double>, 3>& ilut_anchor() const { return ilut_anchor_; }
     double row_scale_min() const { return row_scale_min_; }
@@ -932,12 +1116,13 @@ public:
         return static_cast<int>(2 * cell) + (phase == 0 ? 0 : 1);
     }
 
-    void set_ilut_state_needs_rebuild() {
+    void set_ilut_state_needs_rebuild(bool keep_coarse = false) {
         ilut_state_ = ModelHIlutState::needs_rebuild;
         ilut_factor_materialized_ = false;
         expected_restored_factor_nnz_ = 0;
         use_block_gmg_ = false;
-        block_gmg_.clear();
+        if (keep_coarse) block_gmg_.invalidate_subdomains();
+        else block_gmg_.clear();
         ilut_.release_factors();
         for (auto& v : ilut_anchor_) v.clear();
     }
@@ -949,6 +1134,47 @@ public:
     void check_isolated_component_compatibility() {
         if (compatibility_checked_) return;
         compatibility_checked_ = true;
+
+        // Fast path: when solid conductivity and fluid-solid heat transfer are strictly
+        // positive everywhere, all DOFs form one connected component. Confirming at least
+        // one anchored boundary face proves no unanchored adiabatic component exists.
+        if (n_ >= 8192) {
+            const int all_connected = pool_.parallel_reduce(
+                0, n_, 8192, 1,
+                [&](std::size_t lo, std::size_t hi) -> int {
+                    for (std::size_t p = lo; p < hi; ++p) {
+                        if (!(ks_[p] > 0.) || !(side_a_.hv[p] > 0.) || !(side_b_.hv[p] > 0.)) return 0;
+                    }
+                    return 1;
+                },
+                [](int a, int b) { return (a && b) ? 1 : 0; });
+            if (all_connected) {
+                bool anchored_any = !solve_b_;
+                const CoupledSideView* sides[]{&side_a_, &side_b_};
+                for (int s = 0; s < 2 && !anchored_any; ++s) {
+                    if (s == 1 && !solve_b_) continue;
+                    const auto& side = *sides[s];
+                    for (std::size_t axis = 0; axis < 3 && !anchored_any; ++axis) {
+                        const std::size_t count = mesh_.count[axis];
+                        for (std::size_t pos : {std::size_t{0}, count}) {
+                            const std::size_t a1 = (axis == 0) ? 1 : 0;
+                            const std::size_t a2 = (axis == 2) ? 1 : 2;
+                            for (std::size_t i1 = 0; i1 < mesh_.count[a1] && !anchored_any; ++i1) {
+                                for (std::size_t i2 = 0; i2 < mesh_.count[a2]; ++i2) {
+                                    std::array<std::size_t, 3> fc{};
+                                    fc[axis] = pos; fc[a1] = i1; fc[a2] = i2;
+                                    if (side.mass[axis][face_index(g_, axis, fc)] != 0.) {
+                                        anchored_any = true;
+                                        break;
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+                if (anchored_any) return;
+            }
+        }
 
         std::vector<std::uint8_t> anchored(static_cast<std::size_t>(dof_), 0);
         std::vector<int> parent(static_cast<std::size_t>(dof_));
@@ -1213,30 +1439,36 @@ public:
     }
 
     // Check exact J_SOU rows against RHS (independent of J_FOU preconditioner).
-    void check_exact_rows(const Eigen::VectorXd& r) const {
-        for (int row = 0; row < dof_; ++row) {
-            double row_max = 0.;
-            for (SparseMatrix::InnerIterator it(active_sou_, row); it; ++it) {
-                const double v = std::abs(it.value());
-                if (!std::isfinite(v)) {
-                    throw std::domain_error("nonfinite coupled model-h Jacobian entry");
+    void check_exact_rows(const Eigen::VectorXd& r) {
+        auto scan = [&](std::size_t lo, std::size_t hi) -> int {
+            const int* outer = active_sou_.outerIndexPtr();
+            const double* vals = active_sou_.valuePtr();
+            for (std::size_t row = lo; row < hi; ++row) {
+                double row_max = 0.;
+                for (int k = outer[row]; k < outer[row + 1]; ++k) {
+                    const double v = std::abs(vals[k]);
+                    if (!std::isfinite(v)) return 1;
+                    if (v > row_max) row_max = v;
                 }
-                if (v > row_max) row_max = v;
+                if (row_max == 0. && r[static_cast<Eigen::Index>(row)] != 0.) return 2;
             }
-            if (row_max == 0. && r[row] != 0.) {
-                throw std::domain_error("inconsistent zero row in coupled model-h Jacobian");
-            }
-        }
+            return 0;
+        };
+        const int err = (pool_.thread_count() > 1 && dof_ >= 16384)
+            ? pool_.parallel_reduce(0, static_cast<std::size_t>(dof_), 4096, 0, scan,
+                                    [](int u, int v) { return u ? u : v; })
+            : scan(0, static_cast<std::size_t>(dof_));
+        if (err == 1) throw std::domain_error("nonfinite coupled model-h Jacobian entry");
+        if (err == 2) throw std::domain_error("inconsistent zero row in coupled model-h Jacobian");
     }
 
     // Build preconditioner for coupled 3D/2D model-h GMRES:
     // For 3D grids with >= 2,048 cells, build the parallel 3x3-block anisotropic
-    // structured geometric multigrid preconditioner with alternating-direction
-    // block-line RB smoother. Falls back to Natural ILUT for 2D / small 3D grids.
+    // structured geometric multigrid preconditioner with adaptive SOU RAS-ILU(0).
+    // Falls back to Natural ILUT for 2D / small 3D grids.
     void factorize_at(const std::array<ArrayView<const double>, 3>& anchor_views, bool save_anchor) {
         ensure_base_matrix();
         use_block_gmg_ = false;
-        block_gmg_.clear();
         ilut_.release_factors();
 
         if (g_.nz > 1 && n_ >= 2048) {
@@ -1256,6 +1488,7 @@ public:
                 return;
             }
         }
+        block_gmg_.clear();
 
         ilut_.setDroptol(policy_.drop_tolerance);
         ilut_.setFillfactor(policy_.fill_factor);
@@ -1560,7 +1793,8 @@ public:
         std::size_t& logical_factorizations,
         CancelCheck&& is_cancelled,
         bool exact_already_assembled = false,
-        const GmresDiagnosticContext& diag = {}) {
+        const GmresDiagnosticContext& diag = {},
+        double step_linear_tol = -1.) {
         if (materialize_restored_anchor()) {
             exact_already_assembled = false;
         }
@@ -1570,7 +1804,7 @@ public:
             check_exact_rows(r);
         }
 
-        const double rhs_norm = fast_norm(r);
+        const double rhs_norm = fast_norm(r, &pool_);
         if (!std::isfinite(rhs_norm)) {
             throw std::domain_error("nonfinite coupled model-h residual norm");
         }
@@ -1623,14 +1857,11 @@ public:
         auto apply_precond = [&](const auto& v, Eigen::VectorXd& out) {
             if (use_block_gmg_) {
                 block_gmg_.apply(v, active_sou_, out, pool_);
-                if (!out.allFinite()) {
-                    throw std::domain_error("nonfinite coupled model-h block-GMG solve");
-                }
                 return;
             }
             scaled_buf_.noalias() = row_scale_.cwiseProduct(v);
             out = ilut_.solve(scaled_buf_);
-            if (ilut_.info() != Eigen::Success || !out.allFinite()) {
+            if (ilut_.info() != Eigen::Success) {
                 throw std::domain_error("nonfinite coupled model-h ILUT solve");
             }
         };
@@ -1639,9 +1870,17 @@ public:
             ++logical_factorizations;
         };
 
+        GmresPolicy step_policy = policy_;
+        if (step_linear_tol > 0.) {
+            step_policy.true_residual_limit = std::clamp(
+                step_linear_tol,
+                model_h_common::coupled_gmres_true_residual_limit,
+                model_h_common::coupled_gmres_inexact_residual_limit);
+        }
+
         auto out = solve_coupled_gmres(
-            r, policy_, factor_reused, apply_a, apply_precond, rebuild_precond,
-            std::forward<CancelCheck>(is_cancelled), diag, &pool_);
+            r, step_policy, factor_reused, apply_a, apply_precond, rebuild_precond,
+            std::forward<CancelCheck>(is_cancelled), diag, &pool_, &gmres_ws_);
 
         if (!factor_reused && !out.rebuilt_in_step) {
             out.rebuilt_in_step = true;
@@ -1650,10 +1889,151 @@ public:
         out.factor_nnz = static_cast<std::size_t>(factor_nnz());
 
         if (static_cast<int>(out.krylov_steps) > policy_.slow_invalidate_krylov) {
-            set_ilut_state_needs_rebuild();
+            set_ilut_state_needs_rebuild(true);
         }
         return out;
     }
+};
+
+// Shared 3D/2D coupled linear solver kernel (parallel CSR SpMV + 3D BlockThermalGmg
+// + 2D NaturalIlut + persistent GmresWorkspace). Used by real-gas true_h so all 3D
+// thermal solvers execute on the exact same linear/multigrid engine.
+class CoupledThermalLinearSolver {
+public:
+    bool valid() const noexcept { return precond_valid_; }
+    double row_scale_min() const noexcept { return row_scale_min_; }
+    double row_scale_max() const noexcept { return row_scale_max_; }
+
+    void invalidate(bool keep_coarse) {
+        precond_valid_ = false;
+        if (keep_coarse) block_gmg_.invalidate_subdomains();
+        else block_gmg_.clear();
+    }
+
+    void clear() {
+        precond_valid_ = false;
+        use_block_gmg_ = false;
+        block_gmg_.clear();
+        ilut_.release_factors();
+    }
+
+    template <class SideView, class HeatCapacityFn>
+    bool build_preconditioner(const GridView& grid, const detail::EnergyMesh& mesh,
+                              const SideView& sv_a, const SideView& sv_b,
+                              ArrayView<const double> k_ss, bool solve_b,
+                              const std::array<ArrayView<const double>, 3>& cur_views,
+                              const SparseMatrix& jacobian, HeatCapacityFn&& cell_cp,
+                              ThreadPool& pool) {
+        const std::size_t n = grid.nx * grid.ny * grid.nz;
+        const int dof = static_cast<int>(jacobian.rows());
+        use_block_gmg_ = false;
+        ilut_.release_factors();
+        row_scale_min_ = 1.;
+        row_scale_max_ = 1.;
+
+        if (grid.nz > 1 && n >= 2048) {
+            if (block_gmg_.build_with_cp(
+                    grid, mesh, sv_a, sv_b, k_ss, solve_b, cur_views, jacobian,
+                    std::forward<HeatCapacityFn>(cell_cp), pool, row_scale_min_, row_scale_max_)) {
+                use_block_gmg_ = true;
+                precond_valid_ = true;
+                return true;
+            }
+            block_gmg_.clear();
+        }
+
+        row_scale_.resize(dof);
+        SparseMatrix scaled(dof, dof);
+        scaled.reserve(jacobian.nonZeros());
+        const int* outer = jacobian.outerIndexPtr();
+        const int* inner = jacobian.innerIndexPtr();
+        const double* vals = jacobian.valuePtr();
+        double s_min = std::numeric_limits<double>::infinity(), s_max = 0.;
+        for (int row = 0; row < dof; ++row) {
+            double rmax = 0.;
+            for (int k = outer[row]; k < outer[row + 1]; ++k) rmax = std::max(rmax, std::abs(vals[k]));
+            scaled.startVec(row);
+            if (rmax > 0.) {
+                const double sc = 1. / rmax;
+                row_scale_[row] = sc;
+                s_min = std::min(s_min, sc);
+                s_max = std::max(s_max, sc);
+                for (int k = outer[row]; k < outer[row + 1]; ++k) {
+                    if (vals[k] != 0.) scaled.insertBackByOuterInner(row, inner[k]) = vals[k] * sc;
+                }
+            } else {
+                row_scale_[row] = 1.;
+                scaled.insertBackByOuterInner(row, row) = 1.;
+            }
+        }
+        row_scale_min_ = std::isfinite(s_min) ? s_min : 1.;
+        row_scale_max_ = s_max > 0. ? s_max : 1.;
+        scaled.finalize();
+        scaled.makeCompressed();
+        ilut_.setDroptol(grid.nz > 1 ? 1e-3 : 1e-4);
+        ilut_.setFillfactor(grid.nz > 1 ? 2 : 3);
+        ilut_.set_natural_ordering(dof);
+        ilut_.factorize(scaled);
+        precond_valid_ = (ilut_.info() == Eigen::Success);
+        return precond_valid_;
+    }
+
+    template <class RebuildFn, class CancelFn>
+    GmresStepOutcome solve(const SparseMatrix& jacobian, const Eigen::VectorXd& rhs,
+                           const GmresPolicy& policy, bool factor_reused,
+                           RebuildFn&& rebuild_fn, CancelFn&& is_cancelled,
+                           const GmresDiagnosticContext& diag, ThreadPool& pool) {
+        const int dof = static_cast<int>(jacobian.rows());
+        scaled_buf_.resize(dof);
+        auto apply_a = [&](const Eigen::VectorXd& x, Eigen::VectorXd& out) {
+            if (pool.thread_count() > 1 && dof >= 16384) {
+                out.resize(dof);
+                const int* outer = jacobian.outerIndexPtr();
+                const int* inner = jacobian.innerIndexPtr();
+                const double* vals = jacobian.valuePtr();
+                const double* xp = x.data();
+                double* op = out.data();
+                pool.parallel_for(0, static_cast<std::size_t>(dof), 2048,
+                    [&](std::size_t r_lo, std::size_t r_hi) {
+                        for (std::size_t row = r_lo; row < r_hi; ++row) {
+                            double acc = 0.;
+                            for (int idx = outer[row]; idx < outer[row + 1]; ++idx) acc += vals[idx] * xp[inner[idx]];
+                            op[row] = acc;
+                        }
+                    });
+            } else {
+                out.noalias() = jacobian * x;
+            }
+        };
+        auto apply_precond = [&](const auto& v, Eigen::VectorXd& out) {
+            if (use_block_gmg_) {
+                block_gmg_.apply(v, jacobian, out, pool);
+                return;
+            }
+            scaled_buf_.noalias() = row_scale_.cwiseProduct(v);
+            out = ilut_.solve(scaled_buf_);
+            if (ilut_.info() != Eigen::Success) {
+                throw std::domain_error("nonfinite coupled thermal ILUT solve");
+            }
+        };
+        auto out = solve_coupled_gmres(
+            rhs, policy, factor_reused, apply_a, apply_precond,
+            std::forward<RebuildFn>(rebuild_fn), std::forward<CancelFn>(is_cancelled),
+            diag, &pool, &gmres_ws_);
+        if (static_cast<int>(out.krylov_steps) > policy.slow_invalidate_krylov) {
+            invalidate(true);
+        }
+        return out;
+    }
+
+private:
+    BlockThermalGmg block_gmg_;
+    NaturalIlut ilut_;
+    GmresWorkspace gmres_ws_;
+    Eigen::VectorXd row_scale_, scaled_buf_;
+    bool use_block_gmg_ = false;
+    bool precond_valid_ = false;
+    double row_scale_min_ = 1., row_scale_max_ = 1.;
 };
 
 }  // namespace tpmshx::model_h_coupled

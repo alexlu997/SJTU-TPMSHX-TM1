@@ -2,7 +2,7 @@
 
 The standalone CMake project builds the C++17 numerical core and the `_tm1_result` CPython extension.
 The extension uses the locked nanobind source and CPython development files.
-It does not use solver state, geometry, preparation, CoolProp, Eigen, SuperLU or AMGCL.
+It does not use solver state, geometry, preparation, CoolProp, Eigen, or SuperLU.
 It needs no generated model headers. Linux x86_64 support applies to this component only.
 The full application retains its macOS arm64 and Windows x64 platforms.
 

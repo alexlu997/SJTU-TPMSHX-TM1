@@ -5,6 +5,7 @@
 #include <cstdint>
 
 namespace tpmshx {
+class ThreadPool;
 
 struct FluidView {
     // Cell arrays, C order (i * ny + j) * nz + k.
@@ -53,6 +54,7 @@ EnergyAudit thermal_energy_audit(const GridView& grid, const FluidEnergyView& a,
                                 ArrayView<double> residual_a,
                                 ArrayView<double> residual_b,
                                 ArrayView<double> residual_s,
-                                bool fluid_equations = true);
+                                bool fluid_equations = true,
+                                ThreadPool* pool = nullptr);
 
 }  // namespace tpmshx
