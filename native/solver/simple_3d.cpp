@@ -742,16 +742,17 @@ bool Simple3DSolver::Impl::step() {
     linear.nx=g.nx;linear.ny=g.ny;linear.nz=g.nz;
     linear.cpu_threads=std::max<std::size_t>(1,control.cpu_threads);
     linear.external_pool=&impl.pool;
+    const bool use_structured = g.nx * g.ny * g.nz > 2000;
     const double last_legacy = impl.history.legacy.empty() ? 1. : impl.history.legacy.back();
     linear.relative_tolerance=control.adaptive_pressure_tolerance
-        ?(control.consistent_pressure_coupling
+        ?((control.consistent_pressure_coupling && use_structured)
             ? std::clamp(.15*last_legacy,1e-6,2e-2)
             : std::clamp(.05*last_legacy,1e-7,1e-3))
         :1e-5;
     linear.force_rebuild=it%control.pressure_rebuild_every==0;
     linear.diagonal_drift_threshold=control.pressure_diagonal_drift;
     bool solved_structured=false;
-    if (g.nx*g.ny*g.nz > 2000) {
+    if (use_structured) {
         bool assembled_ok=false;
         try {
             assembled_ok=impl.assembly.assemble_structured_3d_unchecked(

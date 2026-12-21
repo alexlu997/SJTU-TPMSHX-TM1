@@ -228,7 +228,13 @@ target_link_libraries(conservative_energy_smoke PRIVATE tpmshx_energy)
 add_executable(simple_2d_smoke "${TPMSHX_ROOT}/tests/cpp/simple_2d_smoke.cpp")
 target_link_libraries(simple_2d_smoke PRIVATE tpmshx_simple)
 
-list(APPEND warning_targets conservative_energy_smoke simple_2d_smoke)
+add_executable(simple_3d_unit "${TPMSHX_ROOT}/tests/cpp/simple_3d_unit.cpp")
+target_link_libraries(simple_3d_unit PRIVATE tpmshx_simple)
+
+add_executable(coupled_thermal_3d_unit "${TPMSHX_ROOT}/tests/cpp/coupled_thermal_3d_unit.cpp")
+target_link_libraries(coupled_thermal_3d_unit PRIVATE tpmshx_model_h_3d)
+
+list(APPEND warning_targets conservative_energy_smoke simple_2d_smoke simple_3d_unit coupled_thermal_3d_unit)
 unset(TPMSHX_ENERGY_ROW_FP_OPTION)
 
 foreach(target IN LISTS warning_targets)

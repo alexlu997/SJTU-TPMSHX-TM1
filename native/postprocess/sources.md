@@ -16,7 +16,7 @@ The full application retains its macOS arm64 and Windows x64 platforms.
 | `native/postprocess/result_balance.cpp` | Independent signed mass and energy balances, residual norms and zone statistics. |
 | `native/postprocess/result_checks.cpp` | Range observations, qualification predicates, envelope helpers and physical mass bounds. |
 | `native/numerics/scalar_range_samples.hpp` | Select scalar observations and collect extrema and bound counts. Preparation uses the same code. |
-| `native/postprocess/result_stage.cpp` | Full metric selection, definitions, statuses, applicability, physical balances and qualification. |
+| `native/postprocess/result_stage_metrics.cpp` and `result_stage.cpp` | Full metric selection, physical balances, definitions, statuses, applicability and qualification. |
 | `native/bindings/result_evidence.hpp` | Reads borrowed evidence, restores host exceptions and returns stage reports. |
 | `native/bindings/result_module.cpp` and `common/` | Bind numerical operations, check typed buffers and collect floating-point diagnostics. |
 

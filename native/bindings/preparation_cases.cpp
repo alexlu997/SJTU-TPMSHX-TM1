@@ -413,16 +413,20 @@ struct FlowResultData {
     bool have_capacities = false;
 };
 
-class PreparedFlow2D {
+template<class FlowT, bool Is3D>
+class PreparedFlowHandle {
 public:
-    explicit PreparedFlow2D(const prep::InletFlow2D& flow)
+    explicit PreparedFlowHandle(const FlowT& flow)
         : state_(FlowResultData{flow.capacities, flow.speeds, flow.have_capacities}) {}
 
     bool closed() const { return !state_; }
     void close() { state_.reset(); }
 
     const FlowResultData& require() const {
-        if (!state_) throw nb::value_error("prepared 2D flow handle is closed");
+        if (!state_) {
+            throw nb::value_error(Is3D ? "prepared 3D flow handle is closed"
+                                       : "prepared 2D flow handle is closed");
+        }
         return *state_;
     }
 
@@ -439,6 +443,9 @@ public:
 private:
     std::optional<FlowResultData> state_;
 };
+
+using PreparedFlow2D = PreparedFlowHandle<prep::InletFlow2D, false>;
+using PreparedFlow3D = PreparedFlowHandle<prep::InletFlow3D, true>;
 
 struct Case2DStorage {
     std::string family;
@@ -766,33 +773,6 @@ private:
     std::optional<prep::ZonedPreparation> state_;
 };
 
-class PreparedFlow3D {
-public:
-    explicit PreparedFlow3D(const prep::InletFlow3D& flow)
-        : state_(FlowResultData{flow.capacities, flow.speeds, flow.have_capacities}) {}
-
-    bool closed() const { return !state_; }
-    void close() { state_.reset(); }
-
-    const FlowResultData& require() const {
-        if (!state_) throw nb::value_error("prepared 3D flow handle is closed");
-        return *state_;
-    }
-
-    nb::tuple capacities() const {
-        const auto& v = require();
-        return nb::make_tuple(v.capacities[0], v.capacities[1]);
-    }
-    nb::tuple speeds() const {
-        const auto& v = require();
-        return nb::make_tuple(v.speeds[0], v.speeds[1]);
-    }
-    bool have_capacities() const { return require().have_capacities; }
-
-private:
-    std::optional<FlowResultData> state_;
-};
-
 struct Case3DStorage {
     bool continuous = false;
     prep::PreparedCase3D prepared;
@@ -963,23 +943,95 @@ nb::tuple run_sigmoid_entry(prep::ZonedOperation op,
                           nb::cast(std::make_unique<PreparedFlow2D>(finished->flow.flow)));
 }
 
+template<class Handle>
+auto bind_flow_props(nb::module_& module, const char* name) {
+    return nb::class_<Handle>(module, name)
+        .def_prop_ro("closed", &Handle::closed)
+        .def("close", &Handle::close)
+        .def_prop_ro("capacities", &Handle::capacities)
+        .def_prop_ro("speeds", &Handle::speeds)
+        .def_prop_ro("have_capacities", &Handle::have_capacities);
+}
+
+template<class Work, class Wrap>
+void def_2d_uniform(nb::module_& module, const char* name, bool offset_scope, Work&& work, Wrap&& wrap) {
+    module.def(name,
+        [offset_scope, work = std::forward<Work>(work), wrap = std::forward<Wrap>(wrap)](
+            nb::handle base_obj, nb::handle targets_obj, nb::handle options_obj, nb::handle callbacks_obj) {
+            prep::InletFlowRequest2D req{unpack_case_input_2d(base_obj), unpack_targets(targets_obj)};
+            if (offset_scope) req.input.offset_scope = true;
+            const auto options = unpack_options(options_obj);
+            auto host = unpack_callbacks(callbacks_obj, true);
+            const auto sink = host.sink();
+            return run_case_entry(host, [&] { return work(req, options, sink); }, wrap);
+        }, "input"_a, "explicit_targets"_a.none(), "options"_a.none(), "callbacks"_a.none());
+}
+
+template<class Work, class Wrap>
+void def_2d_continuous(nb::module_& module, const char* name, Work&& work, Wrap&& wrap) {
+    module.def(name,
+        [work = std::forward<Work>(work), wrap = std::forward<Wrap>(wrap)](
+            nb::handle base_obj, nb::handle targets_obj, nb::handle controls_obj,
+            nb::handle options_obj, nb::handle callbacks_obj) {
+            prep::InletFlowRequest2D req{unpack_case_input_2d(base_obj), unpack_targets(targets_obj)};
+            req.input.continuous = unpack_continuous_2d(controls_obj);
+            const auto options = unpack_options(options_obj);
+            auto host = unpack_callbacks(callbacks_obj, true);
+            const auto sink = host.sink();
+            return run_case_entry(host, [&] { return work(req, options, sink); }, wrap);
+        }, "input"_a, "explicit_targets"_a.none(), "controls"_a, "options"_a.none(), "callbacks"_a.none());
+}
+
+template<class Work, class Wrap>
+void def_2d_zoned(nb::module_& module, const char* name, Work&& work, Wrap&& wrap) {
+    module.def(name,
+        [work = std::forward<Work>(work), wrap = std::forward<Wrap>(wrap)](
+            nb::handle base_obj, nb::handle targets_obj, nb::handle kind_obj, nb::handle axis_obj,
+            nb::handle regions_obj, nb::handle model_obj, nb::handle options_obj, nb::handle callbacks_obj) {
+            auto req = unpack_zoned_2d(base_obj, targets_obj, kind_obj, axis_obj, regions_obj, model_obj);
+            const auto options = unpack_options(options_obj);
+            auto host = unpack_callbacks(callbacks_obj, true);
+            const auto sink = host.sink();
+            return run_case_entry(host, [&] { return work(req, options, sink); }, wrap);
+        }, "input"_a, "explicit_targets"_a.none(), "kind"_a, "axis"_a,
+           "regions"_a, "model"_a, "options"_a.none(), "callbacks"_a.none());
+}
+
+void def_2d_sigmoid(nb::module_& module, const char* name, prep::ZonedOperation op) {
+    module.def(name,
+        [op](nb::handle base_obj, nb::handle targets_obj, nb::handle kind_obj, nb::handle axis_obj,
+             nb::handle regions_obj, nb::handle model_obj, nb::handle controls_obj, nb::handle lut_obj,
+             nb::handle defer_obj, nb::handle options_obj, nb::handle callbacks_obj) {
+            return run_sigmoid_entry(op, base_obj, targets_obj, kind_obj, axis_obj, regions_obj,
+                                     model_obj, controls_obj, lut_obj, defer_obj, options_obj, callbacks_obj);
+        }, "input"_a, "explicit_targets"_a.none(), "kind"_a, "axis"_a, "regions"_a, "model"_a,
+           "controls"_a, "lut"_a.none(), "defer_default_lut"_a, "options"_a.none(), "callbacks"_a.none());
+}
+
+template<class Attach, class Work, class Wrap>
+void def_3d_entry(nb::module_& module, const char* name, const char* extra_arg_name,
+                  Attach&& attach, Work&& work, Wrap&& wrap) {
+    module.def(name,
+        [attach = std::forward<Attach>(attach), work = std::forward<Work>(work),
+         wrap = std::forward<Wrap>(wrap)](
+            nb::handle base_obj, nb::handle targets_obj, nb::handle extra_obj,
+            nb::handle options_obj, nb::handle callbacks_obj) {
+            prep::InletFlowRequest3D req{unpack_case_input_3d(base_obj), unpack_targets(targets_obj)};
+            attach(req.input, extra_obj);
+            const auto options = unpack_options(options_obj);
+            auto host = unpack_callbacks(callbacks_obj, false);
+            const auto sink = host.sink();
+            return run_case_entry(host, [&] { return work(req, options, sink); }, wrap);
+        }, "input"_a, "explicit_targets"_a.none(), nb::arg(extra_arg_name),
+           "options"_a.none(), "callbacks"_a.none());
+}
+
 }  // namespace
 
 void bind_preparation_cases(nb::module_& module) {
-    nb::class_<PreparedFlow2D>(module, "PreparedFlow2D")
-        .def_prop_ro("closed", &PreparedFlow2D::closed)
-        .def("close", &PreparedFlow2D::close)
-        .def_prop_ro("capacities", &PreparedFlow2D::capacities)
-        .def_prop_ro("speeds", &PreparedFlow2D::speeds)
-        .def_prop_ro("have_capacities", &PreparedFlow2D::have_capacities);
-
-    nb::class_<PreparedCase2D>(module, "PreparedCase2D")
-        .def_prop_ro("closed", &PreparedCase2D::closed)
-        .def("close", &PreparedCase2D::close)
+    bind_flow_props<PreparedFlow2D>(module, "PreparedFlow2D");
+    bind_flow_props<PreparedCase2D>(module, "PreparedCase2D")
         .def_prop_ro("family", &PreparedCase2D::family)
-        .def_prop_ro("capacities", &PreparedCase2D::capacities)
-        .def_prop_ro("speeds", &PreparedCase2D::speeds)
-        .def_prop_ro("have_capacities", &PreparedCase2D::have_capacities)
         .def("metadata", &PreparedCase2D::metadata)
         .def("snapshot", &PreparedCase2D::snapshot);
 
@@ -995,295 +1047,100 @@ void bind_preparation_cases(nb::module_& module) {
              "topology"_a, "resolution"_a, "cell_mm"_a, "wall_mm"_a,
              "porosity"_a, "area_density"_a, "porosity_fast"_a, "area_fast"_a, "callbacks"_a.none());
 
-    nb::class_<PreparedFlow3D>(module, "PreparedFlow3D")
-        .def_prop_ro("closed", &PreparedFlow3D::closed)
-        .def("close", &PreparedFlow3D::close)
-        .def_prop_ro("capacities", &PreparedFlow3D::capacities)
-        .def_prop_ro("speeds", &PreparedFlow3D::speeds)
-        .def_prop_ro("have_capacities", &PreparedFlow3D::have_capacities);
-
-    nb::class_<PreparedCase3D>(module, "PreparedCase3D")
-        .def_prop_ro("closed", &PreparedCase3D::closed)
-        .def("close", &PreparedCase3D::close)
+    bind_flow_props<PreparedFlow3D>(module, "PreparedFlow3D");
+    bind_flow_props<PreparedCase3D>(module, "PreparedCase3D")
         .def_prop_ro("continuous", &PreparedCase3D::continuous)
-        .def_prop_ro("capacities", &PreparedCase3D::capacities)
-        .def_prop_ro("speeds", &PreparedCase3D::speeds)
-        .def_prop_ro("have_capacities", &PreparedCase3D::have_capacities)
         .def("snapshot", &PreparedCase3D::snapshot);
 
+    const auto wrap_flow_2d = [](prep::InletFlow2D&& flow) {
+        return nb::cast(std::make_unique<PreparedFlow2D>(flow));
+    };
+    const auto wrap_zoned_flow_2d = [](prep::ZonedInletFlow2D&& flow) {
+        return nb::cast(std::make_unique<PreparedFlow2D>(flow.flow));
+    };
+    const auto wrap_flow_3d = [](prep::InletFlow3D&& flow) {
+        return nb::cast(std::make_unique<PreparedFlow3D>(flow));
+    };
+    const auto cap_2d_work = [](const prep::InletFlowRequest2D& req, const prep::PreparationOptions& opt,
+                                const prep::PreparationCallbacks& sink) {
+        if (req.explicit_targets) throw std::invalid_argument("capacity query does not accept explicit targets");
+        return prep::prepare_inlet_mass_capacities_2d(req.input, opt, sink);
+    };
+    const auto res_2d_work = [](const prep::InletFlowRequest2D& req, const prep::PreparationOptions& opt,
+                                const prep::PreparationCallbacks& sink) {
+        return prep::resolve_inlet_flow_2d(req, opt, sink);
+    };
+    const auto case_2d_work = [](const prep::InletFlowRequest2D& req, const prep::PreparationOptions& opt,
+                                 const prep::PreparationCallbacks& sink) {
+        return prep::prepare_flow_case_2d(req, opt, sink);
+    };
+
     // 2D Uniform
-    module.def("prepare_2d_uniform_capacities",
-        [](nb::handle base_obj, nb::handle targets_obj, nb::handle options_obj, nb::handle callbacks_obj) {
-            prep::InletFlowRequest2D req{unpack_case_input_2d(base_obj), unpack_targets(targets_obj)};
-            const auto options = unpack_options(options_obj);
-            auto host = unpack_callbacks(callbacks_obj, true);
-            const auto sink = host.sink();
-            return run_case_entry(host, [&] {
-                if (req.explicit_targets) throw std::invalid_argument("capacity query does not accept explicit targets");
-                return prep::prepare_inlet_mass_capacities_2d(req.input, options, sink);
-            }, [](prep::InletFlow2D&& flow) {
-                return nb::cast(std::make_unique<PreparedFlow2D>(flow));
-            });
-        }, "input"_a, "explicit_targets"_a.none(), "options"_a.none(), "callbacks"_a.none());
-
-    module.def("prepare_2d_uniform_resolve_flow",
-        [](nb::handle base_obj, nb::handle targets_obj, nb::handle options_obj, nb::handle callbacks_obj) {
-            prep::InletFlowRequest2D req{unpack_case_input_2d(base_obj), unpack_targets(targets_obj)};
-            const auto options = unpack_options(options_obj);
-            auto host = unpack_callbacks(callbacks_obj, true);
-            const auto sink = host.sink();
-            return run_case_entry(host, [&] {
-                return prep::resolve_inlet_flow_2d(req, options, sink);
-            }, [](prep::InletFlow2D&& flow) {
-                return nb::cast(std::make_unique<PreparedFlow2D>(flow));
-            });
-        }, "input"_a, "explicit_targets"_a.none(), "options"_a.none(), "callbacks"_a.none());
-
-    module.def("prepare_2d_uniform_case",
-        [](nb::handle base_obj, nb::handle targets_obj, nb::handle options_obj, nb::handle callbacks_obj) {
-            prep::InletFlowRequest2D req{unpack_case_input_2d(base_obj), unpack_targets(targets_obj)};
-            req.input.offset_scope = true;
-            const auto options = unpack_options(options_obj);
-            auto host = unpack_callbacks(callbacks_obj, true);
-            const auto sink = host.sink();
-            return run_case_entry(host, [&] {
-                return prep::prepare_flow_case_2d(req, options, sink);
-            }, [](prep::PreparedFlowCase2D&& value) {
-                return nb::cast(std::make_unique<PreparedCase2D>("uniform", std::move(value)));
-            });
-        }, "input"_a, "explicit_targets"_a.none(), "options"_a.none(), "callbacks"_a.none());
+    def_2d_uniform(module, "prepare_2d_uniform_capacities", false, cap_2d_work, wrap_flow_2d);
+    def_2d_uniform(module, "prepare_2d_uniform_resolve_flow", false, res_2d_work, wrap_flow_2d);
+    def_2d_uniform(module, "prepare_2d_uniform_case", true, case_2d_work,
+        [](prep::PreparedFlowCase2D&& v) { return nb::cast(std::make_unique<PreparedCase2D>("uniform", std::move(v))); });
 
     // 2D Continuous
-    module.def("prepare_2d_continuous_capacities",
-        [](nb::handle base_obj, nb::handle targets_obj, nb::handle controls_obj,
-           nb::handle options_obj, nb::handle callbacks_obj) {
-            prep::InletFlowRequest2D req{unpack_case_input_2d(base_obj), unpack_targets(targets_obj)};
-            req.input.continuous = unpack_continuous_2d(controls_obj);
-            const auto options = unpack_options(options_obj);
-            auto host = unpack_callbacks(callbacks_obj, true);
-            const auto sink = host.sink();
-            return run_case_entry(host, [&] {
-                if (req.explicit_targets) throw std::invalid_argument("capacity query does not accept explicit targets");
-                return prep::prepare_inlet_mass_capacities_2d(req.input, options, sink);
-            }, [](prep::InletFlow2D&& flow) {
-                return nb::cast(std::make_unique<PreparedFlow2D>(flow));
-            });
-        }, "input"_a, "explicit_targets"_a.none(), "controls"_a, "options"_a.none(), "callbacks"_a.none());
-
-    module.def("prepare_2d_continuous_resolve_flow",
-        [](nb::handle base_obj, nb::handle targets_obj, nb::handle controls_obj,
-           nb::handle options_obj, nb::handle callbacks_obj) {
-            prep::InletFlowRequest2D req{unpack_case_input_2d(base_obj), unpack_targets(targets_obj)};
-            req.input.continuous = unpack_continuous_2d(controls_obj);
-            const auto options = unpack_options(options_obj);
-            auto host = unpack_callbacks(callbacks_obj, true);
-            const auto sink = host.sink();
-            return run_case_entry(host, [&] {
-                return prep::resolve_inlet_flow_2d(req, options, sink);
-            }, [](prep::InletFlow2D&& flow) {
-                return nb::cast(std::make_unique<PreparedFlow2D>(flow));
-            });
-        }, "input"_a, "explicit_targets"_a.none(), "controls"_a, "options"_a.none(), "callbacks"_a.none());
-
-    module.def("prepare_2d_continuous_case",
-        [](nb::handle base_obj, nb::handle targets_obj, nb::handle controls_obj,
-           nb::handle options_obj, nb::handle callbacks_obj) {
-            prep::InletFlowRequest2D req{unpack_case_input_2d(base_obj), unpack_targets(targets_obj)};
-            req.input.continuous = unpack_continuous_2d(controls_obj);
-            const auto options = unpack_options(options_obj);
-            auto host = unpack_callbacks(callbacks_obj, true);
-            const auto sink = host.sink();
-            return run_case_entry(host, [&] {
-                return prep::prepare_flow_case_2d(req, options, sink);
-            }, [](prep::PreparedFlowCase2D&& value) {
-                return nb::cast(std::make_unique<PreparedCase2D>("continuous", std::move(value)));
-            });
-        }, "input"_a, "explicit_targets"_a.none(), "controls"_a, "options"_a.none(), "callbacks"_a.none());
+    def_2d_continuous(module, "prepare_2d_continuous_capacities", cap_2d_work, wrap_flow_2d);
+    def_2d_continuous(module, "prepare_2d_continuous_resolve_flow", res_2d_work, wrap_flow_2d);
+    def_2d_continuous(module, "prepare_2d_continuous_case", case_2d_work,
+        [](prep::PreparedFlowCase2D&& v) { return nb::cast(std::make_unique<PreparedCase2D>("continuous", std::move(v))); });
 
     // 2D Zoned & Stripe
-    module.def("prepare_2d_zoned_capacities",
-        [](nb::handle base_obj, nb::handle targets_obj, nb::handle kind_obj, nb::handle axis_obj,
-           nb::handle regions_obj, nb::handle model_obj, nb::handle options_obj, nb::handle callbacks_obj) {
-            auto req = unpack_zoned_2d(base_obj, targets_obj, kind_obj, axis_obj, regions_obj, model_obj);
-            const auto options = unpack_options(options_obj);
-            auto host = unpack_callbacks(callbacks_obj, true);
-            const auto sink = host.sink();
-            return run_case_entry(host, [&] {
-                return prep::prepare_zoned_inlet_mass_capacities_2d(req.input, options, sink);
-            }, [](prep::ZonedInletFlow2D&& flow) {
-                return nb::cast(std::make_unique<PreparedFlow2D>(flow.flow));
-            });
-        }, "input"_a, "explicit_targets"_a.none(), "kind"_a, "axis"_a,
-           "regions"_a, "model"_a, "options"_a.none(), "callbacks"_a.none());
-
-    module.def("prepare_2d_zoned_resolve_flow",
-        [](nb::handle base_obj, nb::handle targets_obj, nb::handle kind_obj, nb::handle axis_obj,
-           nb::handle regions_obj, nb::handle model_obj, nb::handle options_obj, nb::handle callbacks_obj) {
-            auto req = unpack_zoned_2d(base_obj, targets_obj, kind_obj, axis_obj, regions_obj, model_obj);
-            const auto options = unpack_options(options_obj);
-            auto host = unpack_callbacks(callbacks_obj, true);
-            const auto sink = host.sink();
-            return run_case_entry(host, [&] {
-                return prep::resolve_zoned_inlet_flow_2d(req, options, sink);
-            }, [](prep::ZonedInletFlow2D&& flow) {
-                return nb::cast(std::make_unique<PreparedFlow2D>(flow.flow));
-            });
-        }, "input"_a, "explicit_targets"_a.none(), "kind"_a, "axis"_a,
-           "regions"_a, "model"_a, "options"_a.none(), "callbacks"_a.none());
-
-    module.def("prepare_2d_zoned_case",
-        [](nb::handle base_obj, nb::handle targets_obj, nb::handle kind_obj, nb::handle axis_obj,
-           nb::handle regions_obj, nb::handle model_obj, nb::handle options_obj, nb::handle callbacks_obj) {
-            auto req = unpack_zoned_2d(base_obj, targets_obj, kind_obj, axis_obj, regions_obj, model_obj);
-            const auto options = unpack_options(options_obj);
-            auto host = unpack_callbacks(callbacks_obj, true);
-            const auto sink = host.sink();
-            return run_case_entry(host, [&] {
-                return prep::prepare_zoned_flow_case_2d(req, options, sink);
-            }, [](prep::PreparedZonedFlowCase2D&& value) {
-                return nb::cast(std::make_unique<PreparedCase2D>("zoned", std::move(value)));
-            });
-        }, "input"_a, "explicit_targets"_a.none(), "kind"_a, "axis"_a,
-           "regions"_a, "model"_a, "options"_a.none(), "callbacks"_a.none());
-
-    module.def("prepare_2d_stripe_case",
-        [](nb::handle base_obj, nb::handle targets_obj, nb::handle kind_obj, nb::handle axis_obj,
-           nb::handle regions_obj, nb::handle model_obj, nb::handle options_obj, nb::handle callbacks_obj) {
-            auto req = unpack_zoned_2d(base_obj, targets_obj, kind_obj, axis_obj, regions_obj, model_obj);
-            const auto options = unpack_options(options_obj);
-            auto host = unpack_callbacks(callbacks_obj, true);
-            const auto sink = host.sink();
-            return run_case_entry(host, [&] {
-                return prep::prepare_stripe_flow_case_2d(req, options, sink);
-            }, [](prep::PreparedStripeFlowCase2D&& value) {
-                return nb::cast(std::make_unique<PreparedCase2D>(
-                    "stripe", std::move(value.zoned), std::move(value.region_hydraulic_radii_m)));
-            });
-        }, "input"_a, "explicit_targets"_a.none(), "kind"_a, "axis"_a,
-           "regions"_a, "model"_a, "options"_a.none(), "callbacks"_a.none());
+    def_2d_zoned(module, "prepare_2d_zoned_capacities",
+        [](const prep::ZonedFlowRequest2D& req, const prep::PreparationOptions& opt, const prep::PreparationCallbacks& sink) {
+            return prep::prepare_zoned_inlet_mass_capacities_2d(req.input, opt, sink);
+        }, wrap_zoned_flow_2d);
+    def_2d_zoned(module, "prepare_2d_zoned_resolve_flow",
+        [](const prep::ZonedFlowRequest2D& req, const prep::PreparationOptions& opt, const prep::PreparationCallbacks& sink) {
+            return prep::resolve_zoned_inlet_flow_2d(req, opt, sink);
+        }, wrap_zoned_flow_2d);
+    def_2d_zoned(module, "prepare_2d_zoned_case",
+        [](const prep::ZonedFlowRequest2D& req, const prep::PreparationOptions& opt, const prep::PreparationCallbacks& sink) {
+            return prep::prepare_zoned_flow_case_2d(req, opt, sink);
+        }, [](prep::PreparedZonedFlowCase2D&& v) { return nb::cast(std::make_unique<PreparedCase2D>("zoned", std::move(v))); });
+    def_2d_zoned(module, "prepare_2d_stripe_case",
+        [](const prep::ZonedFlowRequest2D& req, const prep::PreparationOptions& opt, const prep::PreparationCallbacks& sink) {
+            return prep::prepare_stripe_flow_case_2d(req, opt, sink);
+        }, [](prep::PreparedStripeFlowCase2D&& v) {
+            return nb::cast(std::make_unique<PreparedCase2D>("stripe", std::move(v.zoned), std::move(v.region_hydraulic_radii_m)));
+        });
 
     // 2D Sigmoid
-    module.def("prepare_2d_sigmoid_capacities",
-        [](nb::handle base_obj, nb::handle targets_obj, nb::handle kind_obj, nb::handle axis_obj,
-           nb::handle regions_obj, nb::handle model_obj, nb::handle controls_obj, nb::handle lut_obj,
-           nb::handle defer_obj, nb::handle options_obj, nb::handle callbacks_obj) {
-            return run_sigmoid_entry(prep::ZonedOperation::capacities, base_obj, targets_obj, kind_obj,
-                                     axis_obj, regions_obj, model_obj, controls_obj, lut_obj, defer_obj,
-                                     options_obj, callbacks_obj);
-        }, "input"_a, "explicit_targets"_a.none(), "kind"_a, "axis"_a, "regions"_a, "model"_a,
-           "controls"_a, "lut"_a.none(), "defer_default_lut"_a, "options"_a.none(), "callbacks"_a.none());
+    def_2d_sigmoid(module, "prepare_2d_sigmoid_capacities", prep::ZonedOperation::capacities);
+    def_2d_sigmoid(module, "prepare_2d_sigmoid_resolve_flow", prep::ZonedOperation::resolve);
+    def_2d_sigmoid(module, "prepare_2d_sigmoid_case", prep::ZonedOperation::prepare);
 
-    module.def("prepare_2d_sigmoid_resolve_flow",
-        [](nb::handle base_obj, nb::handle targets_obj, nb::handle kind_obj, nb::handle axis_obj,
-           nb::handle regions_obj, nb::handle model_obj, nb::handle controls_obj, nb::handle lut_obj,
-           nb::handle defer_obj, nb::handle options_obj, nb::handle callbacks_obj) {
-            return run_sigmoid_entry(prep::ZonedOperation::resolve, base_obj, targets_obj, kind_obj,
-                                     axis_obj, regions_obj, model_obj, controls_obj, lut_obj, defer_obj,
-                                     options_obj, callbacks_obj);
-        }, "input"_a, "explicit_targets"_a.none(), "kind"_a, "axis"_a, "regions"_a, "model"_a,
-           "controls"_a, "lut"_a.none(), "defer_default_lut"_a, "options"_a.none(), "callbacks"_a.none());
+    // 3D Continuous & Spatial
+    const auto attach_cont_3d = [](prep::CaseInput3D& in, nb::handle obj) { in.continuous = unpack_continuous_3d(obj); };
+    const auto attach_spat_3d = [](prep::CaseInput3D& in, nb::handle obj) { in.grid_cells = unpack_grid_cells_3d(obj); };
 
-    module.def("prepare_2d_sigmoid_case",
-        [](nb::handle base_obj, nb::handle targets_obj, nb::handle kind_obj, nb::handle axis_obj,
-           nb::handle regions_obj, nb::handle model_obj, nb::handle controls_obj, nb::handle lut_obj,
-           nb::handle defer_obj, nb::handle options_obj, nb::handle callbacks_obj) {
-            return run_sigmoid_entry(prep::ZonedOperation::prepare, base_obj, targets_obj, kind_obj,
-                                     axis_obj, regions_obj, model_obj, controls_obj, lut_obj, defer_obj,
-                                     options_obj, callbacks_obj);
-        }, "input"_a, "explicit_targets"_a.none(), "kind"_a, "axis"_a, "regions"_a, "model"_a,
-           "controls"_a, "lut"_a.none(), "defer_default_lut"_a, "options"_a.none(), "callbacks"_a.none());
+    def_3d_entry(module, "prepare_3d_continuous_capacities", "controls", attach_cont_3d,
+        [](const prep::InletFlowRequest3D& req, const prep::PreparationOptions& opt, const prep::PreparationCallbacks& sink) {
+            return prep::prepare_inlet_mass_capacities_3d(req.input, opt, sink);
+        }, wrap_flow_3d);
+    def_3d_entry(module, "prepare_3d_continuous_resolve_flow", "controls", attach_cont_3d,
+        [](const prep::InletFlowRequest3D& req, const prep::PreparationOptions& opt, const prep::PreparationCallbacks& sink) {
+            return prep::resolve_inlet_flow_3d(req, opt, sink);
+        }, wrap_flow_3d);
+    def_3d_entry(module, "prepare_3d_continuous_case", "controls", attach_cont_3d,
+        [](const prep::InletFlowRequest3D& req, const prep::PreparationOptions& opt, const prep::PreparationCallbacks& sink) {
+            return prep::prepare_flow_case_3d(req, opt, sink);
+        }, [](prep::PreparedFlowCase3D&& v) { return nb::cast(std::make_unique<PreparedCase3D>(true, std::move(v))); });
 
-    // 3D Continuous
-    module.def("prepare_3d_continuous_capacities",
-        [](nb::handle base_obj, nb::handle targets_obj, nb::handle controls_obj,
-           nb::handle options_obj, nb::handle callbacks_obj) {
-            prep::InletFlowRequest3D req{unpack_case_input_3d(base_obj), unpack_targets(targets_obj)};
-            req.input.continuous = unpack_continuous_3d(controls_obj);
-            const auto options = unpack_options(options_obj);
-            auto host = unpack_callbacks(callbacks_obj, false);
-            const auto sink = host.sink();
-            return run_case_entry(host, [&] {
-                return prep::prepare_inlet_mass_capacities_3d(req.input, options, sink);
-            }, [](prep::InletFlow3D&& flow) {
-                return nb::cast(std::make_unique<PreparedFlow3D>(flow));
-            });
-        }, "input"_a, "explicit_targets"_a.none(), "controls"_a, "options"_a.none(), "callbacks"_a.none());
-
-    module.def("prepare_3d_continuous_resolve_flow",
-        [](nb::handle base_obj, nb::handle targets_obj, nb::handle controls_obj,
-           nb::handle options_obj, nb::handle callbacks_obj) {
-            prep::InletFlowRequest3D req{unpack_case_input_3d(base_obj), unpack_targets(targets_obj)};
-            req.input.continuous = unpack_continuous_3d(controls_obj);
-            const auto options = unpack_options(options_obj);
-            auto host = unpack_callbacks(callbacks_obj, false);
-            const auto sink = host.sink();
-            return run_case_entry(host, [&] {
-                return prep::resolve_inlet_flow_3d(req, options, sink);
-            }, [](prep::InletFlow3D&& flow) {
-                return nb::cast(std::make_unique<PreparedFlow3D>(flow));
-            });
-        }, "input"_a, "explicit_targets"_a.none(), "controls"_a, "options"_a.none(), "callbacks"_a.none());
-
-    module.def("prepare_3d_continuous_case",
-        [](nb::handle base_obj, nb::handle targets_obj, nb::handle controls_obj,
-           nb::handle options_obj, nb::handle callbacks_obj) {
-            prep::InletFlowRequest3D req{unpack_case_input_3d(base_obj), unpack_targets(targets_obj)};
-            req.input.continuous = unpack_continuous_3d(controls_obj);
-            const auto options = unpack_options(options_obj);
-            auto host = unpack_callbacks(callbacks_obj, false);
-            const auto sink = host.sink();
-            return run_case_entry(host, [&] {
-                return prep::prepare_flow_case_3d(req, options, sink);
-            }, [](prep::PreparedFlowCase3D&& value) {
-                return nb::cast(std::make_unique<PreparedCase3D>(true, std::move(value)));
-            });
-        }, "input"_a, "explicit_targets"_a.none(), "controls"_a, "options"_a.none(), "callbacks"_a.none());
-
-    // 3D Spatial (uniform + XY grid rectangles)
-    module.def("prepare_3d_spatial_capacities",
-        [](nb::handle base_obj, nb::handle targets_obj, nb::handle cells_obj,
-           nb::handle options_obj, nb::handle callbacks_obj) {
-            prep::InletFlowRequest3D req{unpack_case_input_3d(base_obj), unpack_targets(targets_obj)};
-            req.input.grid_cells = unpack_grid_cells_3d(cells_obj);
-            const auto options = unpack_options(options_obj);
-            auto host = unpack_callbacks(callbacks_obj, false);
-            const auto sink = host.sink();
-            return run_case_entry(host, [&] {
-                return prep::prepare_inlet_mass_capacities_3d(req.input, options, sink, prep::CaseScope3D::spatial_v4);
-            }, [](prep::InletFlow3D&& flow) {
-                return nb::cast(std::make_unique<PreparedFlow3D>(flow));
-            });
-        }, "input"_a, "explicit_targets"_a.none(), "cells"_a, "options"_a.none(), "callbacks"_a.none());
-
-    module.def("prepare_3d_spatial_resolve_flow",
-        [](nb::handle base_obj, nb::handle targets_obj, nb::handle cells_obj,
-           nb::handle options_obj, nb::handle callbacks_obj) {
-            prep::InletFlowRequest3D req{unpack_case_input_3d(base_obj), unpack_targets(targets_obj)};
-            req.input.grid_cells = unpack_grid_cells_3d(cells_obj);
-            const auto options = unpack_options(options_obj);
-            auto host = unpack_callbacks(callbacks_obj, false);
-            const auto sink = host.sink();
-            return run_case_entry(host, [&] {
-                return prep::resolve_inlet_flow_3d(req, options, sink, prep::CaseScope3D::spatial_v4);
-            }, [](prep::InletFlow3D&& flow) {
-                return nb::cast(std::make_unique<PreparedFlow3D>(flow));
-            });
-        }, "input"_a, "explicit_targets"_a.none(), "cells"_a, "options"_a.none(), "callbacks"_a.none());
-
-    module.def("prepare_3d_spatial_case",
-        [](nb::handle base_obj, nb::handle targets_obj, nb::handle cells_obj,
-           nb::handle options_obj, nb::handle callbacks_obj) {
-            prep::InletFlowRequest3D req{unpack_case_input_3d(base_obj), unpack_targets(targets_obj)};
-            req.input.grid_cells = unpack_grid_cells_3d(cells_obj);
-            const auto options = unpack_options(options_obj);
-            auto host = unpack_callbacks(callbacks_obj, false);
-            const auto sink = host.sink();
-            return run_case_entry(host, [&] {
-                return prep::prepare_flow_case_3d(req, options, sink, prep::CaseScope3D::spatial_v4);
-            }, [](prep::PreparedFlowCase3D&& value) {
-                return nb::cast(std::make_unique<PreparedCase3D>(false, std::move(value)));
-            });
-        }, "input"_a, "explicit_targets"_a.none(), "cells"_a, "options"_a.none(), "callbacks"_a.none());
+    def_3d_entry(module, "prepare_3d_spatial_capacities", "cells", attach_spat_3d,
+        [](const prep::InletFlowRequest3D& req, const prep::PreparationOptions& opt, const prep::PreparationCallbacks& sink) {
+            return prep::prepare_inlet_mass_capacities_3d(req.input, opt, sink, prep::CaseScope3D::spatial_v4);
+        }, wrap_flow_3d);
+    def_3d_entry(module, "prepare_3d_spatial_resolve_flow", "cells", attach_spat_3d,
+        [](const prep::InletFlowRequest3D& req, const prep::PreparationOptions& opt, const prep::PreparationCallbacks& sink) {
+            return prep::resolve_inlet_flow_3d(req, opt, sink, prep::CaseScope3D::spatial_v4);
+        }, wrap_flow_3d);
+    def_3d_entry(module, "prepare_3d_spatial_case", "cells", attach_spat_3d,
+        [](const prep::InletFlowRequest3D& req, const prep::PreparationOptions& opt, const prep::PreparationCallbacks& sink) {
+            return prep::prepare_flow_case_3d(req, opt, sink, prep::CaseScope3D::spatial_v4);
+        }, [](prep::PreparedFlowCase3D&& v) { return nb::cast(std::make_unique<PreparedCase3D>(false, std::move(v))); });
 }
 
 }  // namespace tpmshx::bindings
