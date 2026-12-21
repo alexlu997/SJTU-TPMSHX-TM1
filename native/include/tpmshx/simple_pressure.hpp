@@ -4,6 +4,7 @@
 #include "tpmshx/pressure_candidate.hpp"
 
 namespace tpmshx {
+class ThreadPool;
 
 // Solver coordinates: flow is +y. C-order staggered shapes are
 // u(nx+1,ny,nz), v(nx,ny+1,nz), w(nx,ny,nz+1).
@@ -35,7 +36,8 @@ public:
     const PressureSystem& assemble_unchecked(const GridView& grid,
                                              SimpleFacesView<const double> velocity,
                                              SimpleFacesView<const double> d,
-                                             ArrayView<const double> rho_eps);
+                                             ArrayView<const double> rho_eps,
+                                             ThreadPool* pool = nullptr);
     const PressureSystem& system() const { return system_; }
     const std::vector<unsigned char>& cell_kind() const { return system_.pin_mask; }
 private:
@@ -108,14 +110,17 @@ void correct_simple_pressure_unchecked(int dimension, const GridView& grid,
                                        SimpleFacesView<const double> d,
                                        ArrayView<const double> rho,
                                        ArrayView<const double> eps,
-                                       double alpha_p);
+                                       double alpha_p,
+                                       ThreadPool* pool = nullptr);
 SimpleMassAudit simple_mass_audit_unchecked(int dimension, const GridView& grid,
                                             SimpleFacesView<const double> velocity,
                                             ArrayView<const double> rho_eps,
-                                            ArrayView<const unsigned char> excluded_cells);
+                                            ArrayView<const unsigned char> excluded_cells,
+                                            ThreadPool* pool = nullptr);
 SimpleLegacyMass simple_legacy_mass_residual_unchecked(int dimension, const GridView& grid,
                                                        SimpleFacesView<const double> velocity,
-                                                       ArrayView<const double> rho_eps);
+                                                       ArrayView<const double> rho_eps,
+                                                       ThreadPool* pool = nullptr);
 }  // namespace detail
 
 }  // namespace tpmshx

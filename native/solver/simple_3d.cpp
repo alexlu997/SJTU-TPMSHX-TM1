@@ -1,6 +1,7 @@
 #include "tpmshx/simple_3d.hpp"
 #include "tpmshx/model_coefficients.hpp"
 #include "tpmshx/simple_momentum.hpp"
+#include "tpmshx/thread_pool.hpp"
 
 #include <algorithm>
 #include <cmath>
@@ -17,7 +18,16 @@ SimpleFacesView<const double> corrections(Simple3DStateView s) { return {read(s.
 template <typename T> void extent(ArrayView<T> a, std::size_t n, const char* name) {
     if (a.size != n || (n && !a.data)) throw std::invalid_argument(std::string("invalid SIMPLE 3D extent: ")+name);
 }
-template <typename T> bool finite(ArrayView<T> a) {
+template <typename T> bool finite(ArrayView<T> a, ThreadPool* pool = nullptr) {
+    if (pool && pool->thread_count() > 1 && a.size >= 16384) {
+        return pool->parallel_reduce(
+            0, a.size, 8192, 1,
+            [&](std::size_t lo, std::size_t hi) -> int {
+                for (std::size_t n = lo; n < hi; ++n) if (!std::isfinite(a[n])) return 0;
+                return 1;
+            },
+            [](int u, int v) { return u && v ? 1 : 0; }) != 0;
+    }
     for (std::size_t n=0;n<a.size;++n) if (!std::isfinite(a[n])) return false;
     return true;
 }
@@ -340,39 +350,83 @@ struct Kernel {
         rhs=std::fma(ap,(velocity*(1.-alpha))*(1./alpha),rhs);
         velocity=rhs/(ap*(1./alpha));d=area/ap;
     }
-    void predict(ArrayView<const unsigned char> open,double alpha,std::size_t sweeps,Simple3DOrdering order) const {
+    void predict(ArrayView<const unsigned char> open,double alpha,std::size_t sweeps,Simple3DOrdering order,
+                 ThreadPool* pool = nullptr) const {
         const int colors=order==Simple3DOrdering::red_black?2:1;
-        for (std::size_t sweep=0;sweep<sweeps;++sweep) for (int color=0;color<colors;++color)
-            for (int i=1;i<nx;++i) for (int j=0;j<ny;++j) for (int k=0;k<nz;++k) {
-                if (colors==2&&(i+j+k)%2!=color) continue;
-                update(equation_u(i,j,k,true),g.dy[j]*g.dz[k],alpha,s.u[c(i,j,k)],s.d_u[c(i,j,k)]);
-            }
+        const bool par = colors == 2 && pool && pool->thread_count() > 1 && static_cast<std::size_t>(nx) * ny * nz >= 8192;
+        for (std::size_t sweep=0;sweep<sweeps;++sweep) for (int color=0;color<colors;++color) {
+            auto run_u = [&](std::size_t i_lo, std::size_t i_hi) {
+                for (int i=static_cast<int>(i_lo);i<static_cast<int>(i_hi);++i)
+                    for (int j=0;j<ny;++j) {
+                        const int k0 = colors == 2 ? (((i + j) & 1) == color ? 0 : 1) : 0;
+                        const int kstep = colors;
+                        for (int k=k0;k<nz;k+=kstep)
+                            update(equation_u(i,j,k,true),g.dy[j]*g.dz[k],alpha,s.u[c(i,j,k)],s.d_u[c(i,j,k)]);
+                    }
+            };
+            if (par) pool->parallel_for(1, static_cast<std::size_t>(nx), 2, run_u);
+            else run_u(1, static_cast<std::size_t>(nx));
+        }
         for (int j=0;j<ny;++j) for (int k=0;k<nz;++k) { s.u[c(0,j,k)]=0.;s.u[c(nx,j,k)]=0.; }
-        for (std::size_t sweep=0;sweep<sweeps;++sweep) for (int color=0;color<colors;++color)
-            for (int i=0;i<nx;++i) for (int j=1;j<ny;++j) for (int k=0;k<nz;++k) {
-                if (colors==2&&(i+j+k)%2!=color) continue;
-                update(equation_v(i,j,k,true),g.dx[i]*g.dz[k],alpha,s.v[vi(i,j,k)],s.d_v[vi(i,j,k)]);
-            }
+        for (std::size_t sweep=0;sweep<sweeps;++sweep) for (int color=0;color<colors;++color) {
+            auto run_v = [&](std::size_t i_lo, std::size_t i_hi) {
+                for (int i=static_cast<int>(i_lo);i<static_cast<int>(i_hi);++i)
+                    for (int j=1;j<ny;++j) {
+                        const int k0 = colors == 2 ? (((i + j) & 1) == color ? 0 : 1) : 0;
+                        const int kstep = colors;
+                        for (int k=k0;k<nz;k+=kstep)
+                            update(equation_v(i,j,k,true),g.dx[i]*g.dz[k],alpha,s.v[vi(i,j,k)],s.d_v[vi(i,j,k)]);
+                    }
+            };
+            if (par) pool->parallel_for(0, static_cast<std::size_t>(nx), 2, run_v);
+            else run_v(0, static_cast<std::size_t>(nx));
+        }
         // Python applies this boundary between the v and w sweeps.
         if (!finite(s.u)||!finite(s.v)||!finite(s.d_u)||!finite(s.d_v)) throw std::domain_error("nonfinite SIMPLE momentum arithmetic");
         apply_simple_y_boundary(3,g,{read(s.inlet_velocity),{},open},mutable_velocities(s),read(s.density),m.epsilon);
-        for (std::size_t sweep=0;sweep<sweeps;++sweep) for (int color=0;color<colors;++color)
-            for (int i=0;i<nx;++i) for (int j=0;j<ny;++j) for (int k=1;k<nz;++k) {
-                if (colors==2&&(i+j+k)%2!=color) continue;
-                update(equation_w(i,j,k,true),g.dx[i]*g.dy[j],alpha,s.w[wi(i,j,k)],s.d_w[wi(i,j,k)]);
-            }
+        for (std::size_t sweep=0;sweep<sweeps;++sweep) for (int color=0;color<colors;++color) {
+            auto run_w = [&](std::size_t i_lo, std::size_t i_hi) {
+                for (int i=static_cast<int>(i_lo);i<static_cast<int>(i_hi);++i)
+                    for (int j=0;j<ny;++j) {
+                        const int k0 = colors == 2 ? (((i + j + 1) & 1) == color ? 1 : 2) : 1;
+                        const int kstep = colors;
+                        for (int k=k0;k<nz;k+=kstep)
+                            update(equation_w(i,j,k,true),g.dx[i]*g.dy[j],alpha,s.w[wi(i,j,k)],s.d_w[wi(i,j,k)]);
+                    }
+            };
+            if (par) pool->parallel_for(0, static_cast<std::size_t>(nx), 2, run_w);
+            else run_w(0, static_cast<std::size_t>(nx));
+        }
         for (int i=0;i<nx;++i) for (int j=0;j<ny;++j) { s.w[wi(i,j,0)]=0.;s.w[wi(i,j,nz)]=0.; }
         if (!finite(s.w)||!finite(s.d_w)) throw std::domain_error("nonfinite SIMPLE momentum arithmetic");
     }
-    SimpleMomentumResidual residual() const {
-        SimpleMomentumResidual r;
-        const auto accumulate=[&](int axis,const Equation& e,double velocity) {
-            const double lhs=e.diagonal*velocity;
-            r.numerator[axis]+=std::abs(lhs-e.rhs);r.denominator[axis]+=.5*(std::abs(lhs)+std::abs(e.rhs));
+    SimpleMomentumResidual residual(ThreadPool* pool = nullptr) const {
+        struct Acc { std::array<double,3> num{}, den{}; };
+        auto scan = [&](std::size_t i_lo, std::size_t i_hi) {
+            Acc a;
+            auto acc = [&](int axis, const Equation& e, double velocity) {
+                const double lhs=e.diagonal*velocity;
+                a.num[axis]+=std::abs(lhs-e.rhs);
+                a.den[axis]+=.5*(std::abs(lhs)+std::abs(e.rhs));
+            };
+            for (int i=static_cast<int>(i_lo);i<static_cast<int>(i_hi);++i) {
+                if (i >= 1)
+                    for (int j=0;j<ny;++j) for (int k=0;k<nz;++k) acc(0,equation_u(i,j,k,false),u(i,j,k));
+                for (int j=1;j<ny;++j) for (int k=0;k<nz;++k) acc(1,equation_v(i,j,k,false),v(i,j,k));
+                for (int j=0;j<ny;++j) for (int k=1;k<nz;++k) acc(2,equation_w(i,j,k,false),w(i,j,k));
+            }
+            return a;
         };
-        for (int i=1;i<nx;++i) for (int j=0;j<ny;++j) for (int k=0;k<nz;++k) accumulate(0,equation_u(i,j,k,false),u(i,j,k));
-        for (int i=0;i<nx;++i) for (int j=1;j<ny;++j) for (int k=0;k<nz;++k) accumulate(1,equation_v(i,j,k,false),v(i,j,k));
-        for (int i=0;i<nx;++i) for (int j=0;j<ny;++j) for (int k=1;k<nz;++k) accumulate(2,equation_w(i,j,k,false),w(i,j,k));
+        const Acc total = (pool && pool->thread_count() > 1 && static_cast<std::size_t>(nx) * ny * nz >= 8192)
+            ? pool->parallel_reduce(0, static_cast<std::size_t>(nx), 2, Acc{}, scan,
+                [](const Acc& x, const Acc& y) {
+                    Acc o;
+                    for (int d=0;d<3;++d) { o.num[d]=x.num[d]+y.num[d]; o.den[d]=x.den[d]+y.den[d]; }
+                    return o;
+                })
+            : scan(0, static_cast<std::size_t>(nx));
+        SimpleMomentumResidual r;
+        r.numerator = total.num; r.denominator = total.den;
         normalize_simple_momentum(r,3);return r;
     }
 };
@@ -385,15 +439,15 @@ bool is_uniform_eps(ArrayView<const double> eps) {
 }
 void run_predict(const GridView& g,const Simple3DMaterialView& m,const Simple3DBoundaryView& b,
                  Simple3DStateView s,bool sou,bool uniform_eps,ArrayView<const unsigned char> open,
-                 double alpha,std::size_t sweeps,Simple3DOrdering order) {
-    if (uniform_eps) Kernel<true>(g,m,b,s,sou).predict(open,alpha,sweeps,order);
-    else Kernel<false>(g,m,b,s,sou).predict(open,alpha,sweeps,order);
+                 double alpha,std::size_t sweeps,Simple3DOrdering order,ThreadPool* pool=nullptr) {
+    if (uniform_eps) Kernel<true>(g,m,b,s,sou).predict(open,alpha,sweeps,order,pool);
+    else Kernel<false>(g,m,b,s,sou).predict(open,alpha,sweeps,order,pool);
 }
 SimpleMomentumResidual run_residual(const GridView& g,const Simple3DMaterialView& m,
                                     const Simple3DBoundaryView& b,Simple3DStateView s,
-                                    bool sou,bool uniform_eps) {
-    if (uniform_eps) return Kernel<true>(g,m,b,s,sou).residual();
-    return Kernel<false>(g,m,b,s,sou).residual();
+                                    bool sou,bool uniform_eps,ThreadPool* pool=nullptr) {
+    if (uniform_eps) return Kernel<true>(g,m,b,s,sou).residual(pool);
+    return Kernel<false>(g,m,b,s,sou).residual(pool);
 }
 void nonfinite_result(Simple3DResult& r) {
     r.stop=SimpleStop::nonfinite;r.converged=false;r.post_closure_certified=false;
@@ -460,6 +514,7 @@ struct Simple3DSolver::Impl {
     std::vector<double> dx,dy,dz,old_rho_eps,fresh_rho_eps,target;
     std::vector<unsigned char> outlet,all_cells;
     GridView grid;SimplePressureAssembly assembly;PressureCandidate pressure;SimpleHistory history;
+    ThreadPool pool{1};
     std::size_t pressure_clip_hits=0,charged_iterations=0;
     Impl(const GridView& g,ArrayView<const unsigned char> open)
         :dx(g.dx.data,g.dx.data+g.dx.size),dy(g.dy.data,g.dy.data+g.dy.size),dz(g.dz.data,g.dz.data+g.dz.size),
@@ -469,22 +524,48 @@ struct Simple3DSolver::Impl {
     ArrayView<const unsigned char> excluded(bool final) const {
         const auto& v=final?all_cells:assembly.cell_kind();return {v.data(),v.size()};
     }
-    void rho_eps(std::vector<double>& out,const Simple3DMaterialView& m,Simple3DStateView s) const {
-        for (std::size_t n=0;n<out.size();++n) out[n]=s.density[n]*m.epsilon[n];
+    void rho_eps(std::vector<double>& out,const Simple3DMaterialView& m,Simple3DStateView s) {
+        const std::size_t total=out.size();
+        if (pool.thread_count()>1 && total>=16384) {
+            pool.parallel_for(0,total,8192,[&](std::size_t lo,std::size_t hi) {
+                for (std::size_t n=lo;n<hi;++n) out[n]=s.density[n]*m.epsilon[n];
+            });
+            return;
+        }
+        for (std::size_t n=0;n<total;++n) out[n]=s.density[n]*m.epsilon[n];
     }
     void inlet(Simple3DStateView s) const {
         for (std::size_t i=0;i<grid.nx;++i) for (std::size_t k=0;k<grid.nz;++k)
             s.inlet_velocity[i*grid.nz+k]=target[i*grid.nz+k]/std::max(s.density[i*grid.ny*grid.nz+k],1e-9);
     }
     void density(const Simple3DMaterialView& m,Simple3DStateView s,const Simple3DControl& control) {
-        for (std::size_t n=0;n<s.pressure.size;++n) {
-            double absolute=s.pressure[n]+control.pressure_reference_absolute;
-            constexpr double min_p=model_coefficients::pressure_floor_pa;
-            constexpr double max_p=model_coefficients::air_max_pressure_pa;
-            const bool clipped=absolute<min_p||absolute>max_p;absolute=std::clamp(absolute,min_p,max_p);
-            if (clipped) { ++pressure_clip_hits;s.pressure[n]=absolute-control.pressure_reference_absolute; }
-            const double density=absolute/(control.gas_constant*m.temperature[n]);
-            s.density[n]=control.alpha_density*density+(1.-control.alpha_density)*s.density[n];
+        constexpr double min_p=model_coefficients::pressure_floor_pa;
+        constexpr double max_p=model_coefficients::air_max_pressure_pa;
+        const std::size_t total=s.pressure.size;
+        if (pool.thread_count()>1 && total>=16384) {
+            pressure_clip_hits += pool.parallel_reduce(
+                0, total, 8192, std::size_t{0},
+                [&](std::size_t lo, std::size_t hi) {
+                    std::size_t hits = 0;
+                    for (std::size_t n = lo; n < hi; ++n) {
+                        double absolute = s.pressure[n] + control.pressure_reference_absolute;
+                        const bool clipped = absolute < min_p || absolute > max_p;
+                        absolute = std::clamp(absolute, min_p, max_p);
+                        if (clipped) { ++hits; s.pressure[n] = absolute - control.pressure_reference_absolute; }
+                        const double dens = absolute / (control.gas_constant * m.temperature[n]);
+                        s.density[n] = control.alpha_density * dens + (1. - control.alpha_density) * s.density[n];
+                    }
+                    return hits;
+                },
+                [](std::size_t u, std::size_t v) { return u + v; });
+        } else {
+            for (std::size_t n=0;n<total;++n) {
+                double absolute=s.pressure[n]+control.pressure_reference_absolute;
+                const bool clipped=absolute<min_p||absolute>max_p;absolute=std::clamp(absolute,min_p,max_p);
+                if (clipped) { ++pressure_clip_hits;s.pressure[n]=absolute-control.pressure_reference_absolute; }
+                const double dens=absolute/(control.gas_constant*m.temperature[n]);
+                s.density[n]=control.alpha_density*dens+(1.-control.alpha_density)*s.density[n];
+            }
         }
         if (control.massflux_inlet) inlet(s);
     }
@@ -593,6 +674,7 @@ bool Simple3DSolver::Impl::initialize() {
     auto& impl=*this;const auto& g=grid;auto& call=*active;
     const auto& m=call.material;auto s=call.state;
     const auto& control=call.control;auto& result=call.result;
+    impl.pool.resize(std::max<std::size_t>(1, control.cpu_threads));
     result.pressure_clip_hits=impl.pressure_clip_hits;
     if (!state_finite(m,s)) { nonfinite_result(result);return true; }
     positive(read(s.density),"density");positive(m.temperature,"temperature");
@@ -614,13 +696,13 @@ bool Simple3DSolver::Impl::step() {
     const SimpleBoundaryView velocity_boundary{read(s.inlet_velocity),{},impl.opening()};
     const auto audit=[&](bool final) {
         impl.rho_eps(impl.fresh_rho_eps,m,s);
-        return detail::simple_mass_audit_unchecked(3,g,velocities(s),{impl.fresh_rho_eps.data(),impl.fresh_rho_eps.size()},impl.excluded(final));
+        return detail::simple_mass_audit_unchecked(3,g,velocities(s),{impl.fresh_rho_eps.data(),impl.fresh_rho_eps.size()},impl.excluded(final),&impl.pool);
     };
     const auto finish=[&](SimpleStop reason) {
         try { apply_simple_y_boundary(3,g,velocity_boundary,mutable_velocities(s),read(s.density),m.epsilon); }
         catch (const std::domain_error&) { nonfinite_result(result);return; }
         if (!state_finite(m,s)) { nonfinite_result(result);return; }
-        result.mass=audit(true);result.momentum=run_residual(g,m,b,s,control.second_order_upwind,ueps);result.post_closure_measured=true;
+        result.mass=audit(true);result.momentum=run_residual(g,m,b,s,control.second_order_upwind,ueps,&impl.pool);result.post_closure_measured=true;
         if (!diagnostics_finite(result)) { nonfinite_result(result);return; }
         result.post_closure_certified=monitor.gates_hold(result.momentum.maximum,result.mass);
         result.stop=reason==SimpleStop::tol&&!result.post_closure_certified?SimpleStop::post_closure:reason;
@@ -630,34 +712,43 @@ bool Simple3DSolver::Impl::step() {
     const auto it=result.iterations+1;
     if (control.cancel&&control.cancel(control.context)) { result.stop=SimpleStop::cancelled;result.converged=false;return true; }
     result.iterations=it;impl.charged_iterations=it;impl.rho_eps(impl.old_rho_eps,m,s);
-    try { run_predict(g,m,b,s,control.second_order_upwind,ueps,impl.opening(),control.alpha_velocity,control.inner_sweeps,control.ordering); }
+    try { run_predict(g,m,b,s,control.second_order_upwind,ueps,impl.opening(),control.alpha_velocity,control.inner_sweeps,control.ordering,&impl.pool); }
     catch (const std::domain_error&) { nonfinite_result(result);return true; }
     const PressureSystem* system;
-    try { system=&impl.assembly.assemble_unchecked(g,velocities(s),corrections(s),{impl.old_rho_eps.data(),impl.old_rho_eps.size()}); }
+    try { system=&impl.assembly.assemble_unchecked(g,velocities(s),corrections(s),{impl.old_rho_eps.data(),impl.old_rho_eps.size()},&impl.pool); }
     catch (const std::domain_error&) { nonfinite_result(result);return true; }
     PressureControl linear;linear.dimension=3;
+    linear.nx=g.nx;linear.ny=g.ny;linear.nz=g.nz;
+    linear.cpu_threads=std::max<std::size_t>(1,control.cpu_threads);
     linear.relative_tolerance=control.adaptive_pressure_tolerance
         ?std::clamp(.05*(impl.history.legacy.empty()?1.:impl.history.legacy.back()),1e-7,1e-3):1e-5;
     linear.force_rebuild=it%control.pressure_rebuild_every==0;
     linear.diagonal_drift_threshold=control.pressure_diagonal_drift;
     result.linear=impl.pressure.solve(*system,linear);
     if (!result.linear.success) { result.stop=SimpleStop::pressure_failure;return true; }
-    std::copy(result.linear.x.begin(),result.linear.x.end(),s.pressure_correction.data);result.linear.x.clear();
+    if (impl.pool.thread_count()>1 && result.linear.x.size()>=16384) {
+        impl.pool.parallel_for(0,result.linear.x.size(),8192,[&](std::size_t lo,std::size_t hi) {
+            std::copy_n(result.linear.x.data()+lo,hi-lo,s.pressure_correction.data+lo);
+        });
+    } else {
+        std::copy(result.linear.x.begin(),result.linear.x.end(),s.pressure_correction.data);
+    }
+    result.linear.x.clear();
     try { detail::correct_simple_pressure_unchecked(3,g,velocity_boundary,s.pressure,read(s.pressure_correction),mutable_velocities(s),
-        corrections(s),read(s.density),m.epsilon,control.alpha_pressure); }
+        corrections(s),read(s.density),m.epsilon,control.alpha_pressure,&impl.pool); }
     catch (const std::domain_error&) { nonfinite_result(result);return true; }
     if (control.ideal_gas) {
         impl.density(m,s,control);
-        if (!finite(s.density) || !finite(s.inlet_velocity)) { nonfinite_result(result);return true; }
+        if (!finite(s.density,&impl.pool) || !finite(s.inlet_velocity)) { nonfinite_result(result);return true; }
     }
     result.pressure_clip_hits=impl.pressure_clip_hits;
-    const auto legacy=detail::simple_legacy_mass_residual_unchecked(3,g,velocities(s),{impl.old_rho_eps.data(),impl.old_rho_eps.size()});
+    const auto legacy=detail::simple_legacy_mass_residual_unchecked(3,g,velocities(s),{impl.old_rho_eps.data(),impl.old_rho_eps.size()},&impl.pool);
     result.legacy_residual=legacy.residual;result.legacy_reference=legacy.reference;
     impl.history.legacy.push_back(result.legacy_residual);
     if (control.progress&&(it==1||it%50==0)) control.progress(control.context,it,result.legacy_residual);
     const double delta=monitor.velocity_delta(velocities(s));
     const bool eval=monitor.should_evaluate_momentum(it,delta)||control.track_momentum;
-    if (eval) { result.momentum=run_residual(g,m,b,s,control.second_order_upwind,ueps);if (control.track_momentum) impl.history.momentum.push_back({it,result.momentum}); }
+    if (eval) { result.momentum=run_residual(g,m,b,s,control.second_order_upwind,ueps,&impl.pool);if (control.track_momentum) impl.history.momentum.push_back({it,result.momentum}); }
     result.mass=audit(false);impl.history.local_mass.push_back(result.mass.local_residual);impl.history.global_mass.push_back(result.mass.global_residual);
     if (!std::isfinite(result.legacy_residual)||!std::isfinite(delta)||!std::isfinite(result.mass.local_residual)
         ||!std::isfinite(result.mass.global_residual)||!std::isfinite(result.mass.backflow_fraction)) { nonfinite_result(result);return true; }

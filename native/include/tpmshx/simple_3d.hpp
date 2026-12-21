@@ -37,6 +37,7 @@ struct Simple3DControl {
     bool (*cancel)(void*) = nullptr;
     void (*progress)(void*, std::size_t iteration, double legacy_residual) = nullptr;
     void* context = nullptr;
+    std::size_t cpu_threads = 1;
 };
 
 struct Simple3DResult {

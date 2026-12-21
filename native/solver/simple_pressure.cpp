@@ -1,4 +1,5 @@
 #include "tpmshx/simple_pressure.hpp"
+#include "tpmshx/thread_pool.hpp"
 
 #include <algorithm>
 #include <cmath>
@@ -180,7 +181,7 @@ const PressureSystem& SimplePressureAssembly::assemble(const GridView& g,
 
 const PressureSystem& SimplePressureAssembly::assemble_unchecked(const GridView& g,
         SimpleFacesView<const double> velocity, SimpleFacesView<const double> d,
-        ArrayView<const double> rho_eps) {
+        ArrayView<const double> rho_eps, ThreadPool* pool) {
     const std::size_t sx = g.ny * g.nz, sy = g.nz;
     const double* dx = g.dx.data;
     const double* dy = g.dy.data;
@@ -196,56 +197,64 @@ const PressureSystem& SimplePressureAssembly::assemble_unchecked(const GridView&
     double* rhs = system_.rhs.data();
     const int* roff = system_.row_offsets.data();
     const unsigned char* pin = system_.pin_mask.data();
-    for (std::size_t i = 0; i < g.nx; ++i) {
-        const double dxi = dx[i];
-        for (std::size_t j = 0; j < g.ny; ++j) {
-            const double dyj = dy[j];
-            const double az = dxi * dyj;
-            const std::size_t row_base = (i * g.ny + j) * sy;
-            const std::size_t py_base = (i * (g.ny + 1) + j) * sy;
-            const std::size_t pz_base = (i * g.ny + j) * (sy + 1);
-            for (std::size_t k = 0; k < g.nz; ++k) {
-                const auto p = row_base + k;
-                auto at = static_cast<std::size_t>(roff[p]);
-                if (pin[p]) { vals[at] = 1.; rhs[p] = 0.; continue; }
-                const double dzk = dz[k];
-                const double center = re[p];
-                const double r0 = i + 1 < g.nx ? .5 * (center + re[p + sx]) : center;
-                const double r1 = i > 0 ? .5 * (re[p - sx] + center) : center;
-                const double r2 = j + 1 < g.ny ? .5 * (center + re[p + sy]) : center;
-                const double r3 = j > 0 ? .5 * (re[p - sy] + center) : center;
-                const double r4 = k + 1 < g.nz ? .5 * (center + re[p + 1]) : center;
-                const double r5 = k > 0 ? .5 * (re[p - 1] + center) : center;
-                const double ae = dyj * dzk, an = dxi * dzk;
-                const auto py = py_base + k, pz = pz_base + k;
-                const double e = i + 1 < g.nx ? (r0 * ae) * du[p + sx] : 0.;
-                const double w = i > 0 ? (r1 * ae) * du[p] : 0.;
-                const double north = j + 1 < g.ny ? (r2 * an) * dv[py + sy] : 0.;
-                const double south = j > 0 ? (r3 * an) * dv[py] : 0.;
-                const double top = dimension_ == 3 && k + 1 < g.nz ? (r4 * az) * dw[pz + 1] : 0.;
-                const double bottom = dimension_ == 3 && k > 0 ? (r5 * az) * dw[pz] : 0.;
-                const double diagonal = finite(((e + w) + (north + south)) + (top + bottom));
-                const bool degenerate = diagonal < 1e-30;
-                const auto put = [&](double value) { vals[at++] = degenerate ? 0. : -value; };
-                if (i > 0) put(w);
-                if (j > 0) put(south);
-                if (dimension_ == 3 && k > 0) put(bottom);
-                vals[at++] = degenerate ? 1. : diagonal;
-                if (dimension_ == 3 && k + 1 < g.nz) put(top);
-                if (j + 1 < g.ny) put(north);
-                if (i + 1 < g.nx) put(e);
-                if (dimension_ == 3) {
-                    const double fx = r0 * vu[p + sx] - r1 * vu[p];
-                    const double fy = r2 * vv[py + sy] - r3 * vv[py];
-                    const double fz = r4 * vw[pz + 1] - r5 * vw[pz];
-                    rhs[p] = degenerate ? 0. : finite(-(fz * az + fy * an + fx * ae));
-                } else {
-                    rhs[p] = degenerate ? 0. : finite(-(
-                        (r0 * vu[p + sx] - r1 * vu[p]) * ae
-                        + (r2 * vv[py + sy] - r3 * vv[py]) * an));
+    const int dim = dimension_;
+    auto run_range = [&](std::size_t i_lo, std::size_t i_hi) {
+        for (std::size_t i = i_lo; i < i_hi; ++i) {
+            const double dxi = dx[i];
+            for (std::size_t j = 0; j < g.ny; ++j) {
+                const double dyj = dy[j];
+                const double az = dxi * dyj;
+                const std::size_t row_base = (i * g.ny + j) * sy;
+                const std::size_t py_base = (i * (g.ny + 1) + j) * sy;
+                const std::size_t pz_base = (i * g.ny + j) * (sy + 1);
+                for (std::size_t k = 0; k < g.nz; ++k) {
+                    const auto p = row_base + k;
+                    auto at = static_cast<std::size_t>(roff[p]);
+                    if (pin[p]) { vals[at] = 1.; rhs[p] = 0.; continue; }
+                    const double dzk = dz[k];
+                    const double center = re[p];
+                    const double r0 = i + 1 < g.nx ? .5 * (center + re[p + sx]) : center;
+                    const double r1 = i > 0 ? .5 * (re[p - sx] + center) : center;
+                    const double r2 = j + 1 < g.ny ? .5 * (center + re[p + sy]) : center;
+                    const double r3 = j > 0 ? .5 * (re[p - sy] + center) : center;
+                    const double r4 = k + 1 < g.nz ? .5 * (center + re[p + 1]) : center;
+                    const double r5 = k > 0 ? .5 * (re[p - 1] + center) : center;
+                    const double ae = dyj * dzk, an = dxi * dzk;
+                    const auto py = py_base + k, pz = pz_base + k;
+                    const double e = i + 1 < g.nx ? (r0 * ae) * du[p + sx] : 0.;
+                    const double w = i > 0 ? (r1 * ae) * du[p] : 0.;
+                    const double north = j + 1 < g.ny ? (r2 * an) * dv[py + sy] : 0.;
+                    const double south = j > 0 ? (r3 * an) * dv[py] : 0.;
+                    const double top = dim == 3 && k + 1 < g.nz ? (r4 * az) * dw[pz + 1] : 0.;
+                    const double bottom = dim == 3 && k > 0 ? (r5 * az) * dw[pz] : 0.;
+                    const double diagonal = finite(((e + w) + (north + south)) + (top + bottom));
+                    const bool degenerate = diagonal < 1e-30;
+                    const auto put = [&](double value) { vals[at++] = degenerate ? 0. : -value; };
+                    if (i > 0) put(w);
+                    if (j > 0) put(south);
+                    if (dim == 3 && k > 0) put(bottom);
+                    vals[at++] = degenerate ? 1. : diagonal;
+                    if (dim == 3 && k + 1 < g.nz) put(top);
+                    if (j + 1 < g.ny) put(north);
+                    if (i + 1 < g.nx) put(e);
+                    if (dim == 3) {
+                        const double fx = r0 * vu[p + sx] - r1 * vu[p];
+                        const double fy = r2 * vv[py + sy] - r3 * vv[py];
+                        const double fz = r4 * vw[pz + 1] - r5 * vw[pz];
+                        rhs[p] = degenerate ? 0. : finite(-(fz * az + fy * an + fx * ae));
+                    } else {
+                        rhs[p] = degenerate ? 0. : finite(-(
+                            (r0 * vu[p + sx] - r1 * vu[p]) * ae
+                            + (r2 * vv[py + sy] - r3 * vv[py]) * an));
+                    }
                 }
             }
         }
+    };
+    if (pool && pool->thread_count() > 1 && g.nx * g.ny * g.nz >= 8192) {
+        pool->parallel_for(0, g.nx, 2, run_range);
+    } else {
+        run_range(0, g.nx);
     }
     return system_;
 }
@@ -271,36 +280,40 @@ void apply_simple_y_boundary(int dimension, const GridView& g, const SimpleBound
 void detail::correct_simple_pressure_unchecked(int dimension, const GridView& g, const SimpleBoundaryView& b,
                              ArrayView<double> pressure, ArrayView<const double> correction,
                              SimpleFacesView<double> velocity, SimpleFacesView<const double> d,
-                             ArrayView<const double> rho, ArrayView<const double> eps, double alpha_p) {
+                             ArrayView<const double> rho, ArrayView<const double> eps, double alpha_p,
+                             ThreadPool* pool) {
     const std::size_t sx = g.ny * g.nz, sy = g.nz;
-    for (std::size_t i = 0; i < g.nx; ++i)
-        for (std::size_t j = 0; j < g.ny; ++j)
-            for (std::size_t k = 0; k < g.nz; ++k) {
-                if (j + 1 == g.ny && b.outlet_open[i * sy + k]) continue;
-                const auto p = (i * g.ny + j) * sy + k;
-                pressure[p] = finite(pressure[p] + alpha_p * correction[p]);
-            }
-    for (std::size_t i = 1; i < g.nx; ++i)
-        for (std::size_t j = 0; j < g.ny; ++j)
-            for (std::size_t k = 0; k < g.nz; ++k) {
-                const auto p = (i * g.ny + j) * sy + k;
-                velocity.u[p] = finite(velocity.u[p] + d.u[p] * (correction[p - sx] - correction[p]));
-            }
-    for (std::size_t i = 0; i < g.nx; ++i)
-        for (std::size_t j = 1; j < g.ny; ++j)
-            for (std::size_t k = 0; k < g.nz; ++k) {
-                const auto p = (i * g.ny + j) * sy + k;
-                const auto py = (i * (g.ny + 1) + j) * sy + k;
-                velocity.v[py] = finite(velocity.v[py] + d.v[py] * (correction[p - sy] - correction[p]));
-            }
-    if (dimension == 3)
-        for (std::size_t i = 0; i < g.nx; ++i)
-            for (std::size_t j = 0; j < g.ny; ++j)
-                for (std::size_t k = 1; k < g.nz; ++k) {
-                    const auto p = (i * g.ny + j) * sy + k;
-                    const auto pz = (i * g.ny + j) * (sy + 1) + k;
-                    velocity.w[pz] = finite(velocity.w[pz] + d.w[pz] * (correction[p - 1] - correction[p]));
+    auto run_range = [&](std::size_t i_lo, std::size_t i_hi) {
+        for (std::size_t i = i_lo; i < i_hi; ++i) {
+            for (std::size_t j = 0; j < g.ny; ++j) {
+                const std::size_t base = (i * g.ny + j) * sy;
+                const std::size_t py_base = (i * (g.ny + 1) + j) * sy;
+                const std::size_t pz_base = (i * g.ny + j) * (sy + 1);
+                for (std::size_t k = 0; k < g.nz; ++k) {
+                    const auto p = base + k;
+                    if (!(j + 1 == g.ny && b.outlet_open[i * sy + k])) {
+                        pressure[p] = finite(pressure[p] + alpha_p * correction[p]);
+                    }
+                    if (i > 0) {
+                        velocity.u[p] = finite(velocity.u[p] + d.u[p] * (correction[p - sx] - correction[p]));
+                    }
+                    if (j > 0) {
+                        const auto py = py_base + k;
+                        velocity.v[py] = finite(velocity.v[py] + d.v[py] * (correction[p - sy] - correction[p]));
+                    }
+                    if (dimension == 3 && k > 0) {
+                        const auto pz = pz_base + k;
+                        velocity.w[pz] = finite(velocity.w[pz] + d.w[pz] * (correction[p - 1] - correction[p]));
+                    }
                 }
+            }
+        }
+    };
+    if (pool && pool->thread_count() > 1 && g.nx * g.ny * g.nz >= 8192) {
+        pool->parallel_for(0, g.nx, 2, run_range);
+    } else {
+        run_range(0, g.nx);
+    }
     for (std::size_t j = 0; j < g.ny; ++j)
         for (std::size_t k = 0; k < g.nz; ++k)
             velocity.u[cell(g, 0, j, k)] = velocity.u[cell(g, g.nx, j, k)] = 0.;
@@ -327,7 +340,8 @@ void correct_simple_pressure(int dimension, const GridView& g, const SimpleBound
 SimpleMassAudit detail::simple_mass_audit_unchecked(int dimension, const GridView& g,
                                  SimpleFacesView<const double> velocity,
                                  ArrayView<const double> rho_eps,
-                                 ArrayView<const unsigned char> excluded) {
+                                 ArrayView<const unsigned char> excluded,
+                                 ThreadPool* pool) {
     const std::size_t sx = g.ny * g.nz, sy = g.nz;
     const double* dx = g.dx.data;
     const double* dy = g.dy.data;
@@ -338,37 +352,50 @@ SimpleMassAudit detail::simple_mass_audit_unchecked(int dimension, const GridVie
     const double* vw = velocity.w.data;
     const unsigned char* ex = excluded.data;
     SimpleMassAudit result{};
-    for (std::size_t i = 0; i < g.nx; ++i) {
-        const double dxi = dx[i];
-        for (std::size_t j = 0; j < g.ny; ++j) {
-            const double dyj = dy[j];
-            const double at = dxi * dyj;
-            const std::size_t p_base = (i * g.ny + j) * sy;
-            const std::size_t py_base = (i * (g.ny + 1) + j) * sy;
-            const std::size_t pz_base = (i * g.ny + j) * (sy + 1);
-            for (std::size_t k = 0; k < g.nz; ++k) {
-                const auto p = p_base + k;
-                if (ex[p]) continue;
-                const double dzk = dz[k];
-                const double center = re[p];
-                const double ae = dyj * dzk, an = dxi * dzk;
-                const auto py = py_base + k, pz = pz_base + k;
-                const double f0 = (i + 1 < g.nx ? .5 * (center + re[p + sx]) : center) * vu[p + sx] * ae;
-                const double f1 = (i > 0 ? .5 * (re[p - sx] + center) : center) * vu[p] * ae;
-                const double f2 = (j + 1 < g.ny ? .5 * (center + re[p + sy]) : center) * vv[py + sy] * an;
-                const double f3 = (j > 0 ? .5 * (re[p - sy] + center) : center) * vv[py] * an;
-                const double f4 = dimension == 3 ? (k + 1 < g.nz ? .5 * (center + re[p + 1]) : center) * vw[pz + 1] * at : 0.;
-                const double f5 = dimension == 3 ? (k > 0 ? .5 * (re[p - 1] + center) : center) * vw[pz] * at : 0.;
-                const double net = (f0 - f1) + (f2 - f3) + (f4 - f5);
-                const double through = std::abs(f0) + std::abs(f1) + std::abs(f2)
-                    + std::abs(f3) + std::abs(f4) + std::abs(f5);
-                if (!std::isfinite(through)) throw std::domain_error("nonfinite SIMPLE pressure/continuity arithmetic");
-                if (through <= 0.) continue;
-                ++result.counted_cells;
-                result.local_residual = std::max(result.local_residual, std::abs(net) / through);
+    struct LocalAudit { double local_max = 0.; std::size_t counted = 0; };
+    auto scan_range = [&](std::size_t i_lo, std::size_t i_hi) {
+        LocalAudit loc;
+        for (std::size_t i = i_lo; i < i_hi; ++i) {
+            const double dxi = dx[i];
+            for (std::size_t j = 0; j < g.ny; ++j) {
+                const double dyj = dy[j];
+                const double at = dxi * dyj;
+                const std::size_t p_base = (i * g.ny + j) * sy;
+                const std::size_t py_base = (i * (g.ny + 1) + j) * sy;
+                const std::size_t pz_base = (i * g.ny + j) * (sy + 1);
+                for (std::size_t k = 0; k < g.nz; ++k) {
+                    const auto p = p_base + k;
+                    if (ex[p]) continue;
+                    const double dzk = dz[k];
+                    const double center = re[p];
+                    const double ae = dyj * dzk, an = dxi * dzk;
+                    const auto py = py_base + k, pz = pz_base + k;
+                    const double f0 = (i + 1 < g.nx ? .5 * (center + re[p + sx]) : center) * vu[p + sx] * ae;
+                    const double f1 = (i > 0 ? .5 * (re[p - sx] + center) : center) * vu[p] * ae;
+                    const double f2 = (j + 1 < g.ny ? .5 * (center + re[p + sy]) : center) * vv[py + sy] * an;
+                    const double f3 = (j > 0 ? .5 * (re[p - sy] + center) : center) * vv[py] * an;
+                    const double f4 = dimension == 3 ? (k + 1 < g.nz ? .5 * (center + re[p + 1]) : center) * vw[pz + 1] * at : 0.;
+                    const double f5 = dimension == 3 ? (k > 0 ? .5 * (re[p - 1] + center) : center) * vw[pz] * at : 0.;
+                    const double net = (f0 - f1) + (f2 - f3) + (f4 - f5);
+                    const double through = std::abs(f0) + std::abs(f1) + std::abs(f2)
+                        + std::abs(f3) + std::abs(f4) + std::abs(f5);
+                    if (!std::isfinite(through)) throw std::domain_error("nonfinite SIMPLE pressure/continuity arithmetic");
+                    if (through <= 0.) continue;
+                    ++loc.counted;
+                    loc.local_max = std::max(loc.local_max, std::abs(net) / through);
+                }
             }
         }
-    }
+        return loc;
+    };
+    const LocalAudit agg = (pool && pool->thread_count() > 1 && g.nx * g.ny * g.nz >= 8192)
+        ? pool->parallel_reduce(0, g.nx, 2, LocalAudit{}, scan_range,
+            [](const LocalAudit& a, const LocalAudit& b) {
+                return LocalAudit{std::max(a.local_max, b.local_max), a.counted + b.counted};
+            })
+        : scan_range(0, g.nx);
+    result.counted_cells = agg.counted;
+    result.local_residual = agg.local_max;
     double positive = 0., negative = 0.;
     for (std::size_t i = 0; i < g.nx; ++i)
         for (std::size_t k = 0; k < g.nz; ++k) {
@@ -396,7 +423,7 @@ SimpleMassAudit simple_mass_audit(int dimension, const GridView& g,
 }
 
 SimpleLegacyMass detail::simple_legacy_mass_residual_unchecked(int dimension, const GridView& g,
-        SimpleFacesView<const double> velocity, ArrayView<const double> rho_eps) {
+        SimpleFacesView<const double> velocity, ArrayView<const double> rho_eps, ThreadPool* pool) {
     const std::size_t sx = g.ny * g.nz, sy = g.nz;
     const double* dx = g.dx.data;
     const double* dy = g.dy.data;
@@ -425,34 +452,41 @@ SimpleLegacyMass detail::simple_legacy_mass_residual_unchecked(int dimension, co
         }
     } else {
         result.reference = inlet > 1e-12 ? inlet : 1.;
-        for (std::size_t i = 0; i < g.nx; ++i) {
-            const double dxi = dx[i];
-            for (std::size_t j = 0; j < g.ny; ++j) {
-                const double dyj = dy[j];
-                const double at = dxi * dyj;
-                const std::size_t p_base = (i * g.ny + j) * sy;
-                const std::size_t py_base = (i * (g.ny + 1) + j) * sy;
-                const std::size_t pz_base = (i * g.ny + j) * (sy + 1);
-                for (std::size_t k = 0; k < g.nz; ++k) {
-                    const auto p = p_base + k;
-                    const double dzk = dz[k];
-                    const double center = re[p];
-                    const auto py = py_base + k, pz = pz_base + k;
-                    const double r0 = i + 1 < g.nx ? .5 * (center + re[p + sx]) : center;
-                    const double r1 = i > 0 ? .5 * (re[p - sx] + center) : center;
-                    const double r2 = j + 1 < g.ny ? .5 * (center + re[p + sy]) : center;
-                    const double r3 = j > 0 ? .5 * (re[p - sy] + center) : center;
-                    const double r4 = k + 1 < g.nz ? .5 * (center + re[p + 1]) : center;
-                    const double r5 = k > 0 ? .5 * (re[p - 1] + center) : center;
-                    const double div =
-                        (r0 * vu[p + sx] - r1 * vu[p]) * (dyj * dzk)
-                        + (r2 * vv[py + sy] - r3 * vv[py]) * (dxi * dzk)
-                        + (r4 * vw[pz + 1] - r5 * vw[pz]) * at;
-                    if (!std::isfinite(div)) throw std::domain_error("nonfinite SIMPLE pressure/continuity arithmetic");
-                    result.residual = std::max(result.residual, std::abs(div));
+        auto scan_range = [&](std::size_t i_lo, std::size_t i_hi) {
+            double local_max = 0.;
+            for (std::size_t i = i_lo; i < i_hi; ++i) {
+                const double dxi = dx[i];
+                for (std::size_t j = 0; j < g.ny; ++j) {
+                    const double dyj = dy[j];
+                    const double at = dxi * dyj;
+                    const std::size_t p_base = (i * g.ny + j) * sy;
+                    const std::size_t py_base = (i * (g.ny + 1) + j) * sy;
+                    const std::size_t pz_base = (i * g.ny + j) * (sy + 1);
+                    for (std::size_t k = 0; k < g.nz; ++k) {
+                        const auto p = p_base + k;
+                        const double dzk = dz[k];
+                        const double center = re[p];
+                        const auto py = py_base + k, pz = pz_base + k;
+                        const double r0 = i + 1 < g.nx ? .5 * (center + re[p + sx]) : center;
+                        const double r1 = i > 0 ? .5 * (re[p - sx] + center) : center;
+                        const double r2 = j + 1 < g.ny ? .5 * (center + re[p + sy]) : center;
+                        const double r3 = j > 0 ? .5 * (re[p - sy] + center) : center;
+                        const double r4 = k + 1 < g.nz ? .5 * (center + re[p + 1]) : center;
+                        const double r5 = k > 0 ? .5 * (re[p - 1] + center) : center;
+                        const double div =
+                            (r0 * vu[p + sx] - r1 * vu[p]) * (dyj * dzk)
+                            + (r2 * vv[py + sy] - r3 * vv[py]) * (dxi * dzk)
+                            + (r4 * vw[pz + 1] - r5 * vw[pz]) * at;
+                        if (!std::isfinite(div)) throw std::domain_error("nonfinite SIMPLE pressure/continuity arithmetic");
+                        local_max = std::max(local_max, std::abs(div));
+                    }
                 }
             }
-        }
+            return local_max;
+        };
+        result.residual = (pool && pool->thread_count() > 1 && g.nx * g.ny * g.nz >= 8192)
+            ? pool->parallel_reduce(0, g.nx, 2, 0., scan_range, [](double a, double b) { return std::max(a, b); })
+            : scan_range(0, g.nx);
         result.residual = finite(result.residual / result.reference);
     }
     return result;
