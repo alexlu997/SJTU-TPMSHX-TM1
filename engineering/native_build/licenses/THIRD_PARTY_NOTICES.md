@@ -22,7 +22,6 @@ binary distribution that includes the corresponding components.
 | nanobind 3.1.0 | [BSD-3-Clause notice](nanobind.txt) | Stable-ABI binding runtime linked into the geometry, preparation, solver, and result extensions. |
 | Tessil robin-map | [MIT notice](robin-map.txt) | Header dependency in the locked nanobind source archive. |
 | Apple Accelerate | System framework supplied by macOS; no Apple binary or source is redistributed | macOS 13.3+ NEWLAPACK LP64 symbols and `USE_VENDOR_BLAS=1`, matching the locked macOS SciPy wheel's pressure BLAS interface. The actual framework comes from the installed operating system. Windows does not use this dependency. |
-| AMGCL 1.5.0 | [MIT notice](AMGCL.txt); [fixed source](https://github.com/ddemidov/amgcl/tree/f4614a7e9ccfe716c4c96df75dc349157229609a) | Staggered-temperature MAC candidate; serial builtin backend with `AMGCL_NO_BOOST`. Pressure uses the original PyAMG/SciPy algorithm excerpts below. |
 | PyAMG 5.3.0 algorithm excerpts | [MIT notice](pyamg-v5.3.0-LICENSE.txt); [source provenance](classical-amg-sources.md) | Six original strength, coarsening, interpolation and relaxation functions; the pressure solver ports the locked classical hierarchy and V-cycle without a Python runtime dependency. |
 | SciPy 1.17.1 CSR excerpts and 1.18.1 pseudo-inverse expression | [BSD-3-Clause notice](scipy-v1.17.1-LICENSE.txt); [source provenance](classical-amg-sources.md) | Seven original CSR functions preserve Galerkin product order. The native pressure solver retains the BiCGStab sequence and follows the current locked SciPy coarse pseudo-inverse expression. |
 | scikit-image 0.26.0 Lewiner implementation and lookup tables | [Complete release notice](scikit-image-LICENSE.txt); [source and changes](../../../native/geometry/README.md#upstream-sources) | C++17 port of the Cython cell, ambiguity tests and 47 non-classic lookup tables. The geometry core retains vertex precision, face order and degenerate faces. The applicable license is BSD-3-Clause. No Python scikit-image code runs in the geometry core. |
@@ -32,7 +31,7 @@ binary distribution that includes the corresponding components.
 | CPython 3.13.2 compensated float sum | [Complete release license](python-v3.13.2-LICENSE.txt); [result source and changes](../../../native/postprocess/sources.md) | Result sums keep the original float correction order. The port uses C++ storage and project error handling. The Python interpreter is not included in this subset. |
 
 The separate geometry target does not link the full solver, CoolProp, Eigen,
-SuperLU or AMGCL. A C++ kernel caller checks its core independently of the extension.
+or SuperLU. A C++ kernel caller checks its core independently of the extension.
 See [geometry build and interfaces](../../../native/geometry/README.md#build-and-interfaces).
 Its source and binary distributions must retain the scikit-image, NumPy, SciPy and ndimage notices for the included subsets.
 A binary distribution of the geometry extension must also retain the nanobind and robin-map notices.

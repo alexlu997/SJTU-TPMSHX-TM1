@@ -1,4 +1,5 @@
 #include "tpmshx/simple_convergence.hpp"
+#include "tpmshx/thread_pool.hpp"
 
 #include <algorithm>
 #include <cmath>
@@ -49,19 +50,45 @@ SimpleF2State SimpleF2Monitor::snapshot() const {
     return {minimum_iterations_,streak_,window_start_iteration_,momentum_at_window_start_,previous_};
 }
 
-double SimpleF2Monitor::velocity_delta(SimpleFacesView<const double> velocity) {
+double SimpleF2Monitor::velocity_delta(SimpleFacesView<const double> velocity, ThreadPool* pool) {
     const ArrayView<const double> arrays[] = {velocity.u, velocity.v, velocity.w};
     double maximum = 0., scale = 1e-30;
     for (std::size_t c = 0; c < 3; ++c) {
         if (previous_[c].size() != arrays[c].size)
             throw std::invalid_argument("SIMPLE velocity shape changed inside one solve");
-        for (std::size_t i = 0; i < arrays[c].size; ++i) {
-            const double value = arrays[c][i], delta = std::abs(value - previous_[c][i]);
-            if (!std::isfinite(value) || !std::isfinite(delta))
-                return std::numeric_limits<double>::quiet_NaN();
-            maximum = std::max(maximum, delta);
-            scale = std::max(scale, std::abs(value));
-            previous_[c][i] = value;
+        const std::size_t len = arrays[c].size;
+        if (pool && pool->thread_count() > 1 && len >= 16384) {
+            struct Acc { double max_d = 0., max_v = 0.; int bad = 0; };
+            const Acc res = pool->parallel_reduce(
+                0, len, 8192, Acc{},
+                [&](std::size_t lo, std::size_t hi) {
+                    Acc loc;
+                    const double* cur = arrays[c].data;
+                    double* prev = previous_[c].data();
+                    for (std::size_t i = lo; i < hi; ++i) {
+                        const double value = cur[i], delta = std::abs(value - prev[i]);
+                        if (!std::isfinite(value) || !std::isfinite(delta)) { loc.bad = 1; return loc; }
+                        loc.max_d = std::max(loc.max_d, delta);
+                        loc.max_v = std::max(loc.max_v, std::abs(value));
+                        prev[i] = value;
+                    }
+                    return loc;
+                },
+                [](const Acc& a, const Acc& b) {
+                    return Acc{std::max(a.max_d, b.max_d), std::max(a.max_v, b.max_v), a.bad | b.bad};
+                });
+            if (res.bad) return std::numeric_limits<double>::quiet_NaN();
+            maximum = std::max(maximum, res.max_d);
+            scale = std::max(scale, res.max_v);
+        } else {
+            for (std::size_t i = 0; i < len; ++i) {
+                const double value = arrays[c][i], delta = std::abs(value - previous_[c][i]);
+                if (!std::isfinite(value) || !std::isfinite(delta))
+                    return std::numeric_limits<double>::quiet_NaN();
+                maximum = std::max(maximum, delta);
+                scale = std::max(scale, std::abs(value));
+                previous_[c][i] = value;
+            }
         }
     }
     return maximum / scale;

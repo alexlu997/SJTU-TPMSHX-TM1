@@ -382,7 +382,7 @@ struct Kernel {
             else run_v(0, static_cast<std::size_t>(nx));
         }
         // Python applies this boundary between the v and w sweeps.
-        if (!finite(s.u)||!finite(s.v)||!finite(s.d_u)||!finite(s.d_v)) throw std::domain_error("nonfinite SIMPLE momentum arithmetic");
+        if (!finite(s.u,pool)||!finite(s.v,pool)||!finite(s.d_u,pool)||!finite(s.d_v,pool)) throw std::domain_error("nonfinite SIMPLE momentum arithmetic");
         apply_simple_y_boundary(3,g,{read(s.inlet_velocity),{},open},mutable_velocities(s),read(s.density),m.epsilon);
         for (std::size_t sweep=0;sweep<sweeps;++sweep) for (int color=0;color<colors;++color) {
             auto run_w = [&](std::size_t i_lo, std::size_t i_hi) {
@@ -398,7 +398,7 @@ struct Kernel {
             else run_w(0, static_cast<std::size_t>(nx));
         }
         for (int i=0;i<nx;++i) for (int j=0;j<ny;++j) { s.w[wi(i,j,0)]=0.;s.w[wi(i,j,nz)]=0.; }
-        if (!finite(s.w)||!finite(s.d_w)) throw std::domain_error("nonfinite SIMPLE momentum arithmetic");
+        if (!finite(s.w,pool)||!finite(s.d_w,pool)) throw std::domain_error("nonfinite SIMPLE momentum arithmetic");
     }
     SimpleMomentumResidual residual(ThreadPool* pool = nullptr) const {
         struct Acc { std::array<double,3> num{}, den{}; };
@@ -513,9 +513,11 @@ struct Simple3DSolver::Impl {
     Simple3DOwnerState owner_state() const;
     std::vector<double> dx,dy,dz,old_rho_eps,fresh_rho_eps,target;
     std::vector<unsigned char> outlet,all_cells;
-    GridView grid;SimplePressureAssembly assembly;PressureCandidate pressure;SimpleHistory history;
+    GridView grid;SimplePressureAssembly assembly;StructuredPressure3D structured_pressure;
+    PressureCandidate pressure;SimpleHistory history;
     ThreadPool pool{1};
     std::size_t pressure_clip_hits=0,charged_iterations=0;
+    bool rho_eps_ready=false;
     Impl(const GridView& g,ArrayView<const unsigned char> open)
         :dx(g.dx.data,g.dx.data+g.dx.size),dy(g.dy.data,g.dy.data+g.dy.size),dz(g.dz.data,g.dz.data+g.dz.size),
          old_rho_eps(g.nx*g.ny*g.nz),fresh_rho_eps(old_rho_eps.size()),outlet(open.data,open.data+open.size),all_cells(old_rho_eps.size(),0),
@@ -637,6 +639,7 @@ void Simple3DSolver::rebind_call(const Simple3DMaterialView& material,
     call.boundary = boundary;
     call.state = state;
     call.control = control;
+    impl_->rho_eps_ready = false;
 }
 const SimpleHistory& Simple3DSolver::history() const { return impl_->history; }
 const std::vector<double>& Simple3DSolver::massflux_target() const { return impl_->target; }
@@ -684,6 +687,8 @@ bool Simple3DSolver::Impl::initialize() {
         for (std::size_t i=0;i<g.nx;++i) for (std::size_t k=0;k<g.nz;++k)
             impl.target[i*g.nz+k]=s.inlet_velocity[i*g.nz+k]*s.density[i*g.ny*g.nz+k];
     }
+    impl.rho_eps(impl.old_rho_eps,m,s);
+    impl.rho_eps_ready=true;
     return false;
 }
 
@@ -695,8 +700,11 @@ bool Simple3DSolver::Impl::step() {
     const bool ueps=call.uniform_eps;
     const SimpleBoundaryView velocity_boundary{read(s.inlet_velocity),{},impl.opening()};
     const auto audit=[&](bool final) {
-        impl.rho_eps(impl.fresh_rho_eps,m,s);
-        return detail::simple_mass_audit_unchecked(3,g,velocities(s),{impl.fresh_rho_eps.data(),impl.fresh_rho_eps.size()},impl.excluded(final),&impl.pool);
+        if (control.ideal_gas || !impl.rho_eps_ready) {
+            impl.rho_eps(impl.fresh_rho_eps,m,s);
+            return detail::simple_mass_audit_unchecked(3,g,velocities(s),{impl.fresh_rho_eps.data(),impl.fresh_rho_eps.size()},impl.excluded(final),&impl.pool);
+        }
+        return detail::simple_mass_audit_unchecked(3,g,velocities(s),{impl.old_rho_eps.data(),impl.old_rho_eps.size()},impl.excluded(final),&impl.pool);
     };
     const auto finish=[&](SimpleStop reason) {
         try { apply_simple_y_boundary(3,g,velocity_boundary,mutable_velocities(s),read(s.density),m.epsilon); }
@@ -711,20 +719,37 @@ bool Simple3DSolver::Impl::step() {
     };
     const auto it=result.iterations+1;
     if (control.cancel&&control.cancel(control.context)) { result.stop=SimpleStop::cancelled;result.converged=false;return true; }
-    result.iterations=it;impl.charged_iterations=it;impl.rho_eps(impl.old_rho_eps,m,s);
+    result.iterations=it;impl.charged_iterations=it;
+    if (!impl.rho_eps_ready) { impl.rho_eps(impl.old_rho_eps,m,s); impl.rho_eps_ready=true; }
     try { run_predict(g,m,b,s,control.second_order_upwind,ueps,impl.opening(),control.alpha_velocity,control.inner_sweeps,control.ordering,&impl.pool); }
-    catch (const std::domain_error&) { nonfinite_result(result);return true; }
-    const PressureSystem* system;
-    try { system=&impl.assembly.assemble_unchecked(g,velocities(s),corrections(s),{impl.old_rho_eps.data(),impl.old_rho_eps.size()},&impl.pool); }
     catch (const std::domain_error&) { nonfinite_result(result);return true; }
     PressureControl linear;linear.dimension=3;
     linear.nx=g.nx;linear.ny=g.ny;linear.nz=g.nz;
     linear.cpu_threads=std::max<std::size_t>(1,control.cpu_threads);
+    linear.external_pool=&impl.pool;
     linear.relative_tolerance=control.adaptive_pressure_tolerance
         ?std::clamp(.05*(impl.history.legacy.empty()?1.:impl.history.legacy.back()),1e-7,1e-3):1e-5;
     linear.force_rebuild=it%control.pressure_rebuild_every==0;
     linear.diagonal_drift_threshold=control.pressure_diagonal_drift;
-    result.linear=impl.pressure.solve(*system,linear);
+    bool solved_structured=false;
+    if (g.nx*g.ny*g.nz > 2000) {
+        bool assembled_ok=false;
+        try {
+            assembled_ok=impl.assembly.assemble_structured_3d_unchecked(
+                g,velocities(s),corrections(s),{impl.old_rho_eps.data(),impl.old_rho_eps.size()},
+                impl.structured_pressure,&impl.pool);
+        } catch (const std::domain_error&) { nonfinite_result(result);return true; }
+        if (assembled_ok) {
+            result.linear=impl.pressure.solve_structured_3d(impl.structured_pressure,linear);
+            solved_structured=result.linear.success;
+        }
+    }
+    if (!solved_structured) {
+        const PressureSystem* system;
+        try { system=&impl.assembly.assemble_unchecked(g,velocities(s),corrections(s),{impl.old_rho_eps.data(),impl.old_rho_eps.size()},&impl.pool); }
+        catch (const std::domain_error&) { nonfinite_result(result);return true; }
+        result.linear=impl.pressure.solve(*system,linear);
+    }
     if (!result.linear.success) { result.stop=SimpleStop::pressure_failure;return true; }
     if (impl.pool.thread_count()>1 && result.linear.x.size()>=16384) {
         impl.pool.parallel_for(0,result.linear.x.size(),8192,[&](std::size_t lo,std::size_t hi) {
@@ -746,10 +771,11 @@ bool Simple3DSolver::Impl::step() {
     result.legacy_residual=legacy.residual;result.legacy_reference=legacy.reference;
     impl.history.legacy.push_back(result.legacy_residual);
     if (control.progress&&(it==1||it%50==0)) control.progress(control.context,it,result.legacy_residual);
-    const double delta=monitor.velocity_delta(velocities(s));
+    const double delta=monitor.velocity_delta(velocities(s),&impl.pool);
     const bool eval=monitor.should_evaluate_momentum(it,delta)||control.track_momentum;
     if (eval) { result.momentum=run_residual(g,m,b,s,control.second_order_upwind,ueps,&impl.pool);if (control.track_momentum) impl.history.momentum.push_back({it,result.momentum}); }
     result.mass=audit(false);impl.history.local_mass.push_back(result.mass.local_residual);impl.history.global_mass.push_back(result.mass.global_residual);
+    if (control.ideal_gas) { impl.old_rho_eps.swap(impl.fresh_rho_eps); impl.rho_eps_ready=true; }
     if (!std::isfinite(result.legacy_residual)||!std::isfinite(delta)||!std::isfinite(result.mass.local_residual)
         ||!std::isfinite(result.mass.global_residual)||!std::isfinite(result.mass.backflow_fraction)) { nonfinite_result(result);return true; }
     if (eval) {

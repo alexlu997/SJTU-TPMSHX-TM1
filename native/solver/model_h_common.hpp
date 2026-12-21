@@ -110,14 +110,16 @@ struct CoupledGmresLimits {
     std::size_t max_krylov;
     std::size_t mid_rebuild_krylov;
     std::size_t slow_invalidate_krylov;
+    double residual_limit;
 };
 
-constexpr CoupledGmresLimits coupled_gmres_limits_3d{500, 10, 14};
-constexpr CoupledGmresLimits coupled_gmres_limits_2d{1200, 120, 260};
+constexpr double coupled_gmres_true_residual_limit = 1e-8;
+constexpr double coupled_gmres_inexact_residual_limit = 5e-3;
+constexpr CoupledGmresLimits coupled_gmres_limits_3d{500, 48, 60, coupled_gmres_inexact_residual_limit};
+constexpr CoupledGmresLimits coupled_gmres_limits_2d{1200, 120, 260, coupled_gmres_true_residual_limit};
 constexpr std::size_t coupled_gmres_max_krylov = coupled_gmres_limits_3d.max_krylov;
 constexpr std::size_t coupled_gmres_mid_rebuild_krylov = coupled_gmres_limits_3d.mid_rebuild_krylov;
 constexpr std::size_t coupled_gmres_slow_invalidate_krylov = coupled_gmres_limits_3d.slow_invalidate_krylov;
-constexpr double coupled_gmres_true_residual_limit = 1e-8;
 constexpr double coupled_line_search_min_alpha = 1. / 65536.;
 
 // Replace the generic 2D solver level tag with the caller's full-2D stage and outer index.
@@ -149,7 +151,7 @@ inline ModelHIlutState validate_coupled_linear_steps(
         std::size_t factorizations,double max_step_true_residual,double step_limit,
         const CoupledGmresLimits& limits=coupled_gmres_limits_3d) {
     if(!std::isfinite(max_step_true_residual) || max_step_true_residual<0.
-        || max_step_true_residual>coupled_gmres_true_residual_limit
+        || max_step_true_residual>limits.residual_limit
         || max_step_krylov_steps>total_krylov_steps
         || max_step_krylov_steps>limits.max_krylov)
         throw std::invalid_argument("inconsistent saved model-h linear telemetry");
@@ -164,7 +166,7 @@ inline ModelHIlutState validate_coupled_linear_steps(
             || !std::isfinite(st.row_scale_min) || st.row_scale_min<=0.
             || !std::isfinite(st.row_scale_max) || st.row_scale_max<st.row_scale_min
             || !std::isfinite(st.true_residual) || st.true_residual<0.
-            || st.true_residual>coupled_gmres_true_residual_limit
+            || st.true_residual>limits.residual_limit
             || !is_allowed_line_search_alpha(st.alpha,step_limit)
             || st.krylov_steps>std::numeric_limits<std::size_t>::max()-sum_krylov)
             throw std::invalid_argument("invalid saved model-h linear step record");

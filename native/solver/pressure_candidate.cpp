@@ -379,6 +379,9 @@ struct PressureCandidate::Impl {
     std::vector<int> row_offsets, columns;
     std::vector<unsigned char> pins;
     std::vector<double> diagonal;
+    std::vector<double> structured_diagonal;
+    std::size_t structured_nx = 0, structured_ny = 0, structured_nz = 0;
+    bool structured_gmg_active = false;
     // Cached pattern validation metadata for O(n) diagonal extraction on repeated solves.
     std::vector<int> validated_row_offsets, validated_columns;
     std::vector<unsigned char> validated_pins;
@@ -403,6 +406,9 @@ void PressureCandidate::copy_live_from(const PressureCandidate& other) {
     if (source.hierarchy)
         copy->hierarchy = std::make_unique<classical_detail::ClassicalAmg>(*source.hierarchy);
     copy->gmg_construction = source.gmg_construction;
+    if (!copy->gmg_construction && source.structured_gmg_active && source.gmg.valid()) {
+        copy->gmg_construction = source.gmg.export_fine_build_csr();
+    }
     impl_ = std::move(copy);
 }
 
@@ -414,6 +420,8 @@ PressureState PressureCandidate::snapshot() const {
         state.construction->pin_mask=impl_->pins;
     } else if (impl_->gmg_construction) {
         state.construction=*impl_->gmg_construction;
+    } else if (impl_->structured_gmg_active && impl_->gmg.valid()) {
+        state.construction=impl_->gmg.export_fine_build_csr();
     }
     return state;
 }
@@ -439,16 +447,115 @@ void PressureCandidate::restore(const PressureState& state) {
     impl_=std::move(restored);
 }
 
+PressureResult PressureCandidate::solve_structured_3d(
+        const StructuredPressure3D& s, const PressureControl& control) {
+    PressureResult result;
+    result.rebuild_count = impl_->rebuild_count;
+    const std::size_t n = s.nx * s.ny * s.nz;
+    if (control.dimension != 3 || n <= maximum_strict_amg_cells
+        || s.diag.size() != n || s.rhs.size() != n || s.pin_mask.size() != n
+        || !std::isfinite(control.relative_tolerance)
+        || control.relative_tolerance < 1e-7 || control.relative_tolerance > 1e-3
+        || !std::isfinite(control.diagonal_drift_threshold)
+        || control.diagonal_drift_threshold < 0.) {
+        return result;
+    }
+    ThreadPool& active_pool = control.external_pool ? *control.external_pool : impl_->pool;
+    if (!control.external_pool) {
+        impl_->pool.resize(std::max<std::size_t>(1, control.cpu_threads));
+    }
+    const bool use_pool = active_pool.thread_count() > 1 && n >= 16384;
+
+    bool need_rebuild = !impl_->structured_gmg_active
+        || !impl_->gmg.valid()
+        || impl_->structured_nx != s.nx
+        || impl_->structured_ny != s.ny
+        || impl_->structured_nz != s.nz
+        || control.force_rebuild;
+    if (!need_rebuild && control.diagonal_drift_threshold > 0.
+        && impl_->structured_diagonal.size() == n) {
+        struct Drift { double diff_sq = 0., prev_sq = 0.; };
+        auto scan = [&](std::size_t lo, std::size_t hi) {
+            Drift loc;
+            const double* cur = s.diag.data();
+            const double* prev = impl_->structured_diagonal.data();
+            const unsigned char* pin = s.pin_mask.data();
+            for (std::size_t i = lo; i < hi; ++i) {
+                if (pin[i]) continue;
+                const double d = cur[i] - prev[i];
+                loc.diff_sq += d * d;
+                loc.prev_sq += prev[i] * prev[i];
+            }
+            return loc;
+        };
+        const Drift total = use_pool
+            ? active_pool.parallel_reduce(0, n, 8192, Drift{}, scan,
+                [](Drift u, Drift v) { return Drift{u.diff_sq + v.diff_sq, u.prev_sq + v.prev_sq}; })
+            : scan(0, n);
+        if (total.prev_sq > 0.) result.diagonal_drift = std::sqrt(total.diff_sq / total.prev_sq);
+        if (result.diagonal_drift > control.diagonal_drift_threshold) {
+            result.rebuild_reason = "active_diagonal_drift";
+            need_rebuild = true;
+        }
+    } else if (need_rebuild) {
+        result.rebuild_reason = !impl_->gmg.valid() ? "cold"
+            : (control.force_rebuild ? "caller_cadence" : "pattern_or_pins_changed");
+    }
+
+    if (need_rebuild) {
+        const auto b0 = Clock::now();
+        if (!impl_->gmg.build_structured(s, active_pool)) {
+            impl_->structured_gmg_active = false;
+            return result;
+        }
+        impl_->hierarchy.reset();
+        impl_->gmg_construction.reset();
+        impl_->validated_matches_gmg = false;
+        impl_->structured_nx = s.nx;
+        impl_->structured_ny = s.ny;
+        impl_->structured_nz = s.nz;
+        impl_->structured_diagonal = s.diag;
+        impl_->structured_gmg_active = true;
+        result.rebuild_count = ++impl_->rebuild_count;
+        result.build_seconds = seconds(b0);
+    }
+
+    const auto s0 = Clock::now();
+    auto pcg = impl_->gmg.solve_pcg_structured(s, control.relative_tolerance, 150, active_pool);
+    result.iterations = pcg.iterations;
+    result.hierarchy_bytes = impl_->gmg.bytes();
+    result.solve_seconds = seconds(s0);
+    if (pcg.converged && !pcg.x.empty()) {
+        result.absolute_residual = pcg.absolute_residual;
+        result.relative_residual = pcg.relative_residual;
+        result.pin_max_abs = pcg.pin_max_abs;
+        result.iterative_relative_residual = result.relative_residual;
+        if (std::isfinite(result.relative_residual)
+            && result.relative_residual <= control.relative_tolerance
+            && result.pin_max_abs <= pin_tolerance) {
+            result.method = "structured_gmg_pcg";
+            result.success = true;
+            result.exit = result.amg_exit = "solved";
+            result.x = std::move(pcg.x);
+            return result;
+        }
+    }
+    impl_->gmg.clear();
+    impl_->structured_gmg_active = false;
+    return result;
+}
+
 PressureResult PressureCandidate::solve(const PressureSystem& a, const PressureControl& control) {
     const auto n = a.rhs.size();
-    if (control.dimension == 3 && n >= minimum_amg_cells && control.cpu_threads > 1) {
+    ThreadPool& active_pool = control.external_pool ? *control.external_pool : impl_->pool;
+    if (!control.external_pool && control.dimension == 3 && n >= minimum_amg_cells && control.cpu_threads > 1) {
         impl_->pool.resize(control.cpu_threads);
     }
-    const bool use_pool = impl_->pool.thread_count() > 1 && n >= 16384;
+    const bool use_pool = active_pool.thread_count() > 1 && n >= 16384;
     auto eq_int_vec = [&](const std::vector<int>& u, const std::vector<int>& v) -> bool {
         if (u.size() != v.size()) return false;
         if (!use_pool || u.size() < 32768) return u == v;
-        return impl_->pool.parallel_reduce(
+        return active_pool.parallel_reduce(
             0, u.size(), 16384, 1,
             [&](std::size_t lo, std::size_t hi) -> int {
                 return std::equal(u.data() + lo, u.data() + hi, v.data() + lo) ? 1 : 0;
@@ -458,7 +565,7 @@ PressureResult PressureCandidate::solve(const PressureSystem& a, const PressureC
     auto eq_u8_vec = [&](const std::vector<unsigned char>& u, const std::vector<unsigned char>& v) -> bool {
         if (u.size() != v.size()) return false;
         if (!use_pool || u.size() < 32768) return u == v;
-        return impl_->pool.parallel_reduce(
+        return active_pool.parallel_reduce(
             0, u.size(), 16384, 1,
             [&](std::size_t lo, std::size_t hi) -> int {
                 return std::equal(u.data() + lo, u.data() + hi, v.data() + lo) ? 1 : 0;
@@ -480,7 +587,7 @@ PressureResult PressureCandidate::solve(const PressureSystem& a, const PressureC
             || control.diagonal_drift_threshold < 0.)
             throw std::invalid_argument("invalid pressure controls");
         if (use_pool) {
-            const int vals_ok = impl_->pool.parallel_reduce(
+            const int vals_ok = active_pool.parallel_reduce(
                 0, a.values.size(), 16384, 1,
                 [&](std::size_t lo, std::size_t hi) -> int {
                     for (std::size_t k = lo; k < hi; ++k)
@@ -489,7 +596,7 @@ PressureResult PressureCandidate::solve(const PressureSystem& a, const PressureC
                 },
                 [](int x, int y) { return x && y ? 1 : 0; });
             if (!vals_ok) throw std::invalid_argument("pressure CSR must be finite, sorted and duplicate-free");
-            const int row_err = impl_->pool.parallel_reduce(
+            const int row_err = active_pool.parallel_reduce(
                 0, n, 4096, 0,
                 [&](std::size_t lo, std::size_t hi) -> int {
                     for (std::size_t row = lo; row < hi; ++row) {
@@ -510,7 +617,7 @@ PressureResult PressureCandidate::solve(const PressureSystem& a, const PressureC
             if (row_err == 2) throw std::invalid_argument("pressure diagonal must be positive");
             if (row_err == 3) throw std::invalid_argument("pressure pin must be an original unit row with zero rhs");
             current_diagonal.resize(impl_->validated_free_rows.size());
-            impl_->pool.parallel_for(0, impl_->validated_free_rows.size(), 8192, [&](std::size_t lo, std::size_t hi) {
+            active_pool.parallel_for(0, impl_->validated_free_rows.size(), 8192, [&](std::size_t lo, std::size_t hi) {
                 for (std::size_t i = lo; i < hi; ++i) {
                     const int row = impl_->validated_free_rows[i];
                     current_diagonal[i] = a.values[impl_->validated_diag_pos[static_cast<std::size_t>(row)]];
@@ -572,7 +679,9 @@ PressureResult PressureCandidate::solve(const PressureSystem& a, const PressureC
     // and SuperLU if matrix structure is non-7-point or PCG fails to converge.
     if (!strict && control.nx > 0 && control.ny > 0 && control.nz > 0
         && control.nx * control.ny * control.nz == n) {
-        impl_->pool.resize(std::max<std::size_t>(1, control.cpu_threads));
+        if (!control.external_pool) {
+            impl_->pool.resize(std::max<std::size_t>(1, control.cpu_threads));
+        }
         const bool same_gmg_pattern = same_validated && impl_->validated_matches_gmg;
         bool need_rebuild = !impl_->gmg.valid()
             || (!same_gmg_pattern
@@ -592,7 +701,7 @@ PressureResult PressureCandidate::solve(const PressureSystem& a, const PressureC
                 return loc;
             };
             const Drift total = use_pool
-                ? impl_->pool.parallel_reduce(0, current_diagonal.size(), 8192, Drift{}, scan,
+                ? active_pool.parallel_reduce(0, current_diagonal.size(), 8192, Drift{}, scan,
                     [](Drift u, Drift v) { return Drift{u.diff_sq + v.diff_sq, u.prev_sq + v.prev_sq}; })
                 : scan(0, current_diagonal.size());
             if (total.prev_sq > 0.) result.diagonal_drift = std::sqrt(total.diff_sq / total.prev_sq);
@@ -607,7 +716,7 @@ PressureResult PressureCandidate::solve(const PressureSystem& a, const PressureC
         bool gmg_ok = true;
         if (need_rebuild) {
             const auto b0 = Clock::now();
-            gmg_ok = impl_->gmg.build(a, control.nx, control.ny, control.nz, impl_->pool);
+            gmg_ok = impl_->gmg.build(a, control.nx, control.ny, control.nz, active_pool);
             if (gmg_ok) {
                 impl_->hierarchy.reset();
                 impl_->gmg_construction = PressureSystem{a.row_offsets, a.columns, a.values,
@@ -617,22 +726,27 @@ PressureResult PressureCandidate::solve(const PressureSystem& a, const PressureC
                 impl_->pins = a.pin_mask;
                 impl_->diagonal = current_diagonal;
                 impl_->validated_matches_gmg = true;
+                impl_->structured_gmg_active = false;
                 result.rebuild_count = ++impl_->rebuild_count;
                 result.build_seconds = seconds(b0);
             }
         } else {
-            gmg_ok = impl_->gmg.update_fine_operator(a, impl_->pool);
+            gmg_ok = impl_->gmg.update_fine_operator(a, active_pool);
         }
         if (gmg_ok) {
             const auto s0 = Clock::now();
-            auto pcg = impl_->gmg.solve_pcg(a, tolerance, 150, impl_->pool, !need_rebuild);
+            auto pcg = impl_->gmg.solve_pcg(a, tolerance, 150, active_pool, !need_rebuild);
             result.iterations = pcg.iterations;
             result.hierarchy_bytes = impl_->gmg.bytes();
             result.solve_seconds = seconds(s0);
             if (pcg.converged && !pcg.x.empty()) {
-                audit(a, pcg.x, result, &impl_->pool);
+                result.absolute_residual = pcg.absolute_residual;
+                result.relative_residual = pcg.relative_residual;
+                result.pin_max_abs = pcg.pin_max_abs;
                 result.iterative_relative_residual = result.relative_residual;
-                if (result.relative_residual <= tolerance && result.pin_max_abs <= pin_tolerance) {
+                if (std::isfinite(result.relative_residual)
+                    && result.relative_residual <= tolerance
+                    && result.pin_max_abs <= pin_tolerance) {
                     result.method = "structured_gmg_pcg";
                     result.success = true;
                     result.exit = result.amg_exit = "solved";

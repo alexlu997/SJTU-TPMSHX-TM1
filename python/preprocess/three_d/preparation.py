@@ -14,7 +14,7 @@ from tm1.data_types.persistence_validation import (
 )
 from tm1.physical_models.fluid_props import WaterStateError, validate_fluid_type
 from tm1.physical_models.grid import max_cells_3d
-from tm1.run_control.run_environment import capture_environment, run_environment
+from tm1.run_control.run_environment import capture_environment
 from .. import preparation as shared
 
 _TOPOLOGIES = get_args(TPMSType)
@@ -147,17 +147,11 @@ def _case(detached, config, case_id, context):
     prepared = dict(Nx=shape[0], Ny=shape[1], Nz=shape[2],
         max_outer=None if config.solver.max_outer_ltne is None else int(config.solver.max_outer_ltne),
         compact=False, geometry=uniform, axes=axes, openings=openings, properties=properties)
-    vrho_env = run_environment(params, 'TPMSHX_VAR_RHOCP')
-    var_rho_cp = (vrho_env == '1') if vrho_env in ('0', '1') else bool(params.get('variable_rho_cp', True))
     solve_b = params.get('fluid_B_cfg') is not None
-    conservative = bool(params.get('conservative_ltne', True))
-    force_cc = bool(params.get('force_cc_ltne', True))
     true_h = solve_b and (
         params.get('fluid_type_A') in ('sco2', 'co2') or params.get('fluid_type_B') in ('sco2', 'co2')
     )
-    uses_coupled_model_h = (not true_h) and (
-        shape[2] == 1 or (var_rho_cp and solve_b and conservative) or ((not conservative) and force_cc)
-    )
+    uses_coupled_model_h = not true_h
     if not uses_coupled_model_h:
         prepared['ltne_max_iter'] = 20000
     params.update(thermal_geometry=thermal, df_application=drag or None, prepared=prepared)

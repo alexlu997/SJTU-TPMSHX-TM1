@@ -141,44 +141,122 @@ double minmod(double a, double b) {
 
 std::array<std::vector<double>, 3> enthalpy_gradients(
     const GridView& g, ArrayView<const double> h,
-    const std::array<ArrayView<const double>, 3>& mass, double h_in) {
+    const std::array<ArrayView<const double>, 3>& mass, double h_in,
+    ThreadPool* pool = nullptr) {
     const auto cells = g.nx * g.ny * g.nz;
     const std::size_t stride[]{g.ny * g.nz, g.nz, 1}, extent[]{g.nx, g.ny, g.nz};
     const ArrayView<const double> width[]{g.dx, g.dy, g.dz};
     std::array<std::vector<double>, 3> gradient{
         std::vector<double>(cells), std::vector<double>(cells), std::vector<double>(cells)};
-    for (std::size_t i = 0; i < g.nx; ++i)
-        for (std::size_t j = 0; j < g.ny; ++j)
-            for (std::size_t k = 0; k < g.nz; ++k) {
-                const auto p = (i * g.ny + j) * g.nz + k;
-                const std::size_t coord[]{i, j, k};
-                const std::size_t face[]{p, (i * (g.ny + 1) + j) * g.nz + k,
-                    (i * g.ny + j) * (g.nz + 1) + k};
-                for (std::size_t axis = 0; axis < 3; ++axis) {
-                    if (extent[axis] == 1) continue;
-                    const auto c = coord[axis];
-                    const double d = width[axis][c];
-                    bool have_left = false, have_right = false;
-                    double left = 0., right = 0.;
-                    if (c > 0) {
-                        left = slope(h[p] - h[p - stride[axis]], .5 * (d + width[axis][c - 1]));
-                        have_left = true;
-                    } else if (mass[axis][face[axis]] > 0.) {
-                        left = slope(h[p] - h_in, .5 * d);
-                        have_left = true;
+    auto run_slabs = [&](std::size_t i_lo, std::size_t i_hi) {
+        for (std::size_t i = i_lo; i < i_hi; ++i)
+            for (std::size_t j = 0; j < g.ny; ++j)
+                for (std::size_t k = 0; k < g.nz; ++k) {
+                    const auto p = (i * g.ny + j) * g.nz + k;
+                    const std::size_t coord[]{i, j, k};
+                    const std::size_t face[]{p, (i * (g.ny + 1) + j) * g.nz + k,
+                        (i * g.ny + j) * (g.nz + 1) + k};
+                    for (std::size_t axis = 0; axis < 3; ++axis) {
+                        if (extent[axis] == 1) continue;
+                        const auto c = coord[axis];
+                        const double d = width[axis][c];
+                        bool have_left = false, have_right = false;
+                        double left = 0., right = 0.;
+                        if (c > 0) {
+                            left = slope(h[p] - h[p - stride[axis]], .5 * (d + width[axis][c - 1]));
+                            have_left = true;
+                        } else if (mass[axis][face[axis]] > 0.) {
+                            left = slope(h[p] - h_in, .5 * d);
+                            have_left = true;
+                        }
+                        if (c + 1 < extent[axis]) {
+                            right = slope(h[p + stride[axis]] - h[p], .5 * (d + width[axis][c + 1]));
+                            have_right = true;
+                        } else if (mass[axis][face[axis] + stride[axis]] < 0.) {
+                            right = slope(h_in - h[p], .5 * d);
+                            have_right = true;
+                        }
+                        gradient[axis][p] = have_left && have_right ? minmod(left, right)
+                            : (have_left ? left : have_right ? right : 0.);
                     }
-                    if (c + 1 < extent[axis]) {
-                        right = slope(h[p + stride[axis]] - h[p], .5 * (d + width[axis][c + 1]));
-                        have_right = true;
-                    } else if (mass[axis][face[axis] + stride[axis]] < 0.) {
-                        right = slope(h_in - h[p], .5 * d);
-                        have_right = true;
+                }
+    };
+    if (pool && pool->thread_count() > 1 && cells >= 8192) pool->parallel_for(0, g.nx, 2, run_slabs);
+    else run_slabs(0, g.nx);
+    return gradient;
+}
+
+double enthalpy_sou_correction_impl(
+    const GridView& g, ArrayView<const double> h,
+    const std::array<ArrayView<const double>, 3>& mass, double h_in,
+    ArrayView<double> correction, ThreadPool* pool, bool skip_validation) {
+    const auto cells = skip_validation ? (g.nx * g.ny * g.nz) : check_grid(g);
+    if (!skip_validation) {
+        check_array(h, cells, pool);
+        check_faces(mass, g, pool);
+        if (!std::isfinite(h_in)) throw std::invalid_argument("nonfinite inlet enthalpy");
+        if (!correction.data || correction.size != cells)
+            throw std::invalid_argument("correction array length does not match grid");
+    }
+    const std::size_t stride[]{g.ny * g.nz, g.nz, 1}, extent[]{g.nx, g.ny, g.nz};
+    const ArrayView<const double> width[]{g.dx, g.dy, g.dz};
+    const auto gradient = enthalpy_gradients(g, h, mass, h_in, pool);
+    const bool use_pool = pool && pool->thread_count() > 1 && cells >= 8192;
+    struct CorrRes { double boundary = 0.; int ok = 1; };
+    auto run_slabs = [&](std::size_t i_lo, std::size_t i_hi) {
+        CorrRes loc;
+        for (std::size_t i = i_lo; i < i_hi; ++i) {
+            for (std::size_t j = 0; j < g.ny; ++j) {
+                for (std::size_t k = 0; k < g.nz; ++k) {
+                    const auto p = (i * g.ny + j) * g.nz + k;
+                    const std::size_t coord[]{i, j, k};
+                    const std::size_t face[]{p, (i * (g.ny + 1) + j) * g.nz + k,
+                        (i * g.ny + j) * (g.nz + 1) + k};
+                    double corr = 0.;
+                    for (std::size_t axis = 0; axis < 3; ++axis) {
+                        const auto c = coord[axis];
+                        const auto st = stride[axis];
+                        if (c > 0) {
+                            const double m = mass[axis][face[axis]];
+                            const double flux = m * (m >= 0.
+                                ? gradient[axis][p - st] * .5 * width[axis][c - 1]
+                                : -gradient[axis][p] * .5 * width[axis][c]);
+                            corr += flux;
+                        } else if (mass[axis][face[axis]] < 0.) {
+                            const double change = mass[axis][face[axis]]
+                                * (-.5 * width[axis][c] * gradient[axis][p]);
+                            corr += change;
+                            loc.boundary += change;
+                        }
+                        if (c + 1 < extent[axis]) {
+                            const double m = mass[axis][face[axis] + st];
+                            const double flux = m * (m >= 0.
+                                ? gradient[axis][p] * .5 * width[axis][c]
+                                : -gradient[axis][p + st] * .5 * width[axis][c + 1]);
+                            corr -= flux;
+                        } else if (mass[axis][face[axis] + st] > 0.) {
+                            const double change = -mass[axis][face[axis] + st]
+                                * (.5 * width[axis][c] * gradient[axis][p]);
+                            corr += change;
+                            loc.boundary += change;
+                        }
                     }
-                    gradient[axis][p] = have_left && have_right ? minmod(left, right)
-                        : (have_left ? left : have_right ? right : 0.);
+                    correction[p] = corr;
+                    if (!std::isfinite(corr)) loc.ok = 0;
                 }
             }
-    return gradient;
+        }
+        return loc;
+    };
+    const CorrRes res = use_pool
+        ? pool->parallel_reduce(0, g.nx, 2, CorrRes{}, run_slabs,
+            [](const CorrRes& u, const CorrRes& v) { return CorrRes{u.boundary + v.boundary, (u.ok && v.ok) ? 1 : 0}; })
+        : run_slabs(0, g.nx);
+    if (!std::isfinite(res.boundary))
+        throw std::domain_error("nonfinite SOU boundary correction");
+    if (!res.ok)
+        throw std::domain_error("nonfinite SOU cell correction");
+    return res.boundary;
 }
 
 }  // namespace
@@ -222,55 +300,7 @@ double enthalpy_sou_correction(
     const GridView& g, ArrayView<const double> h,
     const std::array<ArrayView<const double>, 3>& mass, double h_in,
     ArrayView<double> correction) {
-    const auto cells = check_grid(g);
-    check_array(h, cells);
-    check_faces(mass, g);
-    if (!std::isfinite(h_in)) throw std::invalid_argument("nonfinite inlet enthalpy");
-    if (!correction.data || correction.size != cells)
-        throw std::invalid_argument("correction array length does not match grid");
-    const std::size_t stride[]{g.ny * g.nz, g.nz, 1}, extent[]{g.nx, g.ny, g.nz};
-    const ArrayView<const double> width[]{g.dx, g.dy, g.dz};
-    const auto gradient = enthalpy_gradients(g, h, mass, h_in);
-    std::fill_n(correction.data, cells, 0.);
-    double boundary = 0.;
-    for (std::size_t i = 0; i < g.nx; ++i)
-        for (std::size_t j = 0; j < g.ny; ++j)
-            for (std::size_t k = 0; k < g.nz; ++k) {
-                const auto p = (i * g.ny + j) * g.nz + k;
-                const std::size_t coord[]{i, j, k};
-                const std::size_t face[]{p, (i * (g.ny + 1) + j) * g.nz + k,
-                    (i * g.ny + j) * (g.nz + 1) + k};
-                for (std::size_t axis = 0; axis < 3; ++axis) {
-                    const auto c = coord[axis];
-                    if (c + 1 < extent[axis]) {
-                        const auto q = p + stride[axis];
-                        const double m = mass[axis][face[axis] + stride[axis]];
-                        const double flux = m * (m >= 0.
-                            ? gradient[axis][p] * .5 * width[axis][c]
-                            : -gradient[axis][q] * .5 * width[axis][c + 1]);
-                        correction[p] -= flux;
-                        correction[q] += flux;
-                    }
-                    if (c == 0 && mass[axis][face[axis]] < 0.) {
-                        const double change = mass[axis][face[axis]]
-                            * (-.5 * width[axis][c] * gradient[axis][p]);
-                        correction[p] += change;
-                        boundary += change;
-                    }
-                    if (c + 1 == extent[axis] && mass[axis][face[axis] + stride[axis]] > 0.) {
-                        const double change = -mass[axis][face[axis] + stride[axis]]
-                            * (.5 * width[axis][c] * gradient[axis][p]);
-                        correction[p] += change;
-                        boundary += change;
-                    }
-                }
-            }
-    if (!std::isfinite(boundary))
-        throw std::domain_error("nonfinite SOU boundary correction");
-    for (std::size_t p = 0; p < cells; ++p)
-        if (!std::isfinite(correction[p]))
-            throw std::domain_error("nonfinite SOU cell correction");
-    return boundary;
+    return enthalpy_sou_correction_impl(g, h, mass, h_in, correction, nullptr, false);
 }
 
 std::array<std::vector<double>, 6> enthalpy_boundary_power(
@@ -317,26 +347,41 @@ std::array<std::vector<double>, 6> enthalpy_boundary_power(
 EnergyAudit thermal_energy_audit_sou(
     const GridView& g, const FluidEnergyView& a, const FluidEnergyView& b,
     ArrayView<const double> ts, ArrayView<const double> k_ss,
-    ArrayView<double> ra, ArrayView<double> rb, ArrayView<double> rs) {
-    auto result = thermal_energy_audit(g, a, b, ts, k_ss, ra, rb, rs);
+    ArrayView<double> ra, ArrayView<double> rb, ArrayView<double> rs,
+    ThreadPool* pool) {
+    auto result = thermal_energy_audit(g, a, b, ts, k_ss, ra, rb, rs, true, pool);
     const auto cells = ra.size;
+    const bool use_pool = pool && pool->thread_count() > 1 && cells >= 8192;
     std::vector<double> correction(cells);
     const FluidEnergyView fluids[]{a, b};
     const ArrayView<double> residuals[]{ra, rb};
     double* duties[]{&result.q_a, &result.q_b};
     for (std::size_t side = 0; side < 2; ++side) {
         const auto& f = fluids[side];
-        *duties[side] += enthalpy_sou_correction(g, f.h,
-            {f.mass_x, f.mass_y, f.mass_z}, f.h_in, {correction.data(), cells});
-        result.fluid_abs_sum[side] = result.fluid_cell_max[side] = 0.;
-        for (std::size_t p = 0; p < cells; ++p) {
-            residuals[side][p] += correction[p];
-            if (!std::isfinite(residuals[side][p]))
-                throw std::domain_error("nonfinite SOU energy residual");
-            result.fluid_abs_sum[side] += std::abs(residuals[side][p]);
-            result.fluid_cell_max[side] = std::max(result.fluid_cell_max[side],
-                std::abs(residuals[side][p]));
-        }
+        *duties[side] += enthalpy_sou_correction_impl(g, f.h,
+            {f.mass_x, f.mass_y, f.mass_z}, f.h_in, {correction.data(), cells}, pool, true);
+        struct SideNorm { double sum = 0., mx = 0.; int ok = 1; };
+        auto acc = [&](std::size_t lo, std::size_t hi) {
+            SideNorm loc;
+            for (std::size_t p = lo; p < hi; ++p) {
+                const double rv = residuals[side][p] + correction[p];
+                residuals[side][p] = rv;
+                if (!std::isfinite(rv)) { loc.ok = 0; break; }
+                const double av = std::abs(rv);
+                loc.sum += av;
+                loc.mx = std::max(loc.mx, av);
+            }
+            return loc;
+        };
+        const SideNorm sn = use_pool
+            ? pool->parallel_reduce(0, cells, 8192, SideNorm{}, acc,
+                [](const SideNorm& u, const SideNorm& v) {
+                    return SideNorm{u.sum + v.sum, std::max(u.mx, v.mx), (u.ok && v.ok) ? 1 : 0};
+                })
+            : acc(0, cells);
+        if (!sn.ok) throw std::domain_error("nonfinite SOU energy residual");
+        result.fluid_abs_sum[side] = sn.sum;
+        result.fluid_cell_max[side] = sn.mx;
     }
     result.net = result.q_a + result.q_b;
     result.denominator = std::max({std::abs(result.q_a), std::abs(result.q_b), 1.});

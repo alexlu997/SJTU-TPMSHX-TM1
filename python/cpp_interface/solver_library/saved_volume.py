@@ -105,9 +105,7 @@ def admit_options(cfg):
 def _uses_coupled_model_h(cfg, options):
     solve_b = cfg.get('fluid_B_cfg') is not None
     true_h = solve_b and (cfg.get('fluid_type_A') in ('sco2', 'co2') or cfg.get('fluid_type_B') in ('sco2', 'co2'))
-    var_rho_cp, conservative = options.get('variable_rho_cp', True), options.get('conservative', True)
-    return (not true_h) and (int(cfg['prepared']['Nz']) == 1 or (var_rho_cp and solve_b and conservative)
-                             or ((not conservative) and options.get('force_cell_centered', True)))
+    return not true_h
 
 def run_controls(options, cfg):
     prepared = cfg['prepared']

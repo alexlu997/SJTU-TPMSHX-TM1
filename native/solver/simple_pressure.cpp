@@ -259,6 +259,109 @@ const PressureSystem& SimplePressureAssembly::assemble_unchecked(const GridView&
     return system_;
 }
 
+bool SimplePressureAssembly::assemble_structured_3d_unchecked(const GridView& g,
+        SimpleFacesView<const double> velocity, SimpleFacesView<const double> d,
+        ArrayView<const double> rho_eps, StructuredPressure3D& out, ThreadPool* pool) const {
+    const std::size_t n = g.nx * g.ny * g.nz;
+    const std::size_t sx = g.ny * g.nz, sy = g.nz;
+    if (dimension_ != 3 || g.nx != nx_ || g.ny != ny_ || g.nz != nz_) return false;
+    if (out.nx != g.nx || out.ny != g.ny || out.nz != g.nz || out.diag.size() != n) {
+        out.nx = g.nx; out.ny = g.ny; out.nz = g.nz;
+        out.diag.resize(n);
+        out.inv_diag.resize(n);
+        out.cx.resize(n);
+        out.cy.resize(n);
+        out.cz.resize(n);
+        out.rhs.resize(n);
+        out.pin_mask = system_.pin_mask;
+    }
+    const double* dx = g.dx.data;
+    const double* dy = g.dy.data;
+    const double* dz = g.dz.data;
+    const double* re = rho_eps.data;
+    const double* vu = velocity.u.data;
+    const double* vv = velocity.v.data;
+    const double* vw = velocity.w.data;
+    const double* du = d.u.data;
+    const double* dv = d.v.data;
+    const double* dw = d.w.data;
+    const unsigned char* pin = out.pin_mask.data();
+    double* diag = out.diag.data();
+    double* inv_diag = out.inv_diag.data();
+    double* cx = out.cx.data();
+    double* cy = out.cy.data();
+    double* cz = out.cz.data();
+    double* rhs = out.rhs.data();
+
+    auto run_range = [&](std::size_t i_lo, std::size_t i_hi) -> int {
+        for (std::size_t i = i_lo; i < i_hi; ++i) {
+            const double dxi = dx[i];
+            const bool has_e = i + 1 < g.nx;
+            const bool has_w = i > 0;
+            for (std::size_t j = 0; j < g.ny; ++j) {
+                const double dyj = dy[j];
+                const double az = dxi * dyj;
+                const bool has_n = j + 1 < g.ny;
+                const bool has_s = j > 0;
+                const std::size_t row_base = (i * g.ny + j) * sy;
+                const std::size_t py_base = (i * (g.ny + 1) + j) * sy;
+                const std::size_t pz_base = (i * g.ny + j) * (sy + 1);
+                for (std::size_t k = 0; k < g.nz; ++k) {
+                    const std::size_t p = row_base + k;
+                    if (pin[p]) {
+                        diag[p] = 1.;
+                        inv_diag[p] = 0.;
+                        cx[p] = 0.;
+                        cy[p] = 0.;
+                        cz[p] = 0.;
+                        rhs[p] = 0.;
+                        continue;
+                    }
+                    const double dzk = dz[k];
+                    const double center = re[p];
+                    const double r0 = has_e ? .5 * (center + re[p + sx]) : center;
+                    const double r1 = has_w ? .5 * (re[p - sx] + center) : center;
+                    const double r2 = has_n ? .5 * (center + re[p + sy]) : center;
+                    const double r3 = has_s ? .5 * (re[p - sy] + center) : center;
+                    const double r4 = k + 1 < g.nz ? .5 * (center + re[p + 1]) : center;
+                    const double r5 = k > 0 ? .5 * (re[p - 1] + center) : center;
+                    const double ae = dyj * dzk, an = dxi * dzk;
+                    const std::size_t py = py_base + k, pz = pz_base + k;
+                    const double e = has_e ? (r0 * ae) * du[p + sx] : 0.;
+                    const double w = has_w ? (r1 * ae) * du[p] : 0.;
+                    const double north = has_n ? (r2 * an) * dv[py + sy] : 0.;
+                    const double south = has_s ? (r3 * an) * dv[py] : 0.;
+                    const double top = k + 1 < g.nz ? (r4 * az) * dw[pz + 1] : 0.;
+                    const double bottom = k > 0 ? (r5 * az) * dw[pz] : 0.;
+                    const double dval = ((e + w) + (north + south)) + (top + bottom);
+                    if (!std::isfinite(dval)) return -1;
+                    if (dval < 1e-30 || e < 0. || w < 0. || north < 0. || south < 0. || top < 0. || bottom < 0.) {
+                        return 0;
+                    }
+                    const double fx = r0 * vu[p + sx] - r1 * vu[p];
+                    const double fy = r2 * vv[py + sy] - r3 * vv[py];
+                    const double fz = r4 * vw[pz + 1] - r5 * vw[pz];
+                    const double bval = -(fz * az + fy * an + fx * ae);
+                    if (!std::isfinite(bval)) return -1;
+                    diag[p] = dval;
+                    inv_diag[p] = 1. / dval;
+                    cx[p] = (has_e && !pin[p + sx]) ? e : 0.;
+                    cy[p] = (has_n && !pin[p + sy]) ? north : 0.;
+                    cz[p] = (k + 1 < g.nz && !pin[p + 1]) ? top : 0.;
+                    rhs[p] = bval;
+                }
+            }
+        }
+        return 1;
+    };
+    const int status = (pool && pool->thread_count() > 1 && n >= 8192)
+        ? pool->parallel_reduce(0, g.nx, 2, 1, run_range,
+            [](int a, int b) { return (a < 0 || b < 0) ? -1 : ((a && b) ? 1 : 0); })
+        : run_range(0, g.nx);
+    if (status < 0) throw std::domain_error("nonfinite SIMPLE pressure/continuity arithmetic");
+    return status == 1;
+}
+
 void close_simple_outlet(int dimension, const GridView& g,
                          ArrayView<const unsigned char> outlet, SimpleFacesView<double> velocity,
                          ArrayView<const double> rho, ArrayView<const double> eps) {

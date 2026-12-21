@@ -186,7 +186,11 @@ void validate(
         throw std::invalid_argument("3D model-h supports symmetric AA/AW/WA");
     for (const auto* f : {&a, &b}) {
         const bool solved = (f == &a) || !prescribed_b.size;
-        if (solved) model_h_coefficients(f->fluid);
+        if (solved) {
+            if (!std::isfinite(f->constant_cp) || f->constant_cp < 0.)
+                throw std::invalid_argument("invalid 3D model-h constant_cp");
+            if (f->constant_cp == 0.) model_h_coefficients(f->fluid);
+        }
         coefficient(f->conductivity, n);
         coefficient(f->hv, n);
         check(f->mass_x, extents[0], solved);
@@ -214,10 +218,20 @@ void validate(
     }
 }
 
-CoupledSideView make_side_view(const ModelHFluid3D& f, bool second_order, bool solved, bool strict) {
+CoupledSideView make_side_view(const ModelHFluid3D& f, bool second_order, bool solved, bool strict,
+                               std::array<double, 5>& cp_storage) {
     CoupledSideView side;
     side.fluid = f.fluid;
-    side.cp = solved ? &model_h_coefficients(f.fluid) : nullptr;
+    if (solved) {
+        if (f.constant_cp > 0.) {
+            cp_storage = {f.constant_cp, 0., 0., 0., 0.};
+            side.cp = &cp_storage;
+        } else {
+            side.cp = &model_h_coefficients(f.fluid);
+        }
+    } else {
+        side.cp = nullptr;
+    }
     side.conductivity = f.conductivity;
     side.hv = f.hv;
     side.source = f.source;
@@ -246,11 +260,16 @@ struct ModelHRun3D::Impl {
     ModelHPhase phase = ModelHPhase::active;
     ModelHResult3D result{};
     std::optional<Mesh3D> mesh_;
+    std::array<double, 5> cp_a_storage_{}, cp_b_storage_{};
     CoupledSideView side_a_{}, side_b_{};
     std::unique_ptr<CoupledModelHSystem> system_;
     Eigen::VectorXd previous;
     double previous_q = 0.;
+    double last_cur_ratio_ = -1.;
+    double last_alpha_accepted_ = 1.;
+    double inexact_eta_cap_ = 2e-3;
     std::optional<PhysicalHeatLedger> last_ledger_;
+    std::optional<PhysicalHeatLedger> cached_cur_ledger_;
 
     bool cancelled() const { return control.cancel && control.cancel(control.context); }
 
@@ -338,19 +357,26 @@ struct ModelHRun3D::Impl {
 
     void prepare() {
         mesh_.emplace(grid);
-        side_a_ = make_side_view(a, control.second_order_a, true, control.strict_energy_balance);
-        side_b_ = make_side_view(b, control.second_order_b, solve_b, control.strict_energy_balance);
+        side_a_ = make_side_view(a, control.second_order_a, true, control.strict_energy_balance, cp_a_storage_);
+        side_b_ = make_side_view(b, control.second_order_b, solve_b, control.strict_energy_balance, cp_b_storage_);
         system_ = std::make_unique<CoupledModelHSystem>(
             grid, side_a_, side_b_, ks, source_s, prescribed_b, default_3d_policy(), control.cpu_threads);
     }
 
     double compute_qb() const {
         const auto& mesh = *mesh_;
-        double q = 0.;
-        for (std::size_t p = 0; p < mesh.n; ++p) {
-            q += b.hv[p] * (t.solid[p] - t.b[p]) * mesh.volume(mesh.point(p));
+        auto& pool = system_->pool();
+        auto chunk = [&](std::size_t lo, std::size_t hi) {
+            double q = 0.;
+            for (std::size_t p = lo; p < hi; ++p) {
+                q += b.hv[p] * (t.solid[p] - t.b[p]) * mesh.volume(mesh.point(p));
+            }
+            return q;
+        };
+        if (pool.thread_count() > 1 && mesh.n >= 16384) {
+            return pool.parallel_reduce(0, mesh.n, 8192, 0., chunk, [](double u, double v) { return u + v; });
         }
-        return q;
+        return chunk(0, mesh.n);
     }
 
     bool physical_gates_satisfied(const PhysicalHeatLedger& ledger, double ratio) const {
@@ -410,8 +436,11 @@ struct ModelHRun3D::Impl {
             // solve of a positive budget, preserving native zero-budget returns.
             system_->check_isolated_component_compatibility();
 
-            // 1. Evaluate current exact direct physical ledger (non-finite fails immediately).
-            PhysicalHeatLedger cur_ledger = system_->evaluate_ledger(t);
+            // 1. Evaluate current exact direct physical ledger (reuse previous step's accepted ledger).
+            PhysicalHeatLedger cur_ledger = cached_cur_ledger_
+                ? std::move(*cached_cur_ledger_)
+                : system_->evaluate_ledger(t);
+            cached_cur_ledger_.reset();
             const double cur_err = energy_balance_error(cur_ledger);
             const double cur_scale = energy_scale(grid, a.hv, b.hv, t);
             const double cur_ratio = cur_err / cur_scale;
@@ -449,9 +478,27 @@ struct ModelHRun3D::Impl {
             }
 
             // 4. Solve J_SOU * delta = r on complete boundary.
+            // Adaptive inexact Newton forcing on large 3D grids: solve each Newton step
+            // to ~1e-3..2e-3 (sufficient for ~500-1000x residual reduction per step) and
+            // automatically tighten by 0.1x down to 1e-8 only if a full Newton step near
+            // convergence (cur_ratio < 1e-4) fails to cut the residual by at least 2x.
+            double step_linear_tol = model_h_common::coupled_gmres_true_residual_limit;
+            if (mesh_->n >= 8192) {
+                if (cur_ratio < 1e-4 && last_cur_ratio_ > 0.
+                    && last_alpha_accepted_ >= control.step_limit * 0.99
+                    && cur_ratio > 0.5 * last_cur_ratio_) {
+                    inexact_eta_cap_ = std::max(model_h_common::coupled_gmres_true_residual_limit,
+                                                inexact_eta_cap_ * 0.1);
+                }
+                const double base_eta = cur_ratio > 1e-4 ? 2e-3 : (cur_ratio > 1e-7 ? 1e-3 : 5e-4);
+                step_linear_tol = std::clamp(std::min(base_eta, inexact_eta_cap_),
+                                             model_h_common::coupled_gmres_true_residual_limit,
+                                             model_h_common::coupled_gmres_inexact_residual_limit);
+            }
+            last_cur_ratio_ = cur_ratio;
             auto gmres_out = system_->solve_newton_direction(
                 t, r, result.factorizations, [&]() { return cancelled(); }, true,
-                GmresDiagnosticContext{"model_h_3d", result.iterations + 1});
+                GmresDiagnosticContext{"model_h_3d", result.iterations + 1}, step_linear_tol);
 
             result.total_krylov_steps += gmres_out.krylov_steps;
             result.max_step_krylov_steps = std::max(result.max_step_krylov_steps, gmres_out.krylov_steps);
@@ -478,23 +525,33 @@ struct ModelHRun3D::Impl {
                         restore(t, saved_t, solve_b);
                         throw CancelledSignal{};
                     }
-                    double max_diff = 0.;
-                    for (std::size_t p = 0; p < mesh_->n; ++p) {
-                        const double da = alpha * gmres_out.delta[system_->dof_index(p, 0)];
-                        const double new_a = saved_t[p] + da;
-                        const double ds = alpha * gmres_out.delta[system_->dof_index(p, 2)];
-                        const double new_s = saved_t[(solve_b ? 2 : 1) * mesh_->n + p] + ds;
-                        t.a[p] = new_a;
-                        t.solid[p] = new_s;
-                        max_diff = std::max({max_diff, std::abs(new_a - saved_t[p]),
-                                             std::abs(new_s - saved_t[(solve_b ? 2 : 1) * mesh_->n + p])});
-                        if (solve_b) {
-                            const double db = alpha * gmres_out.delta[system_->dof_index(p, 1)];
-                            const double new_b = saved_t[mesh_->n + p] + db;
-                            t.b[p] = new_b;
-                            max_diff = std::max(max_diff, std::abs(new_b - saved_t[mesh_->n + p]));
+                    auto& pool = system_->pool();
+                    auto upd = [&](std::size_t lo, std::size_t hi) {
+                        double md = 0.;
+                        const double* dp = gmres_out.delta.data();
+                        const double* sp = saved_t.data();
+                        const std::size_t nn = mesh_->n;
+                        const std::size_t s_off = (solve_b ? 2 : 1) * nn;
+                        for (std::size_t p = lo; p < hi; ++p) {
+                            const double da = alpha * dp[system_->dof_index(p, 0)];
+                            const double new_a = sp[p] + da;
+                            const double ds = alpha * dp[system_->dof_index(p, 2)];
+                            const double new_s = sp[s_off + p] + ds;
+                            t.a[p] = new_a;
+                            t.solid[p] = new_s;
+                            md = std::max({md, std::abs(new_a - sp[p]), std::abs(new_s - sp[s_off + p])});
+                            if (solve_b) {
+                                const double db = alpha * dp[system_->dof_index(p, 1)];
+                                const double new_b = sp[nn + p] + db;
+                                t.b[p] = new_b;
+                                md = std::max(md, std::abs(new_b - sp[nn + p]));
+                            }
                         }
-                    }
+                        return md;
+                    };
+                    const double max_diff = (pool.thread_count() > 1 && mesh_->n >= 16384)
+                        ? pool.parallel_reduce(0, mesh_->n, 8192, 0., upd, [](double u, double v) { return std::max(u, v); })
+                        : upd(0, mesh_->n);
                     if (!std::isfinite(max_diff)) {
                         restore(t, saved_t, solve_b);
                         throw std::domain_error("nonfinite coupled model-h candidate temperature");
@@ -587,6 +644,8 @@ struct ModelHRun3D::Impl {
             previous_q = q;
             have_q = true;
             previous = current;
+            last_alpha_accepted_ = alpha_accepted;
+            cached_cur_ledger_ = std::move(next_ledger);
             if (result.iterations == control.max_iterations) {
                 publish_audit_and_finish(std::move(next_ledger));
                 return;

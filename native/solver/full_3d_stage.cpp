@@ -187,12 +187,6 @@ void fill(VolumeRaw& out, VolumeBuffers& o) {
             out.mass[s][d] = array(e.mass[s][d]); out.face_velocity[s][d] = array(e.face_velocity[s][d]);
         }
         out.inlet_capacity[s] = array(e.inlet_capacity[s]); out.enthalpy[s] = array(e.enthalpy[s]);
-        if (e.staggered) {
-            const auto& p = e.staggered->projection[s]; const auto& residual = e.staggered->residual[s];
-            out.staggered[s] = {1, p.skipped, p.used_bordered_lu, p.cg_iterations, p.rhs_mean, p.residual_relative,
-                array(residual.cells), residual.available, residual.sum, residual.maximum, residual.exchange,
-                residual.global_ratio, residual.cell_ratio};
-        }
         out.pressure_drop[s] = r.pressure_drop[s]; out.outlet_temperature[s] = r.outlet_temperature[s];
         out.inlet_mass[s] = r.inlet_mass[s]; out.duty[s] = r.duty[s];
         out.maximum_mach[s] = r.maximum_mach[s]; out.minimum_pressure[s] = r.minimum_pressure[s];

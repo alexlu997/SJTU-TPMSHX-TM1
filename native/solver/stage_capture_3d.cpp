@@ -321,8 +321,7 @@ public:
                 evidence.strict_ratios[side * 2] = &s.global_ratio; evidence.strict_ratios[side * 2 + 1] = &s.cell_ratio;
             }
         }
-        const bool temperature_transport = raw->thermal_mode == 0
-            && (shape[2] == 1 || (!resolved.conservative && resolved.force_cell_centered));
+        const bool temperature_transport = raw->thermal_mode == 0;
         if (raw->thermal_mode == 1 || temperature_transport) {
             temperature_ledger = raw->temperature_ledger;
             if (temperature_transport || temperature_ledger.available || temperature_ledger.algorithm) {

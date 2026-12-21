@@ -1,7 +1,7 @@
 """Build and record the locked CoolProp archives, and derive their CI cache key.
 
 The callers supply the lock and the command runner. The cache key covers only
-the CoolProp inputs, so SuperLU and AMGCL changes keep a cached archive valid.
+the CoolProp inputs, so SuperLU changes keep a cached archive valid.
 """
 from __future__ import annotations
 
