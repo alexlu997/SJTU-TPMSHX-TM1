@@ -4,7 +4,7 @@ from typing import Any
 
 import numpy as np
 
-from tm1.cpp_interface._native_result_checks import record_range
+from tm1.physical_models._native_gateway import record_range
 from tm1.data_types.numeric_inputs import reject_boolean
 
 from . import CFD_CAMPAIGN, CFD_SCOPE
@@ -15,7 +15,7 @@ DF_MODES = (CFD_SMOOTH, EXPERIMENTAL)
 
 # Numerical data and campaign provenance have one resource owner.
 from tm1.model_configs.model_parameters import load_preparation_df_parameters
-from tm1.cpp_interface import _native_df
+from tm1.physical_models._native_gateway import _native_df
 
 _PARAMETERS = load_preparation_df_parameters()
 _HX = _PARAMETERS['hx']

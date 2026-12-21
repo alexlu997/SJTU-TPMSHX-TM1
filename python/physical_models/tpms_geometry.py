@@ -1,8 +1,8 @@
 import numpy as np
 
 from tm1.model_configs.model_parameters import load_model_parameters
-from tm1.cpp_interface import _native_geometry, _native_properties
-from tm1.cpp_interface._native_values import TOPOLOGIES, real_array
+from tm1.physical_models._native_gateway import _native_geometry, _native_properties
+from tm1.physical_models._native_gateway import TOPOLOGIES, real_array
 from tm1.data_types.numeric_inputs import reject_boolean
 
 _GEOMETRY_KEYS = ('epsilon', 'epsilon_A', 'epsilon_B', 'A_0', 'D_h')

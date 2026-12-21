@@ -4,7 +4,7 @@ import warnings
 import numpy as np
 
 from tm1.data_types.numeric_inputs import reject_boolean
-from tm1.cpp_interface import _native_df, _native_geometry
+from tm1.physical_models._native_gateway import _native_df, _native_geometry
 
 from tm1.model_configs.model_parameters import (
     CO2_RESOURCE as DATA_PATH, load_co2_coefficients, load_model_parameters)
@@ -28,7 +28,7 @@ def _topology(tpms):
     return coefficients()['topologies'][tpms]
 
 def _observe(tpms, quantity, values, bounds):
-    from tm1.cpp_interface._native_result_checks import record_range
+    from tm1.physical_models._native_gateway import record_range
     if record_range(('nu' if quantity == 'Re' else 'nu_pr', 'co2', tpms), values, bounds,
                     label=f'[CO2 Nu extrap] {tpms}', quantity=quantity, unit='-'):
         return
@@ -43,7 +43,7 @@ def nusselt(tpms, Re, Pr, L_mm, Dh_mm):
     re, pr, cell, dh = np.broadcast_arrays(
         np.asarray(reject_boolean(Re), dtype=float), np.asarray(reject_boolean(Pr), dtype=float),
         np.asarray(reject_boolean(L_mm), dtype=float), np.asarray(reject_boolean(Dh_mm), dtype=float))
-    from tm1.cpp_interface import _native_properties
+    from tm1.physical_models._native_gateway import _native_properties
     prepared, _ = _native_properties.nu_inputs(4, re, pr=pr, cell=cell, diameter=dh)
     _observe(tpms, 'Re', re, RE_RANGE)
     _observe(tpms, 'Pr', pr, coefficients()['bounds']['Pr'])

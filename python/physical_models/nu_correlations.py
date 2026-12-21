@@ -1,9 +1,9 @@
 from __future__ import annotations
 import warnings
 import numpy as np
-from tm1.cpp_interface import _native_properties
-from tm1.cpp_interface._native_result_checks import record_range
-from tm1.cpp_interface._native_values import TOPOLOGY_CODES, geometry_topology
+from tm1.physical_models._native_gateway import _native_properties
+from tm1.physical_models._native_gateway import record_range
+from tm1.physical_models._native_gateway import TOPOLOGY_CODES, geometry_topology
 from tm1.data_types.numeric_inputs import reject_boolean
 from tm1.model_configs.model_parameters import load_model_parameters
 from tm1.run_control.run_warnings import record_warning
@@ -47,7 +47,7 @@ def _warn_sco2_nu(Re_min, Re_max, tpms_type, raw):
 def record_air_nu_scalar_ranges(tpms_type, raw_Re):
     values = np.asarray(reject_boolean(raw_Re), dtype=np.float64).ravel()
     if not values.size: return
-    from tm1.cpp_interface import _native_result_checks
+    from tm1.physical_models._native_gateway import _native_result_checks
     for idx in _native_result_checks.scalar_samples(values, *NU_RE_FIT_RANGE):
         val = float(values[idx])
         _warn_extrap(tpms_type, val, val, val)

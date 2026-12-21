@@ -7,7 +7,7 @@ import numpy as np
 from tm1.data_types.numeric_inputs import reject_boolean
 from tm1.model_configs.model_parameters import fixed_geometry_error
 
-from tm1.cpp_interface import _native_df
+from tm1.physical_models._native_gateway import _native_df
 
 METHOD = "cfd_full_core_3cell_fixed_v2"
 TABLE_PATH = Path(__file__).parent / "_prebuilt" / f"{METHOD}.csv"

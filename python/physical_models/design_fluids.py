@@ -3,7 +3,7 @@ from tm1.run_control.run_warnings import range_context
 
 from tm1.physical_models import fluid_props as _registry
 from tm1.physical_models.fluid_props import Props as Props
-from tm1.cpp_interface import _native_properties
+from tm1.physical_models._native_gateway import _native_properties
 from tm1.physical_models.tpms_calc import nu_from_Re, nu_re_window as nu_re_window
 from tm1.physical_models.nu_correlations import (
     DESIGN_NU_REFERENCE_STATES as DESIGN_NU_REFERENCE_STATES,

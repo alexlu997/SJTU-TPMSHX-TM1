@@ -6,8 +6,8 @@ from tm1.run_control.run_warnings import (
     cache_warning_records, current_warnings, merge_warnings,
 )
 from .tpms_geometry import compute_geometry as _tpms_geom
-from tm1.cpp_interface import inlet_properties
-from tm1.cpp_interface._native_properties import cache_controls
+from tm1.physical_models._native_gateway import inlet_properties
+from tm1.physical_models._native_gateway import cache_controls
 
 # Geometry and property primitives live in tpms_props. Current consumers may
 # also import the explicitly re-exported names from models.tpms_calc.
@@ -63,7 +63,7 @@ def nu_re_window(fluid: str):
 
 def adaptive_grid(L_domain: float, H_domain: float,
                   D_h: float, alpha: float = 0.4) -> tuple:
-    from tm1.cpp_interface._native_grid import adaptive
+    from tm1.physical_models._native_gateway import adaptive
     return adaptive(L_domain, H_domain, D_h, alpha)
 
 # ── Main interface ────────────────────────────────────────────
@@ -157,12 +157,12 @@ def compute(tpms_type: str,
     result = dict(result)
     fluid = fluid_type.strip().lower()
     if df_mode == EXPERIMENTAL and fluid != 'co2':
-        from tm1.cpp_interface._native_df import pressure_gradient
+        from tm1.physical_models._native_gateway import pressure_gradient
         from .df_surrogate.experimental_correction import apply_correction
         K, cF, _ = apply_correction(tpms_type, fluid, L_cell_mm, t_mm, result['K_df'], result['cF_df'], u,
                                     hx_design=True)
         result.update(K_df=K, cF_df=cF, dP_per_L=pressure_gradient(result['rho'], result['mu'], u, K, cF))
-    from tm1.cpp_interface import _native_geometry
+    from tm1.physical_models._native_gateway import _native_geometry
     from .tpms_props import _resolve_chi_s
     eps = result['epsilon']
     material = _native_geometry.material_fields(tpms_type, eps, k_s, chi_s=_resolve_chi_s())
