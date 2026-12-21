@@ -59,6 +59,7 @@ struct ModelHControl2D {
     double temperature_tolerance = .01;
     double step_limit = 1.;
     std::size_t cpu_threads = 1;
+    double energy_ratio_tolerance = 1e-7;
 };
 
 struct ModelHControl3D {
@@ -73,6 +74,7 @@ struct ModelHControl3D {
     double temperature_tolerance = .01;
     double step_limit = 1.;
     std::size_t cpu_threads = 1;
+    double energy_ratio_tolerance = 1e-7;
 };
 
 enum class ModelHPhase { active, completed, cancelled, failed };

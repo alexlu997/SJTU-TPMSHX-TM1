@@ -54,6 +54,9 @@ struct EnthalpyControl {
     std::size_t cpu_threads = 1;
     // Direct component calls retain strict h and relative boundary energy gates.
     bool require_legacy_direct_gates = false;
+    // Advisory intermediate outer passes may keep EosPtTable output without a live
+    // HEOS refresh; final/strict passes always refresh and verify against exact HEOS.
+    bool skip_final_heos_refresh = false;
 };
 
 inline EnthalpyControl full_enthalpy_control(std::size_t dimension,

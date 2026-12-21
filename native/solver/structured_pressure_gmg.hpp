@@ -1,5 +1,6 @@
 #pragma once
 
+#include "simd_kernels.hpp"
 #include "tpmshx/pressure_candidate.hpp"
 #include "tpmshx/thread_pool.hpp"
 
@@ -800,12 +801,7 @@ private:
                             op[p] = dp[p] * xp[p] - cx[p - sx] * xp[p - sx] - cx[p] * xp[p + sx]
                                   - cy[p - sy] * xp[p - sy] - cy[p] * xp[p + sy] - cz[p] * xp[p + 1];
                         }
-                        for (std::size_t k = 1; k + 1 < nz; ++k) {
-                            const std::size_t p = base + k;
-                            op[p] = dp[p] * xp[p] - cx[p - sx] * xp[p - sx] - cx[p] * xp[p + sx]
-                                  - cy[p - sy] * xp[p - sy] - cy[p] * xp[p + sy]
-                                  - cz[p - 1] * xp[p - 1] - cz[p] * xp[p + 1];
-                        }
+                        simd::pressure_spmv_line_f64(base, nz, sx, sy, dp, cx, cy, cz, xp, op);
                         {
                             const std::size_t p = base + nz - 1;
                             op[p] = dp[p] * xp[p] - cx[p - sx] * xp[p - sx] - cx[p] * xp[p + sx]
@@ -916,11 +912,11 @@ private:
                                      + cz[p] * xp[p + 1]) * idp[p];
                             k = 2;
                         }
-                        for (; k + 1 < nz; k += 2) {
-                            const std::size_t p = base + k;
-                            xp[p] = (bp[p] + cx[p - sx] * xp[p - sx] + cx[p] * xp[p + sx]
-                                     + cy[p - sy] * xp[p - sy] + cy[p] * xp[p + sy]
-                                     + cz[p - 1] * xp[p - 1] + cz[p] * xp[p + 1]) * idp[p];
+                        simd::pressure_rb_gs_line_f32(base, k, nz, sx, sy, bp, idp, cx, cy, cz, xp);
+                        if (((nz - 1 - k) & 1U) == 0U && k < nz) {
+                            k = nz - 1;
+                        } else {
+                            k = nz;
                         }
                         if (k == nz - 1) {
                             const std::size_t p = base + k;

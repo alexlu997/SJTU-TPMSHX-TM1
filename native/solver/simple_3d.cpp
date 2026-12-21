@@ -97,7 +97,7 @@ double diffusion_conductance_right(double a,double b,double dl,double dr) {
     return a<=0. || b<=0.?0.:a*b/std::fma(dl,b,dr*a);
 }
 struct Transport { double de,dw,dn,ds,dt,db,fe,fw,fn,fs,ft,fb; };
-struct Equation { double diagonal,rhs,compensation,predictor_diagonal; };
+struct Equation { double diagonal,rhs,compensation,predictor_diagonal,base_diagonal; };
 template <bool UniformEps>
 struct Kernel {
     const GridView& g;const Simple3DMaterialView& m;const Simple3DBoundaryView& b;Simple3DStateView s;
@@ -261,7 +261,7 @@ struct Kernel {
         const double volume=(.5*(g.dx[i-1]+g.dx[i]))*g.dy[j]*g.dz[k];
         const double drag=(speed<1e-10?ml/permeability:std::fma(rl*cf,speed,ml/permeability))*volume;
         const double base=((((((std::max(t.fe,0.)+t.de)+(t.dw+std::max(-t.fw,0.)))+std::max(t.fn,0.))+t.ds)+std::max(-t.fs,0.))+t.dn)+(((t.dt+std::max(t.ft,0.))+t.db)+std::max(-t.fb,0.));
-        Equation e{base+drag,row_rhs(t,i+1<nx?u(i+1,j,k):0.,u(i-1,j,k),j<ny-1?u(i,j+1,k):0.,j>0?u(i,j-1,k):0.,k<nz-1?u(i,j,k+1):0.,k>0?u(i,j,k-1):0.,s.pressure[c(i-1,j,k)]-s.pressure[c(i,j,k)],g.dy[j]*g.dz[k]),0.,0.};
+        Equation e{base+drag,row_rhs(t,i+1<nx?u(i+1,j,k):0.,u(i-1,j,k),j<ny-1?u(i,j+1,k):0.,j>0?u(i,j-1,k):0.,k<nz-1?u(i,j,k+1):0.,k>0?u(i,j,k-1):0.,s.pressure[c(i-1,j,k)]-s.pressure[c(i,j,k)],g.dy[j]*g.dz[k]),0.,0.,base};
         if (sou) {
             e.rhs+=sou_axis(u(std::max(i-2,0),j,k),u(std::max(i-1,0),j,k),u(i,j,k),u(std::min(i+1,nx),j,k),u(std::min(i+2,nx),j,k),
                 i>2,i>1 && i+1<nx,i+2<=nx,i>1,t.fw,t.fe,g.dx,i,true)
@@ -292,7 +292,7 @@ struct Kernel {
         const double volume=g.dx[i]*(.5*(g.dy[j-1]+g.dy[j]))*g.dz[k];
         const double drag=(speed<1e-10?ml/permeability:std::fma(rl*cf,speed,ml/permeability))*volume;
         const double base=(((std::max(t.fe,0.)+t.de)+(t.dw+std::max(-t.fw,0.)))+std::max(t.ft,0.)+std::max(-t.fb,0.))+((((t.dn+std::max(t.fn,0.))+t.ds)+std::max(-t.fs,0.))+t.dt+t.db);
-        Equation e{base+drag,row_rhs_v(t,i<nx-1?v(i+1,j,k):0.,i>0?v(i-1,j,k):0.,v(i,j+1,k),v(i,j-1,k),k<nz-1?v(i,j,k+1):0.,k>0?v(i,j,k-1):0.,s.pressure[c(i,j-1,k)]-s.pressure[c(i,j,k)],g.dx[i]*g.dz[k]),0.,0.};
+        Equation e{base+drag,row_rhs_v(t,i<nx-1?v(i+1,j,k):0.,i>0?v(i-1,j,k):0.,v(i,j+1,k),v(i,j-1,k),k<nz-1?v(i,j,k+1):0.,k>0?v(i,j,k-1):0.,s.pressure[c(i,j-1,k)]-s.pressure[c(i,j,k)],g.dx[i]*g.dz[k]),0.,0.,base};
         if (sou) {
             e.rhs+=sou_axis(v(std::max(i-2,0),j,k),v(std::max(i-1,0),j,k),v(i,j,k),v(std::min(i+1,nx-1),j,k),v(std::min(i+2,nx-1),j,k),
                 i>1,i>0 && i<nx-1,i<nx-2,i>0 && i<nx-1,t.fw,t.fe,g.dx,i,false)
@@ -323,7 +323,7 @@ struct Kernel {
         const double volume=g.dx[i]*g.dy[j]*(.5*(g.dz[k-1]+g.dz[k]));
         const double drag=(speed<1e-10?ml/permeability:std::fma(rl*cf,speed,ml/permeability))*volume;
         const double base=((((std::max(t.fe,0.)+t.de)+(t.dw+std::max(-t.fw,0.)))+t.dn)+(((std::max(t.fn,0.)+t.ds)+std::max(-t.fs,0.))+t.dt))+((std::max(t.ft,0.)+t.db)+std::max(-t.fb,0.));
-        Equation e{base+drag,row_rhs(t,i<nx-1?w(i+1,j,k):0.,i>0?w(i-1,j,k):0.,j<ny-1?w(i,j+1,k):0.,j>0?w(i,j-1,k):0.,w(i,j,k+1),w(i,j,k-1),s.pressure[c(i,j,k-1)]-s.pressure[c(i,j,k)],g.dx[i]*g.dy[j]),0.,0.};
+        Equation e{base+drag,row_rhs(t,i<nx-1?w(i+1,j,k):0.,i>0?w(i-1,j,k):0.,j<ny-1?w(i,j+1,k):0.,j>0?w(i,j-1,k):0.,w(i,j,k+1),w(i,j,k-1),s.pressure[c(i,j,k-1)]-s.pressure[c(i,j,k)],g.dx[i]*g.dy[j]),0.,0.,base};
         if (sou) {
             e.rhs+=sou_axis(w(std::max(i-2,0),j,k),w(std::max(i-1,0),j,k),w(i,j,k),w(std::min(i+1,nx-1),j,k),w(std::min(i+2,nx-1),j,k),
                 i>1,i>0 && i<nx-1,i<nx-2,i>0 && i<nx-1,t.fw,t.fe,g.dx,i,false)
@@ -344,61 +344,76 @@ struct Kernel {
         e.predictor_diagonal=base+(drag+e.compensation);
         return e;
     }
-    static void update(const Equation& e,double area,double alpha,double& velocity,double& d) {
+    static bool update(const Equation& e,double area,double alpha,double& velocity,double& d,bool consistent) {
         const double ap=e.predictor_diagonal;
+        const double inv_alpha=1./alpha;
         double rhs=std::fma(e.compensation,velocity,e.rhs);
-        rhs=std::fma(ap,(velocity*(1.-alpha))*(1./alpha),rhs);
-        velocity=rhs/(ap*(1./alpha));d=area/ap;
+        rhs=std::fma(ap,(velocity*(1.-alpha))*inv_alpha,rhs);
+        velocity=rhs/(ap*inv_alpha);
+        if (consistent) {
+            const double denom=std::max(ap*inv_alpha-e.base_diagonal,0.25*ap);
+            d=area/denom;
+        } else {
+            d=area/ap;
+        }
+        return std::isfinite(velocity) && std::isfinite(d);
     }
     void predict(ArrayView<const unsigned char> open,double alpha,std::size_t sweeps,Simple3DOrdering order,
-                 ThreadPool* pool = nullptr) const {
+                 bool consistent=false,ThreadPool* pool = nullptr) const {
         const int colors=order==Simple3DOrdering::red_black?2:1;
         const bool par = colors == 2 && pool && pool->thread_count() > 1 && static_cast<std::size_t>(nx) * ny * nz >= 8192;
+        int ok = 1;
         for (std::size_t sweep=0;sweep<sweeps;++sweep) for (int color=0;color<colors;++color) {
-            auto run_u = [&](std::size_t i_lo, std::size_t i_hi) {
+            auto run_u = [&](std::size_t i_lo, std::size_t i_hi) -> int {
+                int loc = 1;
                 for (int i=static_cast<int>(i_lo);i<static_cast<int>(i_hi);++i)
                     for (int j=0;j<ny;++j) {
                         const int k0 = colors == 2 ? (((i + j) & 1) == color ? 0 : 1) : 0;
                         const int kstep = colors;
                         for (int k=k0;k<nz;k+=kstep)
-                            update(equation_u(i,j,k,true),g.dy[j]*g.dz[k],alpha,s.u[c(i,j,k)],s.d_u[c(i,j,k)]);
+                            if (!update(equation_u(i,j,k,true),g.dy[j]*g.dz[k],alpha,s.u[c(i,j,k)],s.d_u[c(i,j,k)],consistent)) loc = 0;
                     }
+                return loc;
             };
-            if (par) pool->parallel_for(1, static_cast<std::size_t>(nx), 2, run_u);
-            else run_u(1, static_cast<std::size_t>(nx));
+            ok &= par ? pool->parallel_reduce(1, static_cast<std::size_t>(nx), 2, 1, run_u, [](int a, int b) { return a & b; })
+                      : run_u(1, static_cast<std::size_t>(nx));
         }
         for (int j=0;j<ny;++j) for (int k=0;k<nz;++k) { s.u[c(0,j,k)]=0.;s.u[c(nx,j,k)]=0.; }
         for (std::size_t sweep=0;sweep<sweeps;++sweep) for (int color=0;color<colors;++color) {
-            auto run_v = [&](std::size_t i_lo, std::size_t i_hi) {
+            auto run_v = [&](std::size_t i_lo, std::size_t i_hi) -> int {
+                int loc = 1;
                 for (int i=static_cast<int>(i_lo);i<static_cast<int>(i_hi);++i)
                     for (int j=1;j<ny;++j) {
                         const int k0 = colors == 2 ? (((i + j) & 1) == color ? 0 : 1) : 0;
                         const int kstep = colors;
                         for (int k=k0;k<nz;k+=kstep)
-                            update(equation_v(i,j,k,true),g.dx[i]*g.dz[k],alpha,s.v[vi(i,j,k)],s.d_v[vi(i,j,k)]);
+                            if (!update(equation_v(i,j,k,true),g.dx[i]*g.dz[k],alpha,s.v[vi(i,j,k)],s.d_v[vi(i,j,k)],consistent)) loc = 0;
                     }
+                return loc;
             };
-            if (par) pool->parallel_for(0, static_cast<std::size_t>(nx), 2, run_v);
-            else run_v(0, static_cast<std::size_t>(nx));
+            ok &= par ? pool->parallel_reduce(0, static_cast<std::size_t>(nx), 2, 1, run_v, [](int a, int b) { return a & b; })
+                      : run_v(0, static_cast<std::size_t>(nx));
         }
         // Python applies this boundary between the v and w sweeps.
-        if (!finite(s.u,pool)||!finite(s.v,pool)||!finite(s.d_u,pool)||!finite(s.d_v,pool)) throw std::domain_error("nonfinite SIMPLE momentum arithmetic");
+        if (!ok) throw std::domain_error("nonfinite SIMPLE momentum arithmetic");
         apply_simple_y_boundary(3,g,{read(s.inlet_velocity),{},open},mutable_velocities(s),read(s.density),m.epsilon);
         for (std::size_t sweep=0;sweep<sweeps;++sweep) for (int color=0;color<colors;++color) {
-            auto run_w = [&](std::size_t i_lo, std::size_t i_hi) {
+            auto run_w = [&](std::size_t i_lo, std::size_t i_hi) -> int {
+                int loc = 1;
                 for (int i=static_cast<int>(i_lo);i<static_cast<int>(i_hi);++i)
                     for (int j=0;j<ny;++j) {
                         const int k0 = colors == 2 ? (((i + j + 1) & 1) == color ? 1 : 2) : 1;
                         const int kstep = colors;
                         for (int k=k0;k<nz;k+=kstep)
-                            update(equation_w(i,j,k,true),g.dx[i]*g.dy[j],alpha,s.w[wi(i,j,k)],s.d_w[wi(i,j,k)]);
+                            if (!update(equation_w(i,j,k,true),g.dx[i]*g.dy[j],alpha,s.w[wi(i,j,k)],s.d_w[wi(i,j,k)],consistent)) loc = 0;
                     }
+                return loc;
             };
-            if (par) pool->parallel_for(0, static_cast<std::size_t>(nx), 2, run_w);
-            else run_w(0, static_cast<std::size_t>(nx));
+            ok &= par ? pool->parallel_reduce(0, static_cast<std::size_t>(nx), 2, 1, run_w, [](int a, int b) { return a & b; })
+                      : run_w(0, static_cast<std::size_t>(nx));
         }
         for (int i=0;i<nx;++i) for (int j=0;j<ny;++j) { s.w[wi(i,j,0)]=0.;s.w[wi(i,j,nz)]=0.; }
-        if (!finite(s.w,pool)||!finite(s.d_w,pool)) throw std::domain_error("nonfinite SIMPLE momentum arithmetic");
+        if (!ok) throw std::domain_error("nonfinite SIMPLE momentum arithmetic");
     }
     SimpleMomentumResidual residual(ThreadPool* pool = nullptr) const {
         struct Acc { std::array<double,3> num{}, den{}; };
@@ -439,9 +454,9 @@ bool is_uniform_eps(ArrayView<const double> eps) {
 }
 void run_predict(const GridView& g,const Simple3DMaterialView& m,const Simple3DBoundaryView& b,
                  Simple3DStateView s,bool sou,bool uniform_eps,ArrayView<const unsigned char> open,
-                 double alpha,std::size_t sweeps,Simple3DOrdering order,ThreadPool* pool=nullptr) {
-    if (uniform_eps) Kernel<true>(g,m,b,s,sou).predict(open,alpha,sweeps,order,pool);
-    else Kernel<false>(g,m,b,s,sou).predict(open,alpha,sweeps,order,pool);
+                 double alpha,std::size_t sweeps,Simple3DOrdering order,bool consistent=false,ThreadPool* pool=nullptr) {
+    if (uniform_eps) Kernel<true>(g,m,b,s,sou).predict(open,alpha,sweeps,order,consistent,pool);
+    else Kernel<false>(g,m,b,s,sou).predict(open,alpha,sweeps,order,consistent,pool);
 }
 SimpleMomentumResidual run_residual(const GridView& g,const Simple3DMaterialView& m,
                                     const Simple3DBoundaryView& b,Simple3DStateView s,
@@ -721,14 +736,18 @@ bool Simple3DSolver::Impl::step() {
     if (control.cancel&&control.cancel(control.context)) { result.stop=SimpleStop::cancelled;result.converged=false;return true; }
     result.iterations=it;impl.charged_iterations=it;
     if (!impl.rho_eps_ready) { impl.rho_eps(impl.old_rho_eps,m,s); impl.rho_eps_ready=true; }
-    try { run_predict(g,m,b,s,control.second_order_upwind,ueps,impl.opening(),control.alpha_velocity,control.inner_sweeps,control.ordering,&impl.pool); }
+    try { run_predict(g,m,b,s,control.second_order_upwind,ueps,impl.opening(),control.alpha_velocity,control.inner_sweeps,control.ordering,control.consistent_pressure_coupling,&impl.pool); }
     catch (const std::domain_error&) { nonfinite_result(result);return true; }
     PressureControl linear;linear.dimension=3;
     linear.nx=g.nx;linear.ny=g.ny;linear.nz=g.nz;
     linear.cpu_threads=std::max<std::size_t>(1,control.cpu_threads);
     linear.external_pool=&impl.pool;
+    const double last_legacy = impl.history.legacy.empty() ? 1. : impl.history.legacy.back();
     linear.relative_tolerance=control.adaptive_pressure_tolerance
-        ?std::clamp(.05*(impl.history.legacy.empty()?1.:impl.history.legacy.back()),1e-7,1e-3):1e-5;
+        ?(control.consistent_pressure_coupling
+            ? std::clamp(.15*last_legacy,1e-6,2e-2)
+            : std::clamp(.05*last_legacy,1e-7,1e-3))
+        :1e-5;
     linear.force_rebuild=it%control.pressure_rebuild_every==0;
     linear.diagonal_drift_threshold=control.pressure_diagonal_drift;
     bool solved_structured=false;
