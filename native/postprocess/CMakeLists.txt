@@ -16,6 +16,7 @@ add_library(tpmshx_result STATIC
     "${TPMSHX_ROOT}/native/postprocess/result_metrics.cpp"
     "${TPMSHX_ROOT}/native/postprocess/result_balance.cpp"
     "${TPMSHX_ROOT}/native/postprocess/result_checks.cpp"
+    "${TPMSHX_ROOT}/native/postprocess/result_stage_metrics.cpp"
     "${TPMSHX_ROOT}/native/postprocess/result_stage.cpp")
 target_include_directories(tpmshx_result PUBLIC "${TPMSHX_ROOT}/native/include")
 target_compile_features(tpmshx_result PUBLIC cxx_std_17)

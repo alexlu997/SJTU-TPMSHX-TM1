@@ -15,7 +15,7 @@ They do not call the native formulas that they check.
 
 ## Scalar inlet-property combination
 
-`native/preprocess/preparation_case.cpp::inlet_property_values` owns the scalar sequence for standalone queries and complete preparation.
+`native/preprocess/preparation_case_common.cpp::inlet_property_values` owns the scalar sequence for standalone queries and complete preparation.
 It calls the existing property, Re/Pr, Nu, surface-transfer, fixed DF, pressure-gradient and pore-conductivity implementations.
 All real scalar inputs normalize to `float64` before native evaluation.
 It keeps operation order, floating-point events and source range records.
@@ -32,7 +32,7 @@ No physical model, coefficient source or external numerical dependency is added.
 
 ## Spatial flow stages
 
-`native/preprocess/preparation_case.cpp` owns raw spatial capacity, resolution and complete fixed-flow preparation.
+`native/preprocess/preparation_case_zoned_2d.cpp` owns raw spatial capacity, resolution and complete fixed-flow preparation.
 `spatial_inlet_prefix` and `finish_spatial_inlet` use the existing zone/sigmoid geometry and port cores before any speed-dependent closure.
 `prepare_capacities` and `resolve_speeds` reuse `native/preprocess/preparation_flow.cpp` for capacity and target arithmetic.
 Final preparation keeps the physical grid, spatial geometry and per-call cache, with the original requested-grid observations.
@@ -59,7 +59,7 @@ Existing uniform and spatial preparation contracts stay unchanged. No physical m
 
 ## 3D preparation
 
-The separate `prepare_case_3d` sequence in [preparation_case.cpp](preparation_case.cpp)
+The separate `prepare_case_3d` sequence in [preparation_case_3d.cpp](preparation_case_3d.cpp)
 uses the existing grid, geometry, property and DF cores.
 It retains the production 3D physical `(x,y,z)` order, six axis maps,
 typed port arithmetic and the resolved cell cap.
