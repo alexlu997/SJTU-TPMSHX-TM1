@@ -74,13 +74,6 @@ def pressure_gradient(rho, mu, u, permeability, inertial):
     status, message, failure, events = _module().df_pressure_gradient(*buffers, output)
     _pressure_failure(status, message, failure)
     return _properties._restore(output, events, shape)
-def compressible_slice_step(inv_k, eff_cf, mass_flux, temperature, inlet_pressure, viscosity, slice_length, *, strict=False):
-    packed = [real_scalar(v, name=n, allow_nonfinite=True) for n, v in (
-        ('inv_k', inv_k), ('eff_cf', eff_cf), ('mass_flux', mass_flux), ('temperature', temperature),
-        ('inlet_pressure', inlet_pressure), ('viscosity', viscosity), ('slice_length', slice_length))]
-    status, message, fp_failure, payload = _module().df_compressible_slice_step(*packed, bool(strict))
-    _pressure_failure(status, message, fp_failure)
-    return _unpack_compressible(payload, packed[4], strict)
 def gyroid_air_hx_sf(lengths, walls):
     lengths, _, l_flat, t_flat = _matching_fields(lengths, walls, 'Gyroid air HX scale fields must have matching extents')
     output = np.empty(lengths.shape, dtype=np.float64)
