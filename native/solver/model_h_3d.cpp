@@ -380,8 +380,8 @@ struct ModelHRun3D::Impl {
     }
 
     bool physical_gates_satisfied(const PhysicalHeatLedger& ledger, double ratio) const {
-        if (!ledger.boundary_complete || !std::isfinite(ratio) || ratio > 1e-7) return false;
-        if (control.strict_energy_balance || result.has_sources) return true;
+        if (!ledger.boundary_complete || !std::isfinite(ratio) || ratio > control.energy_ratio_tolerance) return false;
+        if (control.strict_energy_balance || result.has_sources || control.energy_ratio_tolerance > 1e-7) return true;
         return build_audit_3d(*mesh_, side_a_, side_b_, t, ledger).passed;
     }
 
@@ -611,8 +611,8 @@ struct ModelHRun3D::Impl {
                 && (current - previous).cwiseAbs().maxCoeff() < control.temperature_tolerance) {
                 const double ratio = energy_balance_error(next_ledger) / energy_scale(grid, a.hv, b.hv, t);
                 result.energy_error_ratio = ratio;
-                const bool phys_ok = next_ledger.boundary_complete && std::isfinite(ratio) && ratio <= 1e-7;
-                if (control.strict_energy_balance) {
+                const bool phys_ok = next_ledger.boundary_complete && std::isfinite(ratio) && ratio <= control.energy_ratio_tolerance;
+                if (control.strict_energy_balance || control.energy_ratio_tolerance > 1e-7) {
                     result.finishing_checks.push_back({result.iterations, {}, phys_ok, ratio});
                     if (phys_ok) {
                         result.stop = TemperatureStop::converged;

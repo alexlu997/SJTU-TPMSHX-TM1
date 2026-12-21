@@ -466,6 +466,7 @@ void bootstrap(const Full3DSide& a,const Full3DFlowState& geometry, Full3DFlowSt
         controls.adaptive_pressure_tolerance=parent.adaptive_pressure_tolerance;controls.cancel=parent.cancel;controls.context=parent.context;
         controls.ordering=count>=16384?Simple3DOrdering::red_black:Simple3DOrdering::natural;
         controls.cpu_threads=parent.cpu_threads;
+        controls.consistent_pressure_coupling=parent.consistent_pressure_coupling;
         if(controls.ideal_gas && controls.massflux_inlet)coarse.capture_massflux_target(view(c.fixed_inlet_massflux));
         trace.levels[level_index].child_selected=count>bootstrap_auto_cell_threshold;
         if(count>bootstrap_auto_cell_threshold)bootstrap(a,c,c,coarse,controls,bootstrap_recursive_iterations,trace,depth+1);
@@ -758,6 +759,16 @@ Simple3DControl FlowRun::call_control(std::size_t s, std::size_t cap, const Full
     c.pressure_reference_absolute=state.pressure_reference;
     c.cancel=control.cancel;
     c.context=control.context;
+    const auto& g=input.geometry.grid;
+    const std::size_t n=g.nx*g.ny*g.nz;
+    if (n >= 8192 && !c.second_order_upwind) {
+        c.consistent_pressure_coupling = true;
+        if (c.alpha_velocity == 0.5 && c.alpha_pressure == 0.2) {
+            c.alpha_velocity = 0.7;
+            c.alpha_pressure = 0.8;
+            c.alpha_density = 0.45;
+        }
+    }
     const std::size_t total_threads = std::max<std::size_t>(1, control.enthalpy.cpu_threads);
     c.cpu_threads = (input.solve_b && !sequential_large_flow())
         ? std::max<std::size_t>(1, total_threads / 2)
@@ -858,12 +869,26 @@ void FlowRun::prepare(std::size_t s, std::size_t outer, const std::optional<Pres
         const std::size_t lanes=std::min<std::size_t>(control.enthalpy.cpu_threads,16);
         std::vector<std::exception_ptr> errors(lanes);
         ThreadPool pool(lanes);
+        double t_min=next_temperature[0], t_max=next_temperature[0];
+        double p_min=flow.pressure_reference+geometry.pressure[0], p_max=p_min;
+        for(std::size_t p=1;p<rho_new.size();++p) {
+            t_min=std::min(t_min,next_temperature[p]);
+            t_max=std::max(t_max,next_temperature[p]);
+            const double ap=flow.pressure_reference+geometry.pressure[p];
+            p_min=std::min(p_min,ap);
+            p_max=std::max(p_max,ap);
+        }
+        EosPtTable tbl;
+        const bool have_tbl=tbl.build_transport(a.fluid,t_min,t_max,p_min,p_max,pool,513,9);
         pool.parallel_for_chunks(0,rho_new.size(),1024,[&](std::size_t lo,std::size_t hi,std::size_t lane) {
             try {
                 PropertyEvaluator local;
                 for(std::size_t p=lo;p<hi;++p) {
                     const double absolute=flow.pressure_reference+geometry.pressure[p];
-                    const auto property=local.transport(a.fluid,next_temperature[p],absolute);
+                    FluidProperties property{};
+                    if(!have_tbl || !tbl.lookup_transport(next_temperature[p],absolute,property)) {
+                        property=local.transport(a.fluid,next_temperature[p],absolute);
+                    }
                     rho_new[p]=property.rho;
                     mu_new[p]=property.mu;
                 }
@@ -892,9 +917,19 @@ void FlowRun::prepare(std::size_t s, std::size_t outer, const std::optional<Pres
         flow.temperature=next_temperature;
         if(air) flow.viscosity=mu_new;
     }
+    double prop_relax = outer ? .6 : 1.;
+    if (outer >= 1 && rho_new.size() >= 8192) {
+        prop_relax = .75;
+        if (outer >= 2 && !result.outer.empty()) {
+            const auto& dt = result.outer.back().temperature_change;
+            const double max_dt = std::max({dt[0], dt[1], dt[2]});
+            if (std::isfinite(max_dt) && max_dt < 2.0) prop_relax = 1.0;
+        }
+    }
+    const double keep_relax = 1. - prop_relax;
     for(std::size_t p=0;p<rho_new.size();++p) {
-        flow.density[p]=outer ? .6*rho_new[p]+.4*flow.density[p]:rho_new[p];
-        flow.viscosity[p]=outer ? .6*mu_new[p]+.4*flow.viscosity[p]:mu_new[p];
+        flow.density[p]=prop_relax*rho_new[p]+keep_relax*flow.density[p];
+        flow.viscosity[p]=prop_relax*mu_new[p]+keep_relax*flow.viscosity[p];
     }
     for(std::size_t p=0;p<flow.viscosity.size();++p) flow.effective_viscosity[p]=flow.viscosity[p]/geometry.epsilon[p];
     const auto sg=grid(geometry);
@@ -991,6 +1026,26 @@ struct ThermalRun {
     std::array<std::array<Values,2>,2> planar_mass;
     std::array<Values,2> planar_capacity;
     double unit_depth=1.;
+    bool last_thermal_was_strict=true;
+    bool use_relaxed_intermediate_thermal(std::size_t outer, double& prev_max_dt) const {
+        prev_max_dt = std::numeric_limits<double>::infinity();
+        const auto& g = input.geometry.grid;
+        const std::size_t n = g.nx * g.ny * g.nz;
+        if (n < 16384 || g.nz <= 1 || control.max_outer <= 1 || outer + 1 >= control.max_outer) return false;
+        if (control.model_h_iterations.active()) return false;
+        if (outer == 0) return true;
+        // Outer 0 records temperature_change = 0 (no prior outer iterate); outer 1 solves
+        // on the first non-isothermal flow update, so relax it when at least one later
+        // strict outer remains (outer + 1 < max_outer already guaranteed above).
+        if (outer == 1) {
+            prev_max_dt = 10.0;
+            return true;
+        }
+        if (result.outer.empty()) return false;
+        const auto& dt = result.outer.back().temperature_change;
+        prev_max_dt = std::max({dt[0], dt[1], dt[2]});
+        return std::isfinite(prev_max_dt) && prev_max_dt > 1.0;
+    }
     const Full3DSide& side(std::size_t s) const { return s?input.b:input.a; }
     ArrayView<const double> epsilon(std::size_t s) const { return s?input.geometry.epsilon_b:input.geometry.epsilon_a; }
     bool active(std::size_t s) const { return !s || input.solve_b; }
@@ -1351,6 +1406,7 @@ void warm_start_model_h_coarse(const Full3DInput& input, const Full3DControl& co
             mc.max_iterations = have_prev ? 18 : 25;
             mc.q_relative_tolerance = 1e-3;
             mc.temperature_tolerance = have_prev ? 2e-2 : 1e-2;
+            mc.energy_ratio_tolerance = 1e-3;
             mc.warm_start = true;
             mc.cancel = control.cancel;
             mc.context = control.context;
@@ -1539,6 +1595,7 @@ void warm_start_true_h_coarse(const Full3DInput& input, const Full3DControl& con
             cc.temperature_update_tolerance = have_prev ? 2e-2 : 1e-2;
             cc.coupled_energy_tolerance = 1e-4;
             cc.equation_energy_tolerance = 1e-4;
+            cc.skip_final_heos_refresh = true;
             const EnthalpySideView ca{
                 input.a.fluid, input.a.inlet_temperature, input.a.inlet_pressure, view(cpres[0]),
                 view(ceps[0]), view(chv[0]), view(cmass[0][0]), view(cmass[0][1]), view(cmass[0][2]),
@@ -1670,6 +1727,20 @@ void ThermalRun::start(const Full3DThermalRunState* saved) {
         mc.step_limit=run.startup_alpha_max;
         const auto settings=model_h_common::apply_iteration_tolerances(mc,control.model_h_iterations,total);
         if(!saved)run.record.model_h_iterations.push_back(settings);
+        double prev_dt=0.;
+        const bool relaxed=!saved && use_relaxed_intermediate_thermal(run.record.outer_index, prev_dt);
+        last_thermal_was_strict=!relaxed;
+        if (relaxed) {
+            if (run.record.outer_index == 0) {
+                mc.temperature_tolerance = 5e-2;
+                mc.q_relative_tolerance = 2e-3;
+                mc.energy_ratio_tolerance = 5e-4;
+            } else {
+                mc.temperature_tolerance = std::clamp(5e-3 * prev_dt, 1e-3, 2e-2);
+                mc.q_relative_tolerance = 5e-4;
+                mc.energy_ratio_tolerance = 1e-4;
+            }
+        }
         const double cp_a=(mode==Full3DThermalMode::model_h || control.variable_rho_cp) ? 0. : properties.inlet[0].cp;
         const double cp_b=(mode==Full3DThermalMode::model_h || control.variable_rho_cp) ? 0. : properties.inlet[1].cp;
         const ModelHFluid3D a{input.a.fluid,view(conductivity[0]),view(hv[0]),view(e.mass[0][0]),view(e.mass[0][1]),view(e.mass[0][2]),ba,input.sources[0],cp_a};
@@ -1711,6 +1782,25 @@ void ThermalRun::start_enthalpy(const EnthalpyRunState* saved) {
     }
     auto c=control.enthalpy;c.cancel=control.cancel;c.context=control.context;
     c.reference_independent_update=true;
+    double prev_dt=0.;
+    const bool relaxed=!saved && use_relaxed_intermediate_thermal(run.record.outer_index, prev_dt);
+    last_thermal_was_strict=!relaxed;
+    if (relaxed) {
+        c.skip_final_heos_refresh = true;
+        if (run.record.outer_index == 0) {
+            c.temperature_update_tolerance = std::max(c.temperature_update_tolerance, 5e-2);
+            c.update_tolerance = std::max(c.update_tolerance, 1e-3);
+            c.coupled_energy_tolerance = 2e-3;
+            c.equation_energy_tolerance = 5e-4;
+        } else {
+            c.temperature_update_tolerance = std::max(c.temperature_update_tolerance,
+                                                      std::clamp(5e-3 * prev_dt, 5e-4, 2e-2));
+            c.update_tolerance = std::max(c.update_tolerance,
+                                          std::clamp(1e-4 * prev_dt, 1e-5, 5e-4));
+            c.coupled_energy_tolerance = 5e-4;
+            c.equation_energy_tolerance = 1e-4;
+        }
+    }
     const EnthalpySideView a{input.a.fluid,input.a.inlet_temperature,input.a.inlet_pressure,view(e.pressure[0]),epsilon(0),view(hv[0]),view(e.mass[0][0]),view(e.mass[0][1]),view(e.mass[0][2]),input.a.direction,
         physics[0].energy,physics[0].conductivity,
         physics[0].conductivity==ConductivitySource::local_eos?ArrayView<const double>{}:view(e.conductivity[0])};
@@ -2467,7 +2557,7 @@ Full3DPhase Full3DRun::advance_step(bool drain_flow, bool allow_checkpoint_pair,
                 input.solve_b?inlet_state(input.b,runtime.result.flow[1]):std::nullopt};
             const bool pressure_ok=std::all_of(record.inlet_pressure.begin(),record.inlet_pressure.end(),
                 [](const auto& p){return !p || p->passed;});
-            record.coupling_converged=temperature_ok && pressure_ok;
+            record.coupling_converged=temperature_ok && pressure_ok && runtime.thermal.last_thermal_was_strict;
             runtime.result.outer.push_back(record);
             if(record.coupling_converged && record.thermal_converged) {
                 runtime.result.outer_ok=true;runtime.result.stop=Full3DStop::converged;

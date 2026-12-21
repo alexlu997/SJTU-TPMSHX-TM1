@@ -151,11 +151,12 @@ inline double arnoldi_project(const Eigen::MatrixXd& V, int cols, Eigen::VectorX
     const std::size_t threads = pool->thread_count();
     const std::size_t chunks = std::min<std::size_t>(threads, std::max<std::size_t>(1, n_sz / 4096));
     std::vector<double> partial(chunks * static_cast<std::size_t>(cols), 0.);
+    const double* Vp = V.data();
+    const std::size_t col_stride = static_cast<std::size_t>(V.outerStride());
+    const double* wp = w.data();
     pool->parallel_for_chunks(0, n_sz, 4096, [&](std::size_t lo, std::size_t hi, std::size_t cidx) {
-        const Eigen::Index len = static_cast<Eigen::Index>(hi - lo);
-        const Eigen::Index off = static_cast<Eigen::Index>(lo);
-        Eigen::Map<Eigen::VectorXd> dst(partial.data() + cidx * static_cast<std::size_t>(cols), cols);
-        dst.noalias() = V.block(off, 0, len, cols).transpose() * w.segment(off, len);
+        simd::arnoldi_dots_f64_range(Vp, col_stride, wp, cols, lo, hi,
+                                     partial.data() + cidx * static_cast<std::size_t>(cols));
     });
     h_out.head(cols).setZero();
     for (std::size_t c = 0; c < chunks; ++c) {
@@ -165,14 +166,12 @@ inline double arnoldi_project(const Eigen::MatrixXd& V, int cols, Eigen::VectorX
     if (!h_out.head(cols).allFinite()) {
         throw std::domain_error("nonfinite coupled model-h Arnoldi dot product");
     }
+    const double* hp = h_out.data();
+    double* wm = w.data();
     const double sq = pool->parallel_reduce(
         0, n_sz, 4096, 0.,
         [&](std::size_t lo, std::size_t hi) {
-            const Eigen::Index len = static_cast<Eigen::Index>(hi - lo);
-            const Eigen::Index off = static_cast<Eigen::Index>(lo);
-            auto seg = w.segment(off, len);
-            seg.noalias() -= V.block(off, 0, len, cols) * h_out.head(cols);
-            return seg.squaredNorm();
+            return simd::arnoldi_axpy_sqnorm_f64_range(Vp, col_stride, hp, cols, lo, hi, wm);
         },
         [](double a, double b) { return a + b; });
     if (std::isfinite(sq) && sq > 0.) {
@@ -280,12 +279,14 @@ inline void fast_add(double* dst, const double* a, const double* b,
 // matrices on every Newton step for large 3D grids.
 struct GmresWorkspace {
     Eigen::MatrixXd V;
+    Eigen::MatrixXd Z;
     Eigen::MatrixXd H;
     Eigen::VectorXd cs, sn, g, h_tmp, h_corr, y_vec;
     Eigen::VectorXd r, z, w, trial_delta, ax, next_r;
 
-    void ensure(Eigen::Index n, int m) {
+    void ensure(Eigen::Index n, int m, bool need_z = false) {
         if (V.rows() != n || V.cols() != m + 1) V.resize(n, m + 1);
+        if (need_z && (Z.rows() != n || Z.cols() != m)) Z.resize(n, m);
         if (H.rows() != m + 1 || H.cols() != m) H.resize(m + 1, m);
         if (cs.size() != m) cs.resize(m);
         if (sn.size() != m) sn.resize(m);
@@ -335,6 +336,7 @@ GmresStepOutcome solve_coupled_gmres(
     ws.ensure(n, m);
 
     Eigen::MatrixXd& V = ws.V;
+    Eigen::MatrixXd& Z = ws.Z;
     Eigen::MatrixXd& H = ws.H;
     Eigen::VectorXd& cs = ws.cs;
     Eigen::VectorXd& sn = ws.sn;
@@ -373,6 +375,7 @@ GmresStepOutcome solve_coupled_gmres(
         return true;
     };
 
+    bool use_fgmres = false;
     while (total_steps < policy.max_krylov) {
         if (is_cancelled()) throw CancelledSignal{};
 
@@ -407,6 +410,17 @@ GmresStepOutcome solve_coupled_gmres(
             if (!fast_all_finite(z.data(), n_sz, pool)) {
                 // Non-finite preconditioner back-substitution always fails at once.
                 throw std::domain_error("nonfinite coupled model-h preconditioner solve");
+            }
+            if (use_fgmres) {
+                if (pool && pool->thread_count() > 1 && n >= 32768) {
+                    double* zk = Z.col(k).data();
+                    const double* zp = z.data();
+                    pool->parallel_for(0, n_sz, 8192, [&](std::size_t lo, std::size_t hi) {
+                        std::copy_n(zp + lo, hi - lo, zk + lo);
+                    });
+                } else {
+                    Z.col(k) = z;
+                }
             }
             apply_a(z, w);
 
@@ -521,22 +535,39 @@ GmresStepOutcome solve_coupled_gmres(
                 diag_ctx, total_steps, policy.max_krylov, r_norm / rhs_norm, policy.true_residual_limit));
         }
 
-        // Accumulate V(:, 0:k) * y and apply single right preconditioner inverse per cycle.
-        if (pool && pool->thread_count() > 1 && n >= 16384) {
-            pool->parallel_for(0, static_cast<std::size_t>(n), 4096, [&](std::size_t lo, std::size_t hi) {
-                const Eigen::Index len = static_cast<Eigen::Index>(hi - lo);
-                const Eigen::Index off = static_cast<Eigen::Index>(lo);
-                w.segment(off, len).noalias() = V.block(off, 0, len, k) * y_vec.head(k);
-            });
+        // Standard right-preconditioned GMRES update (zero Z storage overhead),
+        // or Flexible GMRES update z = Z(:, 0:k) * y when mixed-precision
+        // preconditioner nonlinearity caused a right-GMRES stagnation retry.
+        if (use_fgmres) {
+            if (pool && pool->thread_count() > 1 && n >= 16384) {
+                pool->parallel_for(0, static_cast<std::size_t>(n), 4096, [&](std::size_t lo, std::size_t hi) {
+                    const Eigen::Index len = static_cast<Eigen::Index>(hi - lo);
+                    const Eigen::Index off = static_cast<Eigen::Index>(lo);
+                    z.segment(off, len).noalias() = Z.block(off, 0, len, k) * y_vec.head(k);
+                });
+            } else {
+                z.noalias() = Z.leftCols(k) * y_vec.head(k);
+            }
+            if (!fast_all_finite(z.data(), n_sz, pool)) {
+                throw std::domain_error("nonfinite coupled model-h Krylov combination");
+            }
         } else {
-            w.noalias() = V.leftCols(k) * y_vec.head(k);
-        }
-        if (!fast_all_finite(w.data(), n_sz, pool)) {
-            throw std::domain_error("nonfinite coupled model-h Krylov combination");
-        }
-        apply_precond(w, z);
-        if (!fast_all_finite(z.data(), n_sz, pool)) {
-            throw std::domain_error("nonfinite coupled model-h preconditioner update");
+            if (pool && pool->thread_count() > 1 && n >= 16384) {
+                pool->parallel_for(0, static_cast<std::size_t>(n), 4096, [&](std::size_t lo, std::size_t hi) {
+                    const Eigen::Index len = static_cast<Eigen::Index>(hi - lo);
+                    const Eigen::Index off = static_cast<Eigen::Index>(lo);
+                    w.segment(off, len).noalias() = V.block(off, 0, len, k) * y_vec.head(k);
+                });
+            } else {
+                w.noalias() = V.leftCols(k) * y_vec.head(k);
+            }
+            if (!fast_all_finite(w.data(), n_sz, pool)) {
+                throw std::domain_error("nonfinite coupled model-h Krylov combination");
+            }
+            apply_precond(w, z);
+            if (!fast_all_finite(z.data(), n_sz, pool)) {
+                throw std::domain_error("nonfinite coupled model-h preconditioner update");
+            }
         }
 
         fast_add(trial_delta.data(), out.delta.data(), z.data(), n_sz, pool);
@@ -567,6 +598,13 @@ GmresStepOutcome solve_coupled_gmres(
         // Check true-residual progress (strict decrease on the original system).
         if (next_norm >= r_norm) {
             if (total_steps < policy.max_krylov && try_rebuild(4)) {
+                continue;
+            }
+            // If mixed-precision preconditioner broke right-GMRES linearity on a
+            // high-condition-number cycle, switch lazily to exact float64 FGMRES.
+            if (!use_fgmres && total_steps < policy.max_krylov) {
+                use_fgmres = true;
+                ws.ensure(n, m, true);
                 continue;
             }
             throw std::domain_error(format_gmres_error(
@@ -1830,6 +1868,9 @@ public:
             factor_reused = false;
         }
 
+        if (use_block_gmg_) {
+            block_gmg_.prepare_sou_f32(active_sou_, pool_);
+        }
         scaled_buf_.resize(dof_);
         auto apply_a = [&](const Eigen::VectorXd& x, Eigen::VectorXd& out) {
             if (pool_.thread_count() > 1 && dof_ >= 16384) {
@@ -1841,14 +1882,7 @@ public:
                 double* op = out.data();
                 pool_.parallel_for(0, static_cast<std::size_t>(dof_), 2048,
                     [&](std::size_t r_lo, std::size_t r_hi) {
-                        for (std::size_t row = r_lo; row < r_hi; ++row) {
-                            double acc = 0.;
-                            const int begin = outer[row], end = outer[row + 1];
-                            for (int idx = begin; idx < end; ++idx) {
-                                acc += vals[idx] * xp[inner[idx]];
-                            }
-                            op[row] = acc;
-                        }
+                        simd::csr_spmv_f64_range(outer, inner, vals, xp, op, r_lo, r_hi);
                     });
             } else {
                 out.noalias() = active_sou_ * x;
@@ -1983,6 +2017,9 @@ public:
                            const GmresPolicy& policy, bool factor_reused,
                            RebuildFn&& rebuild_fn, CancelFn&& is_cancelled,
                            const GmresDiagnosticContext& diag, ThreadPool& pool) {
+        if (use_block_gmg_) {
+            block_gmg_.prepare_sou_f32(jacobian, pool);
+        }
         const int dof = static_cast<int>(jacobian.rows());
         scaled_buf_.resize(dof);
         auto apply_a = [&](const Eigen::VectorXd& x, Eigen::VectorXd& out) {
@@ -1995,11 +2032,7 @@ public:
                 double* op = out.data();
                 pool.parallel_for(0, static_cast<std::size_t>(dof), 2048,
                     [&](std::size_t r_lo, std::size_t r_hi) {
-                        for (std::size_t row = r_lo; row < r_hi; ++row) {
-                            double acc = 0.;
-                            for (int idx = outer[row]; idx < outer[row + 1]; ++idx) acc += vals[idx] * xp[inner[idx]];
-                            op[row] = acc;
-                        }
+                        simd::csr_spmv_f64_range(outer, inner, vals, xp, op, r_lo, r_hi);
                     });
             } else {
                 out.noalias() = jacobian * x;

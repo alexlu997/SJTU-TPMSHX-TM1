@@ -38,6 +38,7 @@ struct Simple3DControl {
     void (*progress)(void*, std::size_t iteration, double legacy_residual) = nullptr;
     void* context = nullptr;
     std::size_t cpu_threads = 1;
+    bool consistent_pressure_coupling = false;
 };
 
 struct Simple3DResult {

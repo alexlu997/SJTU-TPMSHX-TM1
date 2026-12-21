@@ -285,6 +285,7 @@ struct EnthalpyRun::Impl {
     // Per-run adaptive (T, P) Cubic-Hermite cache for fast sCO2/CO2 iterations,
     // always verified/polished against exact HEOS before convergence or exit.
     std::array<EosPtTable, 2> pt_table_;
+    std::array<double, 2> water_safe_t_max_{0., 0.};
     bool using_pt_table_ = false;
     // Persistent line-search trial scratch buffers to avoid O(n) OS page faults per Newton step.
     std::vector<double> tr_ta_, tr_tb_, tr_ts_, tr_ha_, tr_hb_, tr_cra_, tr_crb_, tr_crs_;
@@ -430,11 +431,40 @@ struct EnthalpyRun::Impl {
     }
     void prepare_pt_tables() {
         using_pt_table_ = false;
+        water_safe_t_max_ = {0., 0.};
         for (auto& tbl : pt_table_) tbl.clear();
+        const std::array<const EnthalpySideView*, 2> inp{&a, &b};
+        // Precompute exact conservative single-phase liquid water ceiling at P_min
+        // so interior liquid water cells skip per-cell CoolProp phase validation.
+        for (std::size_t s = 0; s < 2; ++s) {
+            if (inp[s]->fluid == Fluid::water && inp[s]->energy == EnergyRelation::integral_cp_T && n >= 256) {
+                double p_min = inp[s]->inlet_pressure;
+                for (std::size_t p = 0; p < n; ++p) p_min = std::min(p_min, inp[s]->pressure[p]);
+                if (std::isfinite(p_min) && p_min >= 5e4) {
+                    // Bisect exact CoolProp water validation once (< 0.1 ms) to get a strictly
+                    // verified liquid ceiling at P_min.
+                    double lo = 274.0, hi = 640.0;
+                    try {
+                        eos.validate(Fluid::water, lo, p_min, "water box lo");
+                        for (int it = 0; it < 18; ++it) {
+                            const double mid = 0.5 * (lo + hi);
+                            try {
+                                eos.validate(Fluid::water, mid, p_min, "water box probe");
+                                lo = mid;
+                            } catch (...) {
+                                hi = mid;
+                            }
+                        }
+                        water_safe_t_max_[s] = std::max(0., lo - 0.5);
+                    } catch (...) {
+                        water_safe_t_max_[s] = 0.;
+                    }
+                }
+            }
+        }
         if (n < 4096) return;
         const double t_lo = std::min(a.inlet_temperature, b.inlet_temperature);
         const double t_hi = std::max(a.inlet_temperature, b.inlet_temperature);
-        const std::array<const EnthalpySideView*, 2> inp{&a, &b};
         for (std::size_t s = 0; s < 2; ++s) {
             if (!uses_co2_eos(inp[s]->fluid) || inp[s]->energy != EnergyRelation::eos_h_TP) continue;
             double p_min = inp[s]->inlet_pressure, p_max = inp[s]->inlet_pressure;
@@ -442,20 +472,34 @@ struct EnthalpyRun::Impl {
                 p_min = std::min(p_min, inp[s]->pressure[p]);
                 p_max = std::max(p_max, inp[s]->pressure[p]);
             }
-            if (pt_table_[s].build_energy(inp[s]->fluid, inp[s]->energy, t_lo, t_hi, p_min, p_max, pool_, 513, 9)) {
+            if (pt_table_[s].build_energy(inp[s]->fluid, inp[s]->energy, t_lo, t_hi, p_min, p_max, pool_, 1025, 9)) {
                 using_pt_table_ = true;
             }
         }
     }
 
-    EnthalpyPTState eval_side_state(std::size_t s, double T, double P,
-                                    const std::string& where, EnthalpyEOS& local, bool allow_table) const {
+    EnthalpyPTState eval_side_state_fast(std::size_t s, double T, double P, std::size_t cell_idx,
+                                         const char* tag, EnthalpyEOS& local, bool allow_table) const {
         const auto& inp = (s == 0) ? a : b;
         if (allow_table && using_pt_table_ && pt_table_[s].valid()) {
             EnthalpyPTState cached{};
             if (pt_table_[s].lookup_energy(T, P, cached)) return cached;
         }
-        return local.evaluate_state(inp.fluid, T, P, where, inp.energy);
+        // Fast inline path for integral_cp_T (Air / verified single-phase liquid Water):
+        // avoids per-cell string allocations and CoolProp water validation inside the hot loop.
+        if (inp.energy == EnergyRelation::integral_cp_T
+            && inp.conductivity_source != ConductivitySource::local_eos
+            && std::isfinite(T) && std::isfinite(P) && T > 0. && P > 0.
+            && (inp.fluid == Fluid::air
+                || (inp.fluid == Fluid::water && T >= 273.5 && T <= water_safe_t_max_[s]))) {
+            const auto& coeffs = model_h_coefficients(inp.fluid);
+            const double h = model_enthalpy(T, coeffs);
+            const double cp = model_heat_capacity(T, coeffs);
+            if (std::isfinite(h) && std::isfinite(cp) && cp > 0.) {
+                return {h, cp, 0.};
+            }
+        }
+        return local.evaluate_state(inp.fluid, T, P, location(grid, cell_idx, tag), inp.energy);
     }
 
     void refresh_exact_heos() {
@@ -509,10 +553,10 @@ struct EnthalpyRun::Impl {
             const auto& f = side.input;
             const std::string name = s == 0 ? "A" : "B";
             side.hin = eos.evaluate_state(f.fluid,f.inlet_temperature,f.inlet_pressure,"T energy inlet "+name,f.energy).enthalpy;
+            const char* init_tag = s == 0 ? "T energy initial state A" : "T energy initial state B";
             property_cells(false,[&](std::size_t,std::size_t p,EnthalpyEOS& local) {
                 const double initial_temperature = warm[s] ? side.t[p] : f.inlet_temperature;
-                const auto actual = eval_side_state(s,initial_temperature,f.pressure[p],
-                    location(grid,p,"T energy initial state "+name),local,true);
+                const auto actual = eval_side_state_fast(s,initial_temperature,f.pressure[p],p,init_tag,local,true);
                 side.t[p] = initial_temperature; side.h[p] = actual.enthalpy;
                 side.transport(local,p,{actual.cp,actual.conductivity});
                 return true;
@@ -792,7 +836,8 @@ struct EnthalpyRun::Impl {
     //       2 = M-matrix J_FOU defect-correction Newton (crosses non-smooth minmod kinks
     //           without ever falling back to Gauss-Seidel Picard sweeps).
     bool try_newton_step(int mode, const Eigen::VectorXd& rhs, const EnergyAudit& cur_audit,
-                         double cur_res_norm, bool& cancelled_out) {
+                         double cur_res_norm, bool& cancelled_out, bool& linear_failed) {
+        linear_failed = false;
         auto& sa = *side_a;
         auto& sb = *side_b;
         const std::array<Side*, 2> sides{&sa, &sb};
@@ -839,6 +884,7 @@ struct EnthalpyRun::Impl {
             return true;
         } catch (...) {
             linear_.clear();
+            linear_failed = true;
             return false;
         }
 
@@ -957,9 +1003,9 @@ struct EnthalpyRun::Impl {
                         tr_dh_[s][p] = prev_sd.dh[p];
                         return true;
                     }
-                    const auto where = location(grid, p, s == 0 ? "Newton trial A" : "Newton trial B");
+                    const char* trial_tag = s == 0 ? "Newton trial A" : "Newton trial B";
                     EnthalpyPTState actual{};
-                    try { actual = eval_side_state(s, tp, inp.pressure[p], where, local, true); }
+                    try { actual = eval_side_state_fast(s, tp, inp.pressure[p], p, trial_tag, local, true); }
                     catch (const std::invalid_argument&) { lane_ok[lane] = 0; }
                     catch (const std::domain_error&) { lane_ok[lane] = 0; }
                     catch (const CoolProp::CoolPropBaseError&) { lane_ok[lane] = 0; }
@@ -1093,8 +1139,10 @@ struct EnthalpyRun::Impl {
             // Stage 2: M-matrix J_FOU defect-correction Newton on the same Block-GMG engine
             bool accepted = false;
             bool cancelled_in_newton = false;
+            bool linear_failed = false;
             for (int mode = 0; mode < 3 && !accepted; ++mode) {
-                accepted = try_newton_step(mode, rhs, cur_audit, cur_res_norm, cancelled_in_newton);
+                if (mode == 1 && linear_failed) continue;
+                accepted = try_newton_step(mode, rhs, cur_audit, cur_res_norm, cancelled_in_newton, linear_failed);
                 if (cancelled_in_newton) {
                     result.final_audit.reset();
                     phase = EnthalpyPhase::cancelled;
@@ -1108,10 +1156,10 @@ struct EnthalpyRun::Impl {
 
         const auto& audit = *result.final_audit;
         if (check_convergence(*result.temperature_update, audit)) {
-            if (using_pt_table_) {
+            if (using_pt_table_ && !control.skip_final_heos_refresh) {
                 // Final exact-HEOS verification: refresh h, k, cp from exact CoolProp HEOS
                 // and run one exact-HEOS Newton polish step if table error leaves noticeable
-                // equation/energy residual (> 1e-9 / 1e-11).
+                // equation/energy residual (> 1e-7 / 1e-9).
                 refresh_exact_heos();
                 using_pt_table_ = false;
                 const auto& ex = *result.final_audit;
@@ -1128,7 +1176,7 @@ struct EnthalpyRun::Impl {
         }
     }
     void finish_temperature() {
-        if (using_pt_table_) {
+        if (using_pt_table_ && !control.skip_final_heos_refresh) {
             using_pt_table_ = false;
             refresh_exact_heos();
         }

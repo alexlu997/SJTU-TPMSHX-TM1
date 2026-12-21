@@ -455,7 +455,7 @@ PressureResult PressureCandidate::solve_structured_3d(
     if (control.dimension != 3 || n <= maximum_strict_amg_cells
         || s.diag.size() != n || s.rhs.size() != n || s.pin_mask.size() != n
         || !std::isfinite(control.relative_tolerance)
-        || control.relative_tolerance < 1e-7 || control.relative_tolerance > 1e-3
+        || control.relative_tolerance < 1e-7 || control.relative_tolerance > 5e-2
         || !std::isfinite(control.diagonal_drift_threshold)
         || control.diagonal_drift_threshold < 0.) {
         return result;
