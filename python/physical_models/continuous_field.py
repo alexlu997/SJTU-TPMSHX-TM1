@@ -2,7 +2,7 @@ from __future__ import annotations
 from dataclasses import dataclass
 from typing import Optional, Tuple
 import numpy as np
-from tm1.cpp_interface import _native_continuous
+from tm1.physical_models._native_gateway import _native_continuous
 from tm1.data_types.numeric_inputs import reject_boolean
 from tm1.model_configs.df_domain import TRAIN_L as DEFAULT_L_BOUNDS, TRAIN_T as DEFAULT_T_BOUNDS
 
@@ -54,7 +54,7 @@ def encode_decision_vector(L_ctrl: np.ndarray, t_ctrl: np.ndarray, symmetric_y: 
 def _cell_centres(count, length, widths):
     if not _is_int(count) or count < 1: raise ValueError('grid counts must be positive integers')
     reject_boolean(length)
-    from tm1.cpp_interface._native_grid import continuous_centres
+    from tm1.physical_models._native_gateway import continuous_centres
     if widths is None: return continuous_centres(count, length, None)
     widths = np.asarray(reject_boolean(widths), dtype=np.float64)
     if widths.shape != (count,) or not np.all(np.isfinite(widths) & (widths > 0)) or not np.isclose(widths.sum(), length, rtol=1e-12, atol=0.):

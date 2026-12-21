@@ -4,7 +4,7 @@ from tempfile import NamedTemporaryFile
 from threading import Lock
 from weakref import WeakValueDictionary
 import numpy as np
-from tm1.cpp_interface import _native_geometry, _native_grid, _native_lut, _native_sigmoid
+from tm1.physical_models._native_gateway import _native_geometry, _native_grid, _native_lut, _native_sigmoid
 from tm1.data_types.numeric_inputs import reject_boolean
 from tm1.model_configs.df_domain import TRAIN_L, TRAIN_T
 from tm1.run_control.logutil import get_logger
@@ -178,7 +178,7 @@ def _geometry_from_fields(L_field, t_field, tpms_type, k_s, lut, *, allow_extrap
                 A_0_arr=fields['A_0'], L_field=L_field, t_field=t_field, axis=axis)
 def _fluid_arrays_from_geometry(geometry, tpms_type, u_A, u_B, T_inA, T_inB, *, P_in, P_inB, fluid_type):
     from .nu_correlations import nu_vec
-    from tm1.cpp_interface import _native_properties
+    from tm1.physical_models._native_gateway import _native_properties
     if fluid_type != 'air':
         raise NotImplementedError(
             f"build_continuous_arrays hardcodes air properties; fluid_type={fluid_type!r} "

@@ -7,7 +7,7 @@ from typing import Callable
 import numpy as np
 
 from tm1.physical_models import co2_correlations, co2_props, nu_correlations, sco2_props, tpms_props
-from tm1.cpp_interface import _native_properties
+from tm1.physical_models._native_gateway import _native_properties
 from tm1.data_types.numeric_inputs import reject_boolean
 from tm1.run_control.diagnostics import QuickDesignWaterFieldError as QuickDesignWaterFieldError
 from tm1.run_control.diagnostics import WaterStateError, diagnosed

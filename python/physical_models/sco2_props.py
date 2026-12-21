@@ -5,7 +5,7 @@ from functools import lru_cache
 from tm1.model_configs.model_parameters import load_model_parameters
 from tm1.data_types.compute_config import SCO2_P_RANGE_PA as P_RANGE_PA  # noqa: F401 - public range constant
 from tm1.data_types.numeric_inputs import non_boolean_float, reject_boolean
-from tm1.cpp_interface import _native_properties
+from tm1.physical_models._native_gateway import _native_properties
 T_RANGE_K = tuple(load_model_parameters()['sco2']['temperature_range_K'])
 
 def _validate_state(T_K, P_Pa, *, where=None) -> None:

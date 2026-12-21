@@ -1,6 +1,6 @@
 from __future__ import annotations
 import numpy as np
-from tm1.cpp_interface import _native_properties
+from tm1.physical_models._native_gateway import _native_properties
 from tm1.data_types.numeric_inputs import reject_boolean
 
 _KEYS = ('D','V','L','C','H')

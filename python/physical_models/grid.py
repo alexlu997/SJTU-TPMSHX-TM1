@@ -3,7 +3,7 @@ import os
 
 import numpy as np
 
-from tm1.cpp_interface import _native_grid
+from tm1.physical_models._native_gateway import _native_grid
 from tm1.data_types.numeric_inputs import reject_boolean
 
 SHANGHAI_GRID_2D = (84, 24, 1)

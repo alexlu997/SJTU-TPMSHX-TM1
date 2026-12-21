@@ -1,7 +1,7 @@
 from dataclasses import dataclass, field
 from typing import List
 import numpy as np
-from tm1.cpp_interface import _native_geometry, _native_zones
+from tm1.physical_models._native_gateway import _native_geometry, _native_zones
 from tm1.data_types.numeric_inputs import reject_boolean
 from tm1.physical_models import tpms_calc
 from tm1.run_control.logutil import format_zone_report as format_zone_report, get_logger
@@ -17,7 +17,7 @@ def _geometry_fields(zone_id, cells, tpms_type, k_s):
         **{k: np.asarray([pair[i] for pair in cells], dtype=np.float64)[zone_id] for i, k in enumerate(('L_field', 't_field'))},
     }
 def _attach_fluid_arrays(arrays, side_props):
-    from tm1.cpp_interface._native_properties import volumetric_transfer
+    from tm1.physical_models._native_gateway import volumetric_transfer
     zone_id = arrays['zone_id']
     for side, props_list in side_props:
         arrays[f'K_ff{side}_arr'] = np.asarray([p['K_ff'] for p in props_list], dtype=np.float64)[zone_id]
@@ -97,7 +97,7 @@ class ZoneConfig:
         return ZoneConfig(zones=[Zone('uniform', 0.0, 1.0, L_mm, t_mm)], tpms_type=tpms_type, k_s=k_s)
 
 def compute_zone_statistics(Ta, Tb, Ts, zone_id, zones, u=None, v=None, P=None, cell_area=None):
-    from tm1.cpp_interface import _native_result_balance as native
+    from tm1.physical_models._native_gateway import _native_result_balance as native
     Ta_flat, Tb_flat, Ts_flat, zid_flat = (np.ravel(reject_boolean(a)) for a in (Ta, Tb, Ts, zone_id))
     w_flat = np.ravel(reject_boolean(cell_area)) if cell_area is not None else None
     stats = []
