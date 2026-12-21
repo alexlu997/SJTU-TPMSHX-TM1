@@ -402,7 +402,7 @@ def build(cache: Path, host: str, python: Path, lock: Path, component: str) -> N
             source = "preprocess" if build_name == "preparation" else "solver"
             run([cmake, "-S", ROOT / "native" / source, "-B", build_dir,
                  *generator, *options], cache / "logs" / f"configure-{build_name}-{host}.log")
-            command = [cmake, "--build", build_dir, "--config", "Release", "--parallel", "2"]
+            command = [cmake, "--build", build_dir, "--config", "Release", "--parallel", build_coolprop._build_jobs()]
             if build_name == "preparation" and component != "preparation":
                 command += ["--target", "_tm1_preparation", *PREPARATION_CALLERS]
             run(command, cache / "logs" / f"build-{build_name}-{host}.log")
@@ -433,7 +433,7 @@ def build_extension(cache: Path, host: str, python: Path, stage: str) -> None:
     _request_build_metadata(build_dir)
     run([cmake, "-S", ROOT / EXTENSIONS[stage][0], "-B", build_dir,
          *generator, *options], cache / "logs" / f"configure-{stage}-{host}.log")
-    run([cmake, "--build", build_dir, "--config", "Release", "--parallel", "2"],
+    run([cmake, "--build", build_dir, "--config", "Release", "--parallel", build_coolprop._build_jobs()],
         cache / "logs" / f"build-{stage}-{host}.log")
     record_extension_build(cache, host, stage)
 

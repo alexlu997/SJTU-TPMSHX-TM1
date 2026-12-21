@@ -10,6 +10,7 @@ from collections.abc import Callable
 from datetime import datetime, timezone
 import hashlib
 import json
+import os
 from pathlib import Path
 import re
 import shlex
@@ -36,6 +37,12 @@ def request_build_metadata(build_dir: Path) -> None:
     for name in ("codemodel-v2", "toolchains-v1"):
         (query / name).write_text("", encoding="utf-8")
 
+def _build_jobs() -> str:
+    env_jobs = os.environ.get("TPMSHX_BUILD_JOBS")
+    if env_jobs and env_jobs.isdigit() and int(env_jobs) >= 1:
+        return env_jobs
+    return str(max(2, os.cpu_count() or 2))
+
 def build_archives(cache: Path, host: str, python: Path, cmake: Path, lock: dict, run: Run, *,
                    request_metadata: Callable[[Path], None] = request_build_metadata,
                    record: Callable[[Path, str, str], None] | None = None) -> None:
@@ -52,8 +59,19 @@ def build_archives(cache: Path, host: str, python: Path, cmake: Path, lock: dict
         options += [f"-D{value}" for value in spec["windows-options"]]
     else:
         options += ["-DCMAKE_OSX_ARCHITECTURES=arm64"]
+    jobs = _build_jobs()
     roles = ("solver", "preparation") if host == "macos-arm64" else ("solver",)
     for role in roles:
+        try:
+            cached = coolprop_build_record(cache, host, role, lock)
+            if host == "windows-x64":
+                actual_gen = cached.get("sdk", {}).get("cmake_cache", {}).get("CMAKE_GENERATOR")
+                if actual_gen != lock["cmake"][host]["generator"]:
+                    raise RuntimeError("cached CoolProp generator mismatch")
+            print(f"Reusing verified cached CoolProp archive ({role}): {cached['consumed_archive']}", flush=True)
+            continue
+        except (OSError, RuntimeError, ValueError, KeyError):
+            pass
         cp_build = coolprop_build_dir(cache, host, role)
         selected_options = list(options)
         if role == "preparation":
@@ -61,7 +79,7 @@ def build_archives(cache: Path, host: str, python: Path, cmake: Path, lock: dict
         request_metadata(cp_build)
         run([cmake, "-S", cache / "src" / spec["directory"], "-B", cp_build,
              *generator, *selected_options], cache / "logs" / f"configure-{cp_build.name}.log")
-        run([cmake, "--build", cp_build, "--config", "Release", "--parallel", "2"],
+        run([cmake, "--build", cp_build, "--config", "Release", "--parallel", jobs],
             cache / "logs" / f"build-{cp_build.name}.log")
         if record is None:
             record_coolprop_build(cache, host, role, lock)
