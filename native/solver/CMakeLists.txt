@@ -54,6 +54,7 @@ set_property(SOURCE
     "${TPMSHX_ROOT}/native/solver/mac_face_projection.cpp"
     "${TPMSHX_ROOT}/native/solver/block_thermal_gmg.cpp"
     "${TPMSHX_ROOT}/native/solver/model_h_system.cpp"
+    "${TPMSHX_ROOT}/native/solver/enthalpy_jacobian.cpp"
     "${TPMSHX_ROOT}/native/solver/model_h_2d.cpp"
     "${TPMSHX_ROOT}/native/solver/model_h_3d.cpp"
     "${TPMSHX_ROOT}/native/preprocess/preparation_flow.cpp"
@@ -91,6 +92,7 @@ target_link_libraries(tpmshx_coupled_thermal PUBLIC tpmshx_models tpmshx_energy 
 target_compile_options(tpmshx_coupled_thermal PRIVATE ${TPMSHX_SOLVER_FP_OPTIONS})
 
 add_library(tpmshx_enthalpy STATIC "${TPMSHX_ROOT}/native/solver/enthalpy_driver.cpp"
+    "${TPMSHX_ROOT}/native/solver/enthalpy_jacobian.cpp"
     "${TPMSHX_ROOT}/native/solver/enthalpy_eos.cpp")
 target_include_directories(tpmshx_enthalpy PUBLIC "${TPMSHX_ROOT}/native/include")
 target_include_directories(tpmshx_enthalpy SYSTEM PRIVATE "${TPMSHX_NATIVE_DEPS_ROOT}/src/Eigen-5.0.1")
@@ -125,6 +127,10 @@ add_dependencies(tpmshx_run_state tpmshx_state_build_identity)
 target_include_directories(tpmshx_run_state PUBLIC "${TPMSHX_ROOT}/native/include" "${TPMSHX_MODEL_INCLUDE_DIR}"
     PRIVATE "${CMAKE_CURRENT_BINARY_DIR}")
 add_library(tpmshx_full_3d STATIC "${TPMSHX_ROOT}/native/solver/full_3d.cpp"
+    "${TPMSHX_ROOT}/native/solver/full_3d_properties.cpp"
+    "${TPMSHX_ROOT}/native/solver/full_3d_flow.cpp"
+    "${TPMSHX_ROOT}/native/solver/full_3d_warm_start.cpp"
+    "${TPMSHX_ROOT}/native/solver/full_3d_thermal.cpp"
     "${TPMSHX_ROOT}/native/solver/true_h_preparation.cpp")
 target_link_libraries(tpmshx_full_3d PUBLIC tpmshx_run_state tpmshx_simple tpmshx_mac_projection
     tpmshx_model_h_2d tpmshx_model_h_3d tpmshx_enthalpy tpmshx_pressure_reference)

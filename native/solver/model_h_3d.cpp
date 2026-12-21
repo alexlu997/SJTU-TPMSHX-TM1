@@ -1,4 +1,5 @@
 #include "tpmshx/model_h_3d.hpp"
+#include "coupled_newton_loop.hpp"
 #include "model_h_common.hpp"
 #include "model_h_system.hpp"
 
@@ -490,7 +491,7 @@ struct ModelHRun3D::Impl {
                     inexact_eta_cap_ = std::max(model_h_common::coupled_gmres_true_residual_limit,
                                                 inexact_eta_cap_ * 0.1);
                 }
-                const double base_eta = cur_ratio > 1e-4 ? 2e-3 : (cur_ratio > 1e-7 ? 1e-3 : 5e-4);
+                const double base_eta = coupled_newton::adaptive_inexact_gmres_tol(cur_ratio);
                 step_linear_tol = std::clamp(std::min(base_eta, inexact_eta_cap_),
                                              model_h_common::coupled_gmres_true_residual_limit,
                                              model_h_common::coupled_gmres_inexact_residual_limit);
@@ -517,77 +518,76 @@ struct ModelHRun3D::Impl {
                 step_change = 0.;
             } else {
                 const Eigen::VectorXd saved_t = pack(t, solve_b);
-                bool accepted = false;
                 constexpr double min_alpha = model_h_common::coupled_line_search_min_alpha;
-                double alpha = control.step_limit;
-                while (alpha >= min_alpha * 0.999999) {
-                    if (cancelled()) {
-                        restore(t, saved_t, solve_b);
-                        throw CancelledSignal{};
-                    }
-                    auto& pool = system_->pool();
-                    auto upd = [&](std::size_t lo, std::size_t hi) {
-                        double md = 0.;
-                        const double* dp = gmres_out.delta.data();
-                        const double* sp = saved_t.data();
-                        const std::size_t nn = mesh_->n;
-                        const std::size_t s_off = (solve_b ? 2 : 1) * nn;
-                        for (std::size_t p = lo; p < hi; ++p) {
-                            const double da = alpha * dp[system_->dof_index(p, 0)];
-                            const double new_a = sp[p] + da;
-                            const double ds = alpha * dp[system_->dof_index(p, 2)];
-                            const double new_s = sp[s_off + p] + ds;
-                            t.a[p] = new_a;
-                            t.solid[p] = new_s;
-                            md = std::max({md, std::abs(new_a - sp[p]), std::abs(new_s - sp[s_off + p])});
-                            if (solve_b) {
-                                const double db = alpha * dp[system_->dof_index(p, 1)];
-                                const double new_b = sp[nn + p] + db;
-                                t.b[p] = new_b;
-                                md = std::max(md, std::abs(new_b - sp[nn + p]));
+                const auto ls_status = coupled_newton::backtrack_alpha(
+                    control.step_limit, min_alpha, 64, [&](int, double alpha) {
+                        if (cancelled()) {
+                            restore(t, saved_t, solve_b);
+                            return coupled_newton::TrialStatus::cancelled;
+                        }
+                        auto& pool = system_->pool();
+                        auto upd = [&](std::size_t lo, std::size_t hi) {
+                            double md = 0.;
+                            const double* dp = gmres_out.delta.data();
+                            const double* sp = saved_t.data();
+                            const std::size_t nn = mesh_->n;
+                            const std::size_t s_off = (solve_b ? 2 : 1) * nn;
+                            for (std::size_t p = lo; p < hi; ++p) {
+                                const double da = alpha * dp[system_->dof_index(p, 0)];
+                                const double new_a = sp[p] + da;
+                                const double ds = alpha * dp[system_->dof_index(p, 2)];
+                                const double new_s = sp[s_off + p] + ds;
+                                t.a[p] = new_a;
+                                t.solid[p] = new_s;
+                                md = std::max({md, std::abs(new_a - sp[p]), std::abs(new_s - sp[s_off + p])});
+                                if (solve_b) {
+                                    const double db = alpha * dp[system_->dof_index(p, 1)];
+                                    const double new_b = sp[nn + p] + db;
+                                    t.b[p] = new_b;
+                                    md = std::max(md, std::abs(new_b - sp[nn + p]));
+                                }
                             }
+                            return md;
+                        };
+                        const double max_diff = (pool.thread_count() > 1 && mesh_->n >= 16384)
+                            ? pool.parallel_reduce(0, mesh_->n, 8192, 0., upd, [](double u, double v) { return std::max(u, v); })
+                            : upd(0, mesh_->n);
+                        if (!std::isfinite(max_diff)) {
+                            restore(t, saved_t, solve_b);
+                            throw std::domain_error("nonfinite coupled model-h candidate temperature");
                         }
-                        return md;
-                    };
-                    const double max_diff = (pool.thread_count() > 1 && mesh_->n >= 16384)
-                        ? pool.parallel_reduce(0, mesh_->n, 8192, 0., upd, [](double u, double v) { return std::max(u, v); })
-                        : upd(0, mesh_->n);
-                    if (!std::isfinite(max_diff)) {
-                        restore(t, saved_t, solve_b);
-                        throw std::domain_error("nonfinite coupled model-h candidate temperature");
-                    }
-                    if (max_diff == 0.) {
-                        restore(t, saved_t, solve_b);
-                        if (physical_gates_satisfied(cur_ledger, cur_ratio)) {
-                            next_ledger = std::move(cur_ledger);
-                            step_change = 0.;
+                        if (max_diff == 0.) {
+                            restore(t, saved_t, solve_b);
+                            if (physical_gates_satisfied(cur_ledger, cur_ratio)) {
+                                next_ledger = std::move(cur_ledger);
+                                step_change = 0.;
+                                alpha_accepted = alpha;
+                                return coupled_newton::TrialStatus::accepted;
+                            }
+                            return coupled_newton::TrialStatus::abort;
+                        }
+                        PhysicalHeatLedger cand_ledger;
+                        try {
+                            cand_ledger = system_->evaluate_ledger(t);
+                        } catch (...) {
+                            restore(t, saved_t, solve_b);
+                            throw;
+                        }
+                        const double cand_err = energy_balance_error(cand_ledger);
+                        if (!std::isfinite(cand_err)) {
+                            restore(t, saved_t, solve_b);
+                            throw std::domain_error("nonfinite coupled model-h candidate energy balance");
+                        }
+                        if (cand_err < cur_err) {
+                            next_ledger = std::move(cand_ledger);
+                            step_change = max_diff;
                             alpha_accepted = alpha;
-                            accepted = true;
+                            return coupled_newton::TrialStatus::accepted;
                         }
-                        break;
-                    }
-                    PhysicalHeatLedger cand_ledger;
-                    try {
-                        cand_ledger = system_->evaluate_ledger(t);
-                    } catch (...) {
-                        restore(t, saved_t, solve_b);
-                        throw;
-                    }
-                    const double cand_err = energy_balance_error(cand_ledger);
-                    if (!std::isfinite(cand_err)) {
-                        restore(t, saved_t, solve_b);
-                        throw std::domain_error("nonfinite coupled model-h candidate energy balance");
-                    }
-                    if (cand_err < cur_err) {
-                        next_ledger = std::move(cand_ledger);
-                        step_change = max_diff;
-                        alpha_accepted = alpha;
-                        accepted = true;
-                        break;
-                    }
-                    alpha *= 0.5;
-                }
-                if (!accepted) {
+                        return coupled_newton::TrialStatus::rejected;
+                    });
+                if (ls_status == coupled_newton::TrialStatus::cancelled) throw CancelledSignal{};
+                if (ls_status != coupled_newton::TrialStatus::accepted) {
                     restore(t, saved_t, solve_b);
                     throw std::domain_error("coupled model-h line search failed to decrease energy error");
                 }

@@ -3,7 +3,9 @@
 #include "tpmshx/thread_pool.hpp"
 
 #include "anderson.hpp"
+#include "coupled_newton_loop.hpp"
 #include "coupled_thermal_linear.hpp"
+#include "enthalpy_jacobian.hpp"
 #include "eos_pt_table.hpp"
 
 #include <CoolProp/Exceptions.h>
@@ -136,125 +138,6 @@ void check_inflow(const GridView& g, const EnthalpySideView& side) {
                         throw std::invalid_argument("T energy has exterior inflow without a defined inlet state");
                 }
             }
-}
-
-struct EnthalpyFaceDeriv {
-    int count = 0;
-    std::array<std::size_t, 2> cells{};
-    std::array<double, 2> weights{};
-};
-
-std::size_t face_idx_3d(const GridView& g, std::size_t axis,
-                        std::size_t i, std::size_t j, std::size_t k) noexcept {
-    return (i * (g.ny + (axis == 1)) + j) * (g.nz + (axis == 2)) + k;
-}
-
-// Active-branch dh_f / dh_k derivative matching conservative_energy.cpp's
-// enthalpy_gradients + enthalpy_sou_correction + inward_boundary_power.
-EnthalpyFaceDeriv reconstruct_enthalpy_face_deriv(
-    const detail::EnergyMesh& mesh,
-    const ArrayView<const double> (&mass)[3],
-    ArrayView<const double> h,
-    double h_in,
-    std::size_t axis,
-    const std::array<std::size_t, 3>& fc,
-    double m) noexcept {
-    EnthalpyFaceDeriv out;
-    const std::size_t pos = fc[axis];
-    const std::size_t count = mesh.count[axis];
-    if ((pos == 0 && m > 0.) || (pos == count && m < 0.)) {
-        return out;  // Prescribed inlet enthalpy h_in -> zero derivative.
-    }
-    const std::size_t u = (m >= 0.) ? (pos == 0 ? 0 : pos - 1) : std::min(pos, count - 1);
-    auto uc = fc;
-    uc[axis] = u;
-    const std::size_t up_cell = uc[0] * mesh.stride[0] + uc[1] * mesh.stride[1] + uc[2];
-    if (count == 1) {
-        out.count = 1;
-        out.cells[0] = up_cell;
-        out.weights[0] = 1.;
-        return out;
-    }
-
-    const auto width = mesh.width[axis];
-    const double d = width[u];
-    const double offset = (m >= 0. ? 0.5 : -0.5) * d;
-    const std::size_t stride = mesh.stride[axis];
-
-    bool have_left = false, left_inlet = false;
-    bool have_right = false, right_inlet = false;
-    double left = 0., right = 0., dm = 0., dp = 0.;
-
-    if (u > 0) {
-        dm = 0.5 * (d + width[u - 1]);
-        left = (h[up_cell] - h[up_cell - stride]) / dm;
-        have_left = true;
-    } else {
-        const std::size_t fl = face_idx_3d(mesh.g, axis, uc[0], uc[1], uc[2]);
-        if (mass[axis][fl] > 0.) {
-            dm = 0.5 * d;
-            left = (h[up_cell] - h_in) / dm;
-            have_left = true;
-            left_inlet = true;
-        }
-    }
-    if (u + 1 < count) {
-        dp = 0.5 * (d + width[u + 1]);
-        right = (h[up_cell + stride] - h[up_cell]) / dp;
-        have_right = true;
-    } else {
-        const std::size_t fh = face_idx_3d(mesh.g, axis, uc[0], uc[1], uc[2]) + stride;
-        if (mass[axis][fh] < 0.) {
-            dp = 0.5 * d;
-            right = (h_in - h[up_cell]) / dp;
-            have_right = true;
-            right_inlet = true;
-        }
-    }
-
-    int branch = 0;  // 0=zero grad, 1=left, 2=right
-    if (have_left && have_right) {
-        if ((left > 0. && right > 0.) || (left < 0. && right < 0.)) {
-            branch = (std::abs(left) <= std::abs(right)) ? 1 : 2;
-        }
-    } else if (have_left) {
-        branch = 1;
-    } else if (have_right) {
-        branch = 2;
-    }
-
-    if (branch == 0) {
-        out.count = 1;
-        out.cells[0] = up_cell;
-        out.weights[0] = 1.;
-    } else if (branch == 1) {
-        const double s = offset / dm;
-        if (left_inlet) {
-            out.count = 1;
-            out.cells[0] = up_cell;
-            out.weights[0] = 1. + s;
-        } else {
-            out.count = 2;
-            out.cells[0] = up_cell;
-            out.weights[0] = 1. + s;
-            out.cells[1] = up_cell - stride;
-            out.weights[1] = -s;
-        }
-    } else {
-        const double s = offset / dp;
-        if (right_inlet) {
-            out.count = 1;
-            out.cells[0] = up_cell;
-            out.weights[0] = 1. - s;
-        } else {
-            out.count = 2;
-            out.cells[0] = up_cell;
-            out.weights[0] = 1. - s;
-            out.cells[1] = up_cell + stride;
-            out.weights[1] = s;
-        }
-    }
-    return out;
 }
 
 }  // namespace
@@ -567,118 +450,16 @@ struct EnthalpyRun::Impl {
     }
 
     // Reserve exact CSR sparsity pattern for 3*n coupled Jacobian (cell p -> DOFs 3*p + {0,1,2}).
+    std::array<enthalpy_detail::EnthalpyJacobianSide, 2> jacobian_sides() const {
+        return {{
+            {a.hv, {a.mass_x, a.mass_y, a.mass_z}, view(side_a->h), view(side_a->cp), view(side_a->k), side_a->hin},
+            {b.hv, {b.mass_x, b.mass_y, b.mass_z}, view(side_b->h), view(side_b->cp), view(side_b->k), side_b->hin}
+        }};
+    }
+
     void ensure_newton_pattern() {
         if (pattern_ready_) return;
-        const int dof = static_cast<int>(3 * n);
-        const detail::EnergyMesh mesh(grid);
-        const Side* sides[]{&*side_a, &*side_b};
-        const std::size_t est_per_cell = grid.nz > 1 ? 36U : 24U;
-        jacobian_.resize(dof, dof);
-
-        auto fill_cell_cols = [&](std::size_t p, std::array<std::array<int, 48>, 3>& cols, std::array<int, 3>& cnts) {
-            const auto c = mesh.coord(p);
-            const int base = static_cast<int>(3 * p);
-            auto add_col = [](std::array<int, 48>& buf, int& cnt, int col) {
-                for (int i = 0; i < cnt; ++i) if (buf[static_cast<std::size_t>(i)] == col) return;
-                buf[static_cast<std::size_t>(cnt++)] = col;
-            };
-            for (int s = 0; s < 2; ++s) {
-                int cnt = 0;
-                const int row = base + s;
-                add_col(cols[static_cast<std::size_t>(s)], cnt, row);
-                add_col(cols[static_cast<std::size_t>(s)], cnt, base + 2);
-                for (std::size_t ax = 0; ax < 3; ++ax) {
-                    if (mesh.inside(c, ax, -1)) add_col(cols[static_cast<std::size_t>(s)], cnt, static_cast<int>(3 * mesh.neighbor(p, ax, -1)) + s);
-                    if (mesh.inside(c, ax, 1)) add_col(cols[static_cast<std::size_t>(s)], cnt, static_cast<int>(3 * mesh.neighbor(p, ax, 1)) + s);
-                }
-                const auto& f = sides[s]->input;
-                const ArrayView<const double> mass[]{f.mass_x, f.mass_y, f.mass_z};
-                for (std::size_t ax = 0; ax < 3; ++ax) {
-                    const std::size_t count = mesh.count[ax];
-                    for (std::size_t sf = 0; sf < 2; ++sf) {
-                        auto fc = c;
-                        fc[ax] = c[ax] + sf;
-                        const double m = mass[ax][face_idx_3d(grid, ax, fc[0], fc[1], fc[2])];
-                        if (m == 0.) continue;
-                        const std::size_t pos = fc[ax];
-                        if ((pos == 0 && m > 0.) || (pos == count && m < 0.)) continue;
-                        const std::size_t u = (m >= 0.) ? (pos == 0 ? 0 : pos - 1) : std::min(pos, count - 1);
-                        auto uc = fc; uc[ax] = u;
-                        const std::size_t up_cell = uc[0] * mesh.stride[0] + uc[1] * mesh.stride[1] + uc[2];
-                        add_col(cols[static_cast<std::size_t>(s)], cnt, static_cast<int>(3 * up_cell) + s);
-                        if (u > 0) add_col(cols[static_cast<std::size_t>(s)], cnt, static_cast<int>(3 * (up_cell - mesh.stride[ax])) + s);
-                        if (u + 1 < count) add_col(cols[static_cast<std::size_t>(s)], cnt, static_cast<int>(3 * (up_cell + mesh.stride[ax])) + s);
-                    }
-                }
-                std::sort(cols[static_cast<std::size_t>(s)].begin(), cols[static_cast<std::size_t>(s)].begin() + cnt);
-                cnts[static_cast<std::size_t>(s)] = cnt;
-            }
-            int cnt = 0;
-            add_col(cols[2], cnt, base + 0);
-            add_col(cols[2], cnt, base + 1);
-            add_col(cols[2], cnt, base + 2);
-            for (std::size_t ax = 0; ax < 3; ++ax) {
-                if (mesh.inside(c, ax, -1)) add_col(cols[2], cnt, static_cast<int>(3 * mesh.neighbor(p, ax, -1)) + 2);
-                if (mesh.inside(c, ax, 1)) add_col(cols[2], cnt, static_cast<int>(3 * mesh.neighbor(p, ax, 1)) + 2);
-            }
-            std::sort(cols[2].begin(), cols[2].begin() + cnt);
-            cnts[2] = cnt;
-        };
-
-        if (pool_.thread_count() > 1 && n >= 8192) {
-            std::vector<int> row_counts(static_cast<std::size_t>(dof), 0);
-            pool_.parallel_for(0, n, 2048, [&](std::size_t lo, std::size_t hi) {
-                std::array<std::array<int, 48>, 3> cols{};
-                std::array<int, 3> cnts{};
-                for (std::size_t p = lo; p < hi; ++p) {
-                    fill_cell_cols(p, cols, cnts);
-                    row_counts[3 * p + 0] = cnts[0];
-                    row_counts[3 * p + 1] = cnts[1];
-                    row_counts[3 * p + 2] = cnts[2];
-                }
-            });
-            int running = 0;
-            int* outer = jacobian_.outerIndexPtr();
-            for (int r = 0; r < dof; ++r) {
-                outer[r] = running;
-                running += row_counts[static_cast<std::size_t>(r)];
-            }
-            outer[dof] = running;
-            jacobian_.resizeNonZeros(running);
-            int* inner = jacobian_.innerIndexPtr();
-            double* vals = jacobian_.valuePtr();
-            pool_.parallel_for(0, n, 2048, [&](std::size_t lo, std::size_t hi) {
-                std::array<std::array<int, 48>, 3> cols{};
-                std::array<int, 3> cnts{};
-                for (std::size_t p = lo; p < hi; ++p) {
-                    fill_cell_cols(p, cols, cnts);
-                    for (int s = 0; s < 3; ++s) {
-                        const int pos = outer[3 * p + static_cast<std::size_t>(s)];
-                        const int cnt = cnts[static_cast<std::size_t>(s)];
-                        for (int q = 0; q < cnt; ++q) {
-                            inner[pos + q] = cols[static_cast<std::size_t>(s)][static_cast<std::size_t>(q)];
-                            vals[pos + q] = 0.;
-                        }
-                    }
-                }
-            });
-        } else {
-            jacobian_.reserve(static_cast<Eigen::Index>(est_per_cell * n));
-            std::array<std::array<int, 48>, 3> cols{};
-            std::array<int, 3> cnts{};
-            for (std::size_t p = 0; p < n; ++p) {
-                fill_cell_cols(p, cols, cnts);
-                for (int s = 0; s < 3; ++s) {
-                    const int row = static_cast<int>(3 * p) + s;
-                    jacobian_.startVec(row);
-                    for (int q = 0; q < cnts[static_cast<std::size_t>(s)]; ++q) {
-                        jacobian_.insertBackByOuterInner(row, cols[static_cast<std::size_t>(s)][static_cast<std::size_t>(q)]) = 0.;
-                    }
-                }
-            }
-            jacobian_.finalize();
-            jacobian_.makeCompressed();
-        }
+        enthalpy_detail::build_enthalpy_jacobian_pattern(grid, jacobian_sides(), jacobian_, pool_);
         pattern_ready_ = true;
     }
 
@@ -687,106 +468,7 @@ struct EnthalpyRun::Impl {
     // J_FOU for defect-correction Newton globalization across non-smooth minmod kinks.
     void assemble_newton_jacobian(bool second_order = true) {
         ensure_newton_pattern();
-        const detail::EnergyMesh mesh(grid);
-        const Side* sides[]{&*side_a, &*side_b};
-
-        const int* outer = jacobian_.outerIndexPtr();
-        const int* inner = jacobian_.innerIndexPtr();
-        double* vals = jacobian_.valuePtr();
-
-        auto add_val = [&](int row, int col, double v) {
-            const int begin = outer[row], end = outer[row + 1];
-            const int* it = std::lower_bound(inner + begin, inner + end, col);
-            vals[it - inner] += v;
-        };
-
-        auto run_slabs = [&](std::size_t i_lo, std::size_t i_hi) {
-            for (std::size_t i = i_lo; i < i_hi; ++i) {
-                for (std::size_t j = 0; j < grid.ny; ++j) {
-                    for (std::size_t k = 0; k < grid.nz; ++k) {
-                        const std::array<std::size_t, 3> c{i, j, k};
-                        const std::size_t p = (i * grid.ny + j) * grid.nz + k;
-                        const double vol = mesh.volume(c);
-                        const double ha = a.hv[p] * vol;
-                        const double hb = b.hv[p] * vol;
-                        const int base = static_cast<int>(3 * p);
-
-                        // Zero the three rows owned by cell p.
-                        std::fill(vals + outer[base], vals + outer[base + 3], 0.);
-
-                        // Fluid A and B rows.
-                        for (int s = 0; s < 2; ++s) {
-                            const int row = base + s;
-                            const auto& sd = *sides[s];
-                            const double exch = (s == 0) ? ha : hb;
-                            const auto diff = detail::energy_diffusion(mesh, view(sd.k), p);
-                            double diag = exch;
-                            for (std::size_t ax = 0; ax < 3; ++ax) {
-                                for (int sign : {-1, 1}) {
-                                    const double G = diff.face[2 * ax + (sign > 0)];
-                                    if (G != 0. && mesh.inside(c, ax, sign)) {
-                                        diag += G;
-                                        add_val(row, static_cast<int>(3 * mesh.neighbor(p, ax, sign)) + s, -G);
-                                    }
-                                }
-                            }
-                            add_val(row, row, diag);
-                            if (exch != 0.) add_val(row, base + 2, -exch);
-
-                            const ArrayView<const double> mass[]{sd.input.mass_x, sd.input.mass_y, sd.input.mass_z};
-                            for (std::size_t ax = 0; ax < 3; ++ax) {
-                                const std::size_t count = mesh.count[ax];
-                                for (std::size_t sf = 0; sf < 2; ++sf) {
-                                    auto fc = c;
-                                    fc[ax] = c[ax] + sf;
-                                    const double m = mass[ax][face_idx_3d(grid, ax, fc[0], fc[1], fc[2])];
-                                    if (m == 0.) continue;
-                                    const double out_sign = (sf == 1) ? 1. : -1.;
-                                    if (second_order) {
-                                        const auto fd = reconstruct_enthalpy_face_deriv(
-                                            mesh, mass, view(sd.h), sd.hin, ax, fc, m);
-                                        for (int q = 0; q < fd.count; ++q) {
-                                            const std::size_t col_cell = fd.cells[static_cast<std::size_t>(q)];
-                                            const double contrib = out_sign * m * fd.weights[static_cast<std::size_t>(q)] * sd.cp[col_cell];
-                                            add_val(row, static_cast<int>(3 * col_cell) + s, contrib);
-                                        }
-                                    } else {
-                                        const std::size_t pos = fc[ax];
-                                        if ((pos == 0 && m > 0.) || (pos == count && m < 0.)) continue;
-                                        const std::size_t u = (m >= 0.) ? (pos == 0 ? 0 : pos - 1) : std::min(pos, count - 1);
-                                        auto uc = fc; uc[ax] = u;
-                                        const std::size_t up_cell = uc[0] * mesh.stride[0] + uc[1] * mesh.stride[1] + uc[2];
-                                        add_val(row, static_cast<int>(3 * up_cell) + s, out_sign * m * sd.cp[up_cell]);
-                                    }
-                                }
-                            }
-                        }
-
-                        // Solid row.
-                        const int rs_row = base + 2;
-                        const auto sdiff = detail::energy_diffusion(mesh, k_ss, p);
-                        double sdiag = ha + hb;
-                        for (std::size_t ax = 0; ax < 3; ++ax) {
-                            for (int sign : {-1, 1}) {
-                                const double G = sdiff.face[2 * ax + (sign > 0)];
-                                if (G != 0. && mesh.inside(c, ax, sign)) {
-                                    sdiag += G;
-                                    add_val(rs_row, static_cast<int>(3 * mesh.neighbor(p, ax, sign)) + 2, -G);
-                                }
-                            }
-                        }
-                        add_val(rs_row, rs_row, sdiag);
-                        if (ha != 0.) add_val(rs_row, base + 0, -ha);
-                        if (hb != 0.) add_val(rs_row, base + 1, -hb);
-                    }
-                }
-            }
-        };
-        if (pool_.thread_count() > 1 && n >= 8192) {
-            pool_.parallel_for(0, grid.nx, 2, run_slabs);
-        } else {
-            run_slabs(0, grid.nx);
-        }
+        enthalpy_detail::assemble_enthalpy_jacobian(grid, jacobian_sides(), k_ss, second_order, jacobian_, pool_);
     }
 
     bool build_newton_preconditioner() {
@@ -862,7 +544,7 @@ struct EnthalpyRun::Impl {
         } else {
             // Adaptive inexact Newton forcing matching ModelHRun3D (1e-3..2e-3 far,
             // tightening near convergence; Stage 1 automatically tightens to 1e-7 if needed).
-            policy.true_residual_limit = (eq_ratio > 1e-4) ? 2e-3 : (eq_ratio > 1e-7 ? 1e-3 : 5e-4);
+            policy.true_residual_limit = coupled_newton::adaptive_inexact_gmres_tol(eq_ratio);
         }
 
         auto rebuild_precond = [&]() {
@@ -933,7 +615,7 @@ struct EnthalpyRun::Impl {
         const double alpha_env = (pool_.thread_count() > 1 && n >= 16384)
             ? pool_.parallel_reduce(0, n, 8192, 1.0, safe_alpha_chunk, [](double u, double v) { return std::min(u, v); })
             : safe_alpha_chunk(0, n);
-        double alpha = std::min((max_delta > 150.) ? (150. / max_delta) : 1.0, std::max(alpha_env, 1. / 65536.));
+        const double alpha0 = std::min((max_delta > 150.) ? (150. / max_delta) : 1.0, std::max(alpha_env, 1. / 65536.));
         const std::array<std::size_t, 2> side_order = (uses_co2_eos(a.fluid) && !uses_co2_eos(b.fluid))
             ? std::array<std::size_t, 2>{1, 0} : std::array<std::size_t, 2>{0, 1};
 
@@ -949,146 +631,145 @@ struct EnthalpyRun::Impl {
         auto& ha = tr_ha_; auto& hb = tr_hb_;
         auto& cra = tr_cra_; auto& crb = tr_crb_; auto& crs = tr_crs_;
         const int max_ls = (mode == 2) ? 14 : 10;
-        for (int ls = 0; ls < max_ls && alpha >= 1. / 65536.; ++ls, alpha *= 0.5) {
-            if (is_cancelled()) { cancelled_out = true; return true; }
-            struct StepCheck { double dT = 0.; int ok = 1; };
-            auto upd_chunk = [&](std::size_t lo, std::size_t hi) {
-                StepCheck loc;
-                const double* dp = gmres_out.delta.data();
-                for (std::size_t p = lo; p < hi; ++p) {
-                    const double da = alpha * dp[3 * p + 0];
-                    const double db = alpha * dp[3 * p + 1];
-                    const double ds = alpha * dp[3 * p + 2];
-                    const double nta = sa.temperature_star[p] + da;
-                    const double ntb = sb.temperature_star[p] + db;
-                    const double nts = old_solid[p] + ds;
-                    ta[p] = nta; tb[p] = ntb; ts[p] = nts;
-                    if (!std::isfinite(nta) || !std::isfinite(ntb) || !std::isfinite(nts)
-                        || nta <= 0. || ntb <= 0.) {
-                        loc.ok = 0; break;
+        const auto ls_status = coupled_newton::backtrack_alpha(
+            alpha0, 1. / 65536., max_ls, [&](int ls, double alpha) {
+                if (is_cancelled()) { cancelled_out = true; return coupled_newton::TrialStatus::cancelled; }
+                struct StepCheck { double dT = 0.; int ok = 1; };
+                auto upd_chunk = [&](std::size_t lo, std::size_t hi) {
+                    StepCheck loc;
+                    const double* dp = gmres_out.delta.data();
+                    for (std::size_t p = lo; p < hi; ++p) {
+                        const double da = alpha * dp[3 * p + 0];
+                        const double db = alpha * dp[3 * p + 1];
+                        const double ds = alpha * dp[3 * p + 2];
+                        const double nta = sa.temperature_star[p] + da;
+                        const double ntb = sb.temperature_star[p] + db;
+                        const double nts = old_solid[p] + ds;
+                        ta[p] = nta; tb[p] = ntb; ts[p] = nts;
+                        if (!std::isfinite(nta) || !std::isfinite(ntb) || !std::isfinite(nts)
+                            || nta <= 0. || ntb <= 0.) {
+                            loc.ok = 0; break;
+                        }
+                        loc.dT = std::max({loc.dT, std::abs(da), std::abs(db), std::abs(ds)});
                     }
-                    loc.dT = std::max({loc.dT, std::abs(da), std::abs(db), std::abs(ds)});
-                }
-                return loc;
-            };
-            const StepCheck sc = (pool_.thread_count() > 1 && n >= 16384)
-                ? pool_.parallel_reduce(0, n, 8192, StepCheck{}, upd_chunk,
-                    [](const StepCheck& u, const StepCheck& v) {
-                        return StepCheck{std::max(u.dT, v.dT), (u.ok && v.ok) ? 1 : 0};
-                    })
-                : upd_chunk(0, n);
-            if (!sc.ok) continue;
-            const double trial_dT = sc.dT;
-
-            bool ok = true;
-            const ArrayView<double> trial_t[2]{output(ta), output(tb)};
-            const ArrayView<double> trial_h[2]{output(ha), output(hb)};
-            double trial_dh = 0.;
-            bool trial_cancelled = false;
-            for (std::size_t ord = 0; ord < 2 && ok; ++ord) {
-                const std::size_t s = side_order[ord];
-                const auto& prev_sd = *sides[s];
-                const auto& inp = prev_sd.input;
-                const auto lanes = std::min(control.cpu_threads, n);
-                std::vector<double> dh_lane(lanes, 0.);
-                std::vector<unsigned char> lane_ok(lanes, 1);
-                trial_cancelled = property_cells(true, [&](std::size_t lane, std::size_t p, EnthalpyEOS& local) {
-                    const double tp = trial_t[s][p];
-                    if (tp == prev_sd.temperature_star[p]) {
-                        trial_h[s][p] = prev_sd.star[p];
-                        tr_cp_[s][p] = prev_sd.cp[p];
-                        tr_k_[s][p] = prev_sd.k[p];
-                        tr_dh_[s][p] = prev_sd.dh[p];
-                        return true;
-                    }
-                    const char* trial_tag = s == 0 ? "Newton trial A" : "Newton trial B";
-                    EnthalpyPTState actual{};
-                    try { actual = eval_side_state_fast(s, tp, inp.pressure[p], p, trial_tag, local, true); }
-                    catch (const std::invalid_argument&) { lane_ok[lane] = 0; }
-                    catch (const std::domain_error&) { lane_ok[lane] = 0; }
-                    catch (const CoolProp::CoolPropBaseError&) { lane_ok[lane] = 0; }
-                    if (!lane_ok[lane]) return false;
-                    trial_h[s][p] = actual.enthalpy;
-                    tr_cp_[s][p] = actual.cp;
-                    double kv = 0.;
-                    if (inp.conductivity_source != ConductivitySource::local_eos) {
-                        kv = inp.effective_conductivity[p];
-                    } else {
-                        const double raw_k = (inp.energy == EnergyRelation::eos_h_TP) ? actual.conductivity
-                            : local.conductivity(inp.fluid, tp, inp.pressure[p]);
-                        kv = inp.epsilon[p] * raw_k;
-                    }
-                    tr_k_[s][p] = kv;
-                    tr_dh_[s][p] = kv / actual.cp;
-                    dh_lane[lane] = std::max(dh_lane[lane], std::abs(actual.enthalpy - prev_sd.star[p]) / result.enthalpy_update_scale[s]);
-                    lane_ok[lane] = (std::isfinite(kv) && std::isfinite(tr_dh_[s][p])) ? 1 : 0;
-                    return lane_ok[lane] != 0;
-                });
-                for (std::size_t lane = 0; lane < lanes; ++lane) {
-                    trial_dh = std::max(trial_dh, dh_lane[lane]);
-                    ok = ok && (lane_ok[lane] != 0);
-                }
-                if (trial_cancelled) { cancelled_out = true; return true; }
-            }
-            if (!ok || !std::isfinite(trial_dh)) continue;
-
-            const FluidEnergyView fev_a{view(ha), view(ta), a.hv, view(tr_k_[0]), a.mass_x, a.mass_y, a.mass_z, sa.hin};
-            const FluidEnergyView fev_b{view(hb), view(tb), b.hv, view(tr_k_[1]), b.mass_x, b.mass_y, b.mass_z, sb.hin};
-            EnergyAudit cand_audit{};
-            try {
-                cand_audit = thermal_energy_audit_sou(
-                    grid, fev_a, fev_b, view(ts), k_ss, output(cra), output(crb), output(crs), &pool_);
-            } catch (const std::domain_error&) {
-                continue;
-            }
-            if (is_cancelled()) { cancelled_out = true; return true; }
-
-            auto sq_chunk = [&](std::size_t lo, std::size_t hi) {
-                double s = 0.;
-                for (std::size_t p = lo; p < hi; ++p)
-                    s += cra[p] * cra[p] + crb[p] * crb[p] + crs[p] * crs[p];
-                return s;
-            };
-            const double cand_res_sq = (pool_.thread_count() > 1 && n >= 16384)
-                ? pool_.parallel_reduce(0, n, 8192, 0., sq_chunk, [](double u, double v) { return u + v; })
-                : sq_chunk(0, n);
-            const double cand_res_norm = std::sqrt(cand_res_sq);
-            const bool gates_now = check_convergence(trial_dT, cand_audit);
-            // Single monotone Lyapunov merit function ||R||_2 prevents multi-metric 2-cycles
-            // across minmod slope-limiter kinks (matching ModelHRun3D's monotone line search).
-            const bool improved = cand_res_norm < cur_res_norm || gates_now;
-            // On Stage 3 (M-matrix FOU defect-correction), only allow a single bounded
-            // non-monotone step if strict descent failed at larger alphas.
-            const bool watchdog_ok = (mode == 2 && ls == 2 && cand_res_norm <= 1.05 * cur_res_norm);
-            if (std::isfinite(cand_res_norm) && (improved || watchdog_ok)) {
-                auto copy_accepted = [&](std::size_t lo, std::size_t hi) {
-                    std::copy_n(ta.data() + lo, hi - lo, sa.t.data + lo);
-                    std::copy_n(ha.data() + lo, hi - lo, sa.h.data + lo);
-                    std::copy_n(tb.data() + lo, hi - lo, sb.t.data + lo);
-                    std::copy_n(hb.data() + lo, hi - lo, sb.h.data + lo);
-                    std::copy_n(ts.data() + lo, hi - lo, state.solid.data + lo);
+                    return loc;
                 };
-                if (pool_.thread_count() > 1 && n >= 16384) pool_.parallel_for(0, n, 8192, copy_accepted);
-                else copy_accepted(0, n);
-                for (std::size_t s = 0; s < 2; ++s) {
-                    auto& to = *sides[s];
-                    to.cp.swap(tr_cp_[s]);
-                    to.k.swap(tr_k_[s]);
-                    to.dh.swap(tr_dh_[s]);
+                const StepCheck sc = (pool_.thread_count() > 1 && n >= 16384)
+                    ? pool_.parallel_reduce(0, n, 8192, StepCheck{}, upd_chunk,
+                        [](const StepCheck& u, const StepCheck& v) {
+                            return StepCheck{std::max(u.dT, v.dT), (u.ok && v.ok) ? 1 : 0};
+                        })
+                    : upd_chunk(0, n);
+                if (!sc.ok) return coupled_newton::TrialStatus::rejected;
+                const double trial_dT = sc.dT;
+
+                bool ok = true;
+                const ArrayView<double> trial_t[2]{output(ta), output(tb)};
+                const ArrayView<double> trial_h[2]{output(ha), output(hb)};
+                double trial_dh = 0.;
+                bool trial_cancelled = false;
+                for (std::size_t ord = 0; ord < 2 && ok; ++ord) {
+                    const std::size_t s = side_order[ord];
+                    const auto& prev_sd = *sides[s];
+                    const auto& inp = prev_sd.input;
+                    const auto lanes = std::min(control.cpu_threads, n);
+                    std::vector<double> dh_lane(lanes, 0.);
+                    std::vector<unsigned char> lane_ok(lanes, 1);
+                    trial_cancelled = property_cells(true, [&](std::size_t lane, std::size_t p, EnthalpyEOS& local) {
+                        const double tp = trial_t[s][p];
+                        if (tp == prev_sd.temperature_star[p]) {
+                            trial_h[s][p] = prev_sd.star[p];
+                            tr_cp_[s][p] = prev_sd.cp[p];
+                            tr_k_[s][p] = prev_sd.k[p];
+                            tr_dh_[s][p] = prev_sd.dh[p];
+                            return true;
+                        }
+                        const char* trial_tag = s == 0 ? "Newton trial A" : "Newton trial B";
+                        EnthalpyPTState actual{};
+                        try { actual = eval_side_state_fast(s, tp, inp.pressure[p], p, trial_tag, local, true); }
+                        catch (const std::invalid_argument&) { lane_ok[lane] = 0; }
+                        catch (const std::domain_error&) { lane_ok[lane] = 0; }
+                        catch (const CoolProp::CoolPropBaseError&) { lane_ok[lane] = 0; }
+                        if (!lane_ok[lane]) return false;
+                        trial_h[s][p] = actual.enthalpy;
+                        tr_cp_[s][p] = actual.cp;
+                        double kv = 0.;
+                        if (inp.conductivity_source != ConductivitySource::local_eos) {
+                            kv = inp.effective_conductivity[p];
+                        } else {
+                            const double raw_k = (inp.energy == EnergyRelation::eos_h_TP) ? actual.conductivity
+                                : local.conductivity(inp.fluid, tp, inp.pressure[p]);
+                            kv = inp.epsilon[p] * raw_k;
+                        }
+                        tr_k_[s][p] = kv;
+                        tr_dh_[s][p] = kv / actual.cp;
+                        dh_lane[lane] = std::max(dh_lane[lane], std::abs(actual.enthalpy - prev_sd.star[p]) / result.enthalpy_update_scale[s]);
+                        lane_ok[lane] = (std::isfinite(kv) && std::isfinite(tr_dh_[s][p])) ? 1 : 0;
+                        return lane_ok[lane] != 0;
+                    });
+                    for (std::size_t lane = 0; lane < lanes; ++lane) {
+                        trial_dh = std::max(trial_dh, dh_lane[lane]);
+                        ok = ok && (lane_ok[lane] != 0);
+                    }
+                    if (trial_cancelled) { cancelled_out = true; return coupled_newton::TrialStatus::cancelled; }
                 }
-                ra.swap(cra); rb.swap(crb); rs.swap(crs);
-                result.temperature_update = trial_dT;
-                result.residual = trial_dh;
-                result.final_audit = cand_audit;
-                result.q_a = cand_audit.q_a;
-                result.q_b = cand_audit.q_b;
-                result.energy_imbalance = std::abs(cand_audit.net)
-                    / std::max({std::abs(cand_audit.q_a), std::abs(cand_audit.q_b), 1e-30});
-                record_aa_anchor(sa, sb);
-                return true;
-            }
-        }
-        return false;
+                if (!ok || !std::isfinite(trial_dh)) return coupled_newton::TrialStatus::rejected;
+
+                const FluidEnergyView fev_a{view(ha), view(ta), a.hv, view(tr_k_[0]), a.mass_x, a.mass_y, a.mass_z, sa.hin};
+                const FluidEnergyView fev_b{view(hb), view(tb), b.hv, view(tr_k_[1]), b.mass_x, b.mass_y, b.mass_z, sb.hin};
+                EnergyAudit cand_audit{};
+                try {
+                    cand_audit = thermal_energy_audit_sou(
+                        grid, fev_a, fev_b, view(ts), k_ss, output(cra), output(crb), output(crs), &pool_);
+                } catch (const std::domain_error&) {
+                    return coupled_newton::TrialStatus::rejected;
+                }
+                if (is_cancelled()) { cancelled_out = true; return coupled_newton::TrialStatus::cancelled; }
+
+                auto sq_chunk = [&](std::size_t lo, std::size_t hi) {
+                    double s = 0.;
+                    for (std::size_t p = lo; p < hi; ++p)
+                        s += cra[p] * cra[p] + crb[p] * crb[p] + crs[p] * crs[p];
+                    return s;
+                };
+                const double cand_res_sq = (pool_.thread_count() > 1 && n >= 16384)
+                    ? pool_.parallel_reduce(0, n, 8192, 0., sq_chunk, [](double u, double v) { return u + v; })
+                    : sq_chunk(0, n);
+                const double cand_res_norm = std::sqrt(cand_res_sq);
+                const bool gates_now = check_convergence(trial_dT, cand_audit);
+                const bool improved = cand_res_norm < cur_res_norm || gates_now;
+                const bool watchdog_ok = (mode == 2 && ls == 2 && cand_res_norm <= 1.05 * cur_res_norm);
+                if (std::isfinite(cand_res_norm) && (improved || watchdog_ok)) {
+                    auto copy_accepted = [&](std::size_t lo, std::size_t hi) {
+                        std::copy_n(ta.data() + lo, hi - lo, sa.t.data + lo);
+                        std::copy_n(ha.data() + lo, hi - lo, sa.h.data + lo);
+                        std::copy_n(tb.data() + lo, hi - lo, sb.t.data + lo);
+                        std::copy_n(hb.data() + lo, hi - lo, sb.h.data + lo);
+                        std::copy_n(ts.data() + lo, hi - lo, state.solid.data + lo);
+                    };
+                    if (pool_.thread_count() > 1 && n >= 16384) pool_.parallel_for(0, n, 8192, copy_accepted);
+                    else copy_accepted(0, n);
+                    for (std::size_t s = 0; s < 2; ++s) {
+                        auto& to = *sides[s];
+                        to.cp.swap(tr_cp_[s]);
+                        to.k.swap(tr_k_[s]);
+                        to.dh.swap(tr_dh_[s]);
+                    }
+                    ra.swap(cra); rb.swap(crb); rs.swap(crs);
+                    result.temperature_update = trial_dT;
+                    result.residual = trial_dh;
+                    result.final_audit = cand_audit;
+                    result.q_a = cand_audit.q_a;
+                    result.q_b = cand_audit.q_b;
+                    result.energy_imbalance = std::abs(cand_audit.net)
+                        / std::max({std::abs(cand_audit.q_a), std::abs(cand_audit.q_b), 1e-30});
+                    record_aa_anchor(sa, sb);
+                    return coupled_newton::TrialStatus::accepted;
+                }
+                return coupled_newton::TrialStatus::rejected;
+            });
+        return ls_status == coupled_newton::TrialStatus::accepted
+            || ls_status == coupled_newton::TrialStatus::cancelled;
     }
 
     void advance_temperature() {
