@@ -3,9 +3,8 @@
 #include "tpmshx/thread_pool.hpp"
 
 #include "anderson.hpp"
+#include "coupled_thermal_linear.hpp"
 #include "eos_pt_table.hpp"
-#include "model_h_block_gmg.hpp"
-#include "model_h_coupled_gmres.hpp"
 
 #include <CoolProp/Exceptions.h>
 
@@ -797,10 +796,9 @@ struct EnthalpyRun::Impl {
         const std::array<ArrayView<const double>, 3> cur_views{
             view(side_a->t), view(side_b->t), view(state.solid)
         };
-        const Side* sides[]{&*side_a, &*side_b};
         return linear_.build_preconditioner(
             grid, mesh, sv_a, sv_b, k_ss, true, cur_views, jacobian_,
-            [&](int s, std::size_t cell) -> double { return sides[s]->cp[cell]; }, pool_);
+            view(side_a->cp), view(side_b->cp), pool_);
     }
 
     bool check_convergence(double temperature_update, const EnergyAudit& audit) {

@@ -2,7 +2,7 @@
 
 #include "tpmshx/fluid_properties.hpp"
 #include "tpmshx/model_h_iteration.hpp"
-#include "tpmshx/temperature_driver.hpp"
+#include "tpmshx/thermal_types.hpp"
 
 #include <array>
 #include <limits>

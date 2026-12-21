@@ -1,6 +1,6 @@
 #pragma once
 
-#include "tpmshx/finite_volume.hpp"
+#include "tpmshx/thermal_types.hpp"
 #include <array>
 #include <memory>
 #include <vector>
@@ -8,8 +8,6 @@
 namespace tpmshx {
 
 enum class TemperatureScheme { cell_centered_2d, cell_centered_3d };
-enum class TemperatureStop { converged, budget_exhausted, cancelled };
-struct PhysicalHeatLedger;
 
 struct TemperatureFluidView {
     ArrayView<const double> conductivity, hv, epsilon, rho_cp;

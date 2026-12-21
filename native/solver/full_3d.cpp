@@ -1015,7 +1015,7 @@ struct ThermalRun {
     const std::array<SidePhysics,2> physics;
     const bool cell_centered;
     EnthalpyEOS eos;
-    StaggeredTemperatureDriver staggered;
+    MacFaceProjector mac_projector;
     std::array<double,2> dispersion{},hv_ratio{1.,1.};
     std::array<Values,2> conductivity,rho_cp,hv;
     std::array<Values,3> temperature;
@@ -1760,7 +1760,7 @@ void ThermalRun::start_enthalpy(const EnthalpyRunState* saved) {
         for(std::size_t s=0;s<2;++s) {
             auto faces=e.face_velocity[s];
             balance_outflow(g,side(s).direction,faces,multiply(epsilon(s),view(result.flow[s].density_real)));
-            const auto projected=staggered.project_capacity_faces(g,epsilon(s),view(result.flow[s].density_real),views(faces),control.enthalpy.cpu_threads);
+            const auto projected=mac_projector.project_capacity_faces(g,epsilon(s),view(result.flow[s].density_real),views(faces),control.enthalpy.cpu_threads);
             e.mass[s]=mass_faces(g,projected.velocity,epsilon(s),result.flow[s].density_real);
             if(const auto* error=port_check::energy_error(g,side(s),e.mass[s]))throw std::invalid_argument(error);
             e.enthalpy[s].resize(temperature[s].size());
