@@ -10,7 +10,7 @@
 #include "tpmshx/model_h_3d.hpp"
 #include "tpmshx/pressure_reference.hpp"
 #include "tpmshx/simple_3d.hpp"
-#include "tpmshx/temperature_staggered.hpp"
+#include "tpmshx/mac_face_projection.hpp"
 #include "tpmshx/conservative_energy.hpp"
 
 #include <array>

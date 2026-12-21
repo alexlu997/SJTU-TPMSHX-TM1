@@ -51,7 +51,9 @@ set_property(SOURCE
     "${TPMSHX_ROOT}/native/solver/conservative_energy.cpp"
     "${TPMSHX_ROOT}/native/solver/enthalpy_sweeps.cpp"
     "${TPMSHX_ROOT}/native/solver/temperature_driver.cpp"
-    "${TPMSHX_ROOT}/native/solver/temperature_staggered.cpp"
+    "${TPMSHX_ROOT}/native/solver/mac_face_projection.cpp"
+    "${TPMSHX_ROOT}/native/solver/block_thermal_gmg.cpp"
+    "${TPMSHX_ROOT}/native/solver/model_h_system.cpp"
     "${TPMSHX_ROOT}/native/solver/model_h_2d.cpp"
     "${TPMSHX_ROOT}/native/solver/model_h_3d.cpp"
     "${TPMSHX_ROOT}/native/preprocess/preparation_flow.cpp"
@@ -77,28 +79,39 @@ else()
     target_compile_options(tpmshx_simd_kernels PRIVATE ${TPMSHX_SOLVER_FP_OPTIONS})
 endif()
 
+add_library(tpmshx_coupled_thermal STATIC
+    "${TPMSHX_ROOT}/native/solver/coupled_gmres.cpp"
+    "${TPMSHX_ROOT}/native/solver/block_thermal_gmg.cpp"
+    "${TPMSHX_ROOT}/native/solver/coupled_thermal_linear.cpp"
+    "${TPMSHX_ROOT}/native/solver/model_h_system.cpp")
+target_include_directories(tpmshx_coupled_thermal PUBLIC "${TPMSHX_ROOT}/native/solver" "${TPMSHX_ROOT}/native/include")
+target_include_directories(tpmshx_coupled_thermal SYSTEM PRIVATE "${TPMSHX_NATIVE_DEPS_ROOT}/src/Eigen-5.0.1")
+target_compile_definitions(tpmshx_coupled_thermal PRIVATE EIGEN_MPL2_ONLY)
+target_link_libraries(tpmshx_coupled_thermal PUBLIC tpmshx_models tpmshx_energy tpmshx_simd_kernels)
+target_compile_options(tpmshx_coupled_thermal PRIVATE ${TPMSHX_SOLVER_FP_OPTIONS})
+
 add_library(tpmshx_enthalpy STATIC "${TPMSHX_ROOT}/native/solver/enthalpy_driver.cpp"
     "${TPMSHX_ROOT}/native/solver/enthalpy_eos.cpp")
 target_include_directories(tpmshx_enthalpy PUBLIC "${TPMSHX_ROOT}/native/include")
 target_include_directories(tpmshx_enthalpy SYSTEM PRIVATE "${TPMSHX_NATIVE_DEPS_ROOT}/src/Eigen-5.0.1")
 target_compile_definitions(tpmshx_enthalpy PRIVATE EIGEN_MPL2_ONLY)
-target_link_libraries(tpmshx_enthalpy PUBLIC tpmshx_models tpmshx_energy tpmshx_simd_kernels)
+target_link_libraries(tpmshx_enthalpy PUBLIC tpmshx_coupled_thermal)
 target_compile_options(tpmshx_enthalpy PRIVATE ${TPMSHX_SOLVER_FP_OPTIONS})
 add_library(tpmshx_model_h_2d STATIC "${TPMSHX_ROOT}/native/solver/model_h_2d.cpp")
-target_link_libraries(tpmshx_model_h_2d PUBLIC tpmshx_models tpmshx_energy tpmshx_simd_kernels)
+target_link_libraries(tpmshx_model_h_2d PUBLIC tpmshx_coupled_thermal)
 target_include_directories(tpmshx_model_h_2d SYSTEM PRIVATE "${TPMSHX_NATIVE_DEPS_ROOT}/src/Eigen-5.0.1")
 target_compile_definitions(tpmshx_model_h_2d PRIVATE EIGEN_MPL2_ONLY)
 target_compile_options(tpmshx_model_h_2d PRIVATE ${TPMSHX_SOLVER_FP_OPTIONS})
 add_library(tpmshx_model_h_3d STATIC "${TPMSHX_ROOT}/native/solver/model_h_3d.cpp")
-target_link_libraries(tpmshx_model_h_3d PUBLIC tpmshx_models tpmshx_energy tpmshx_simd_kernels)
+target_link_libraries(tpmshx_model_h_3d PUBLIC tpmshx_coupled_thermal)
 target_include_directories(tpmshx_model_h_3d SYSTEM PRIVATE "${TPMSHX_NATIVE_DEPS_ROOT}/src/Eigen-5.0.1")
 target_compile_definitions(tpmshx_model_h_3d PRIVATE EIGEN_MPL2_ONLY)
 target_compile_options(tpmshx_model_h_3d PRIVATE ${TPMSHX_SOLVER_FP_OPTIONS})
-add_library(tpmshx_temperature_staggered STATIC "${TPMSHX_ROOT}/native/solver/temperature_staggered.cpp")
-target_include_directories(tpmshx_temperature_staggered SYSTEM PRIVATE "${TPMSHX_NATIVE_DEPS_ROOT}/src/Eigen-5.0.1")
-target_compile_definitions(tpmshx_temperature_staggered PRIVATE EIGEN_MPL2_ONLY)
-target_link_libraries(tpmshx_temperature_staggered PUBLIC tpmshx_models tpmshx_energy tpmshx_simd_kernels SuperLU::LU Threads::Threads)
-target_compile_options(tpmshx_temperature_staggered PRIVATE ${TPMSHX_SOLVER_FP_OPTIONS})
+add_library(tpmshx_mac_projection STATIC "${TPMSHX_ROOT}/native/solver/mac_face_projection.cpp")
+target_include_directories(tpmshx_mac_projection SYSTEM PRIVATE "${TPMSHX_NATIVE_DEPS_ROOT}/src/Eigen-5.0.1")
+target_compile_definitions(tpmshx_mac_projection PRIVATE EIGEN_MPL2_ONLY)
+target_link_libraries(tpmshx_mac_projection PUBLIC tpmshx_models tpmshx_energy tpmshx_simd_kernels SuperLU::LU Threads::Threads)
+target_compile_options(tpmshx_mac_projection PRIVATE ${TPMSHX_SOLVER_FP_OPTIONS})
 include("${TPMSHX_ROOT}/engineering/native_build/cmake/pressure-reference.cmake")
 add_custom_target(tpmshx_state_build_identity
     COMMAND "${CMAKE_COMMAND}"
@@ -113,7 +126,7 @@ target_include_directories(tpmshx_run_state PUBLIC "${TPMSHX_ROOT}/native/includ
     PRIVATE "${CMAKE_CURRENT_BINARY_DIR}")
 add_library(tpmshx_full_3d STATIC "${TPMSHX_ROOT}/native/solver/full_3d.cpp"
     "${TPMSHX_ROOT}/native/solver/true_h_preparation.cpp")
-target_link_libraries(tpmshx_full_3d PUBLIC tpmshx_run_state tpmshx_simple tpmshx_temperature_staggered
+target_link_libraries(tpmshx_full_3d PUBLIC tpmshx_run_state tpmshx_simple tpmshx_mac_projection
     tpmshx_model_h_2d tpmshx_model_h_3d tpmshx_enthalpy tpmshx_pressure_reference)
 target_compile_options(tpmshx_full_3d PRIVATE ${TPMSHX_SOLVER_FP_OPTIONS})
 
@@ -195,9 +208,9 @@ if(APPLE)
 endif()
 target_compile_options(tpmshx_simple PRIVATE ${TPMSHX_SOLVER_FP_OPTIONS})
 
-set(warning_targets tpmshx_simd_kernels tpmshx_run_state tpmshx_energy tpmshx_models tpmshx_temperature
+set(warning_targets tpmshx_simd_kernels tpmshx_coupled_thermal tpmshx_run_state tpmshx_energy tpmshx_models tpmshx_temperature
     tpmshx_quick_design tpmshx_solver_stage tpmshx_enthalpy tpmshx_model_h_2d tpmshx_model_h_3d
-    tpmshx_temperature_staggered tpmshx_pressure_reference tpmshx_full_3d tpmshx_refinement_2d
+    tpmshx_mac_projection tpmshx_pressure_reference tpmshx_full_3d tpmshx_refinement_2d
     tpmshx_full_2d tpmshx_pressure tpmshx_simple)
 set_property(SOURCE
     "${TPMSHX_ROOT}/tests/cpp/conservative_energy_smoke.cpp"

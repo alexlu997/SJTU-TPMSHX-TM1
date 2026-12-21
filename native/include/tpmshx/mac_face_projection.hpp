@@ -1,6 +1,6 @@
 #pragma once
 
-#include "tpmshx/temperature_driver.hpp"
+#include "tpmshx/finite_volume.hpp"
 #include <array>
 #include <memory>
 #include <vector>
@@ -13,7 +13,7 @@ struct MacProjectionInfo {
     double rhs_mean = 0, residual_relative = 0;
 };
 struct MacProjectionResult {
-    std::array<std::vector<double>,3> velocity;
+    std::array<std::vector<double>, 3> velocity;
     std::vector<double> potential;
     MacProjectionInfo info;
 };
@@ -25,17 +25,17 @@ std::vector<double> solve_mac_neumann_bordered(
 // Capacity-weighted staggered MAC velocity projection (used by true-h mass faces).
 // Uses parallel StructuredPressureGmg PCG on a pinned SPD Laplacian (zero-mean
 // shifted) with bordered SuperLU fallback for tiny grids.
-class StaggeredTemperatureDriver {
+class MacFaceProjector {
 public:
-    StaggeredTemperatureDriver();
-    ~StaggeredTemperatureDriver();
-    StaggeredTemperatureDriver(const StaggeredTemperatureDriver&) = delete;
-    StaggeredTemperatureDriver& operator=(const StaggeredTemperatureDriver&) = delete;
+    MacFaceProjector();
+    ~MacFaceProjector();
+    MacFaceProjector(const MacFaceProjector&) = delete;
+    MacFaceProjector& operator=(const MacFaceProjector&) = delete;
 
     MacProjectionResult project_capacity_faces(
         const GridView& grid, ArrayView<const double> epsilon,
         ArrayView<const double> rho_cp,
-        const std::array<ArrayView<const double>,3>& velocity,
+        const std::array<ArrayView<const double>, 3>& velocity,
         std::size_t cpu_threads = 1);
 private:
     struct Impl;

@@ -1,4 +1,4 @@
-#include "tpmshx/temperature_staggered.hpp"
+#include "tpmshx/mac_face_projection.hpp"
 #include "tpmshx/superlu_solve.h"
 #include "tpmshx/thread_pool.hpp"
 #include "structured_pressure_gmg.hpp"
@@ -21,20 +21,20 @@ template <class T> ArrayView<const double> view(const T& x) { return {x.data(), 
 
 std::size_t product(std::size_t a, std::size_t b) {
     if (!a || !b || a > std::numeric_limits<std::size_t>::max() / b)
-        throw std::invalid_argument("invalid staggered grid extent");
+        throw std::invalid_argument("invalid MAC grid extent");
     return a * b;
 }
 
 template <class T> void check(ArrayView<T> x, std::size_t n, bool finite = true) {
-    if (!x.data || x.size != n) throw std::invalid_argument("staggered array extent mismatch");
+    if (!x.data || x.size != n) throw std::invalid_argument("MAC array extent mismatch");
     if (finite) for (std::size_t p = 0; p < n; ++p)
-        if (!std::isfinite(x[p])) throw std::invalid_argument("nonfinite staggered input");
+        if (!std::isfinite(x[p])) throw std::invalid_argument("nonfinite MAC input");
 }
 
 void coefficient(ArrayView<const double> x, std::size_t n, bool positive = false) {
     check(x, n);
     for (std::size_t p = 0; p < n; ++p) if (positive ? x[p] <= 0. : x[p] < 0.)
-        throw std::invalid_argument("invalid staggered coefficient");
+        throw std::invalid_argument("invalid MAC coefficient");
 }
 
 struct Mesh {
@@ -181,7 +181,7 @@ PressureSystem build_pinned_laplacian(const Mesh& mesh) {
 
 }  // namespace
 
-struct StaggeredTemperatureDriver::Impl {
+struct MacFaceProjector::Impl {
     Coordinate shape{};
     PressureSystem pinned_sys;
     pressure_gmg::StructuredPressureGmg gmg;
@@ -303,8 +303,8 @@ struct StaggeredTemperatureDriver::Impl {
     }
 };
 
-StaggeredTemperatureDriver::StaggeredTemperatureDriver() : impl_(std::make_unique<Impl>()) {}
-StaggeredTemperatureDriver::~StaggeredTemperatureDriver() = default;
+MacFaceProjector::MacFaceProjector() : impl_(std::make_unique<Impl>()) {}
+MacFaceProjector::~MacFaceProjector() = default;
 
 Vector solve_mac_neumann_bordered(const GridView& grid, ArrayView<const double> divergence) {
     const Mesh mesh(grid);
@@ -312,7 +312,7 @@ Vector solve_mac_neumann_bordered(const GridView& grid, ArrayView<const double> 
     return bordered(Laplacian(mesh), divergence);
 }
 
-MacProjectionResult StaggeredTemperatureDriver::project_capacity_faces(const GridView& grid,
+MacProjectionResult MacFaceProjector::project_capacity_faces(const GridView& grid,
     ArrayView<const double> epsilon, ArrayView<const double> rho_cp,
     const std::array<ArrayView<const double>, 3>& velocity, std::size_t cpu_threads) {
     return impl_->project(grid, epsilon, rho_cp, velocity, cpu_threads);

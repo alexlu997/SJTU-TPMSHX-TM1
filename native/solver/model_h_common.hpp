@@ -1,7 +1,7 @@
 #pragma once
 // Shared by the actual 2D and 3D model-h thermal drivers.
 #include "tpmshx/model_h_iteration.hpp"
-#include "tpmshx/temperature_driver.hpp"
+#include "tpmshx/thermal_types.hpp"
 #include "tpmshx/model_coefficients.hpp"
 #include <Eigen/Dense>
 #include <algorithm>
