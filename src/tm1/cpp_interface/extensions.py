@@ -18,7 +18,7 @@ if TYPE_CHECKING:
     from . import _tm1_geometry, _tm1_preparation, _tm1_result, _tm1_solver
 
 _ModT = TypeVar('_ModT', bound=ModuleType)
-_VERSIONS = {'result': 3, 'geometry': 4, 'preparation': 5, 'solver': 3}
+_VERSIONS = {'result': 3, 'geometry': 5, 'preparation': 5, 'solver': 3}
 _LOCK = threading.Lock()
 _Identity = tuple[int, int, int, int]
 

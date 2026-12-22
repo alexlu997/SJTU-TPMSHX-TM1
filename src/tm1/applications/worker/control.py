@@ -79,18 +79,23 @@ def _reply_frame(identifier, message):
         return encode(ProtocolError(-32603, 'internal.error', str(exc),
                                     exception=type(exc).__name__, notes=[]).reply(identifier))
 
-def _queries(catalog, args, queries, events, exchange=None):
+def _queries(catalog, args, queries, events, exchange=None, mesh_cache=None):
     from .query import warm_geometry
+    from .surface_mesh import export_lattice_mesh, export_surface_mesh
     while item := queries.get():
         identifier, method, params = item
         try:
             handler = catalog.handler(method)
             if method == 'protocol.hello':
                 result = handler(catalog, args, exchange=exchange, **params)
+            elif method == 'geometry.export_lattice_mesh':
+                result = export_lattice_mesh(exchange, mesh_cache, **params)
             elif method == 'result.export_field_block':
                 if exchange is None:
                     raise ProtocolError(-32000, 'block.unavailable', 'Field exchange session is not enabled.')
                 result = exchange.export_job(**params)
+            elif method == 'result.export_surface_mesh':
+                result = export_surface_mesh(exchange, mesh_cache, **params)
             elif method == 'result.release_block':
                 if exchange is None:
                     raise ProtocolError(-32000, 'block.unavailable', 'Field exchange session is not enabled.')
@@ -196,8 +201,10 @@ class Service:
         from tm1.run_control.module_ports import RunControl, resolve_control
         from .field_exchange import FieldExchange
         from .job_store import JobStore
+        from .surface_mesh import GeometryCache
         self.store = JobStore(args.job_store)
         self.exchange = FieldExchange()
+        self.mesh_cache = GeometryCache()
         self.catalog = catalog
         self.incoming = incoming
         self.writer = writer
@@ -388,7 +395,7 @@ def serve(reader, writer, args):
     events, queries = Queue(), Queue()
     service = Service(args, catalog, events, writer)
     Thread(target=_read, args=(reader, catalog, events), name='client-reader', daemon=True).start()
-    query_thread = Thread(target=_queries, args=(catalog, args, queries, events, service.exchange),
+    query_thread = Thread(target=_queries, args=(catalog, args, queries, events, service.exchange, service.mesh_cache),
                           name='query', daemon=True)
     query_thread.start()
     try:
@@ -433,6 +440,20 @@ def serve(reader, writer, args):
                         continue
                     queries.put((identifier, method, dict(job_snapshot=snapshot, expected_result_id=expected)))
                     continue
+                if method == 'result.export_surface_mesh':
+                    try:
+                        job_id = params['job_id']
+                        if not isinstance(job_id, str) or not job_id:
+                            raise ProtocolError(-32602, 'protocol.invalid_arguments',
+                                                'params.job_id: nonempty string required', path='params.job_id')
+                        snapshot = service.store.get(job_id).snapshot()
+                    except Exception as error:
+                        service.client(_reply_frame(identifier, _exception_reply(identifier, error)))
+                        continue
+                    forwarded = {k: v for k, v in params.items() if k != 'job_id'}
+                    forwarded['job_snapshot'] = snapshot
+                    queries.put((identifier, method, forwarded))
+                    continue
                 if not method.startswith('job.'):
                     queries.put(value)
                     continue
@@ -446,4 +467,5 @@ def serve(reader, writer, args):
     finally:
         queries.put(None)
         query_thread.join(timeout=10)
+        service.mesh_cache.clear()
         service.exchange.close()

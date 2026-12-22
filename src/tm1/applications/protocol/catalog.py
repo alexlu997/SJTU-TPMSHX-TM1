@@ -8,6 +8,7 @@ _OPERATIONS = {
     'case.preview_grid': ('tm1.applications.worker.query.preview_grid', ('config',)),
     'case.resolve_inlet_flow': ('tm1.applications.worker.query.resolve_inlet_flow', ('config',)),
     'design.sensitivity_sweep': ('tm1.applications.design.sensitivity.sweep', ('topology', 'fixed', 'x_axis', 'y_axis', 'metric', 'steps')),
+    'geometry.export_lattice_mesh': ('tm1.applications.worker.surface_mesh.export_lattice_mesh_handler', ('config', 'phase')),
     'job.cancel': ('tm1.applications.worker.control.cancel', ('job_id',)),
     'job.events': ('tm1.applications.worker.job_store.events', ('job_id', 'after_seq', 'until_seq', 'limit')),
     'job.pause': ('tm1.applications.worker.control.pause', ('job_id',)),
@@ -19,12 +20,15 @@ _OPERATIONS = {
     'optimization.load_design': ('tm1.applications.optimization.optimization_job.load_design', ('study_dir', 'design_index', 'current_config')),
     'protocol.hello': ('tm1.applications.worker.control.hello', ('client', 'protocols')),
     'result.export_field_block': ('tm1.applications.worker.field_exchange.export_field_block', ('job_id',)),
+    'result.export_surface_mesh': ('tm1.applications.worker.surface_mesh.export_surface_mesh_handler', ('job_id', 'expected_result_id', 'phase', 'field')),
     'result.release_block': ('tm1.applications.worker.field_exchange.release_block', ('resource_id',)),
 }
 
 _STRICT_ALLOWED = {
     'case.preview_grid': {'config'},
+    'geometry.export_lattice_mesh': {'config', 'phase', 'detail'},
     'result.export_field_block': {'job_id', 'expected_result_id'},
+    'result.export_surface_mesh': {'job_id', 'expected_result_id', 'phase', 'field', 'detail'},
     'result.release_block': {'resource_id'},
 }
 

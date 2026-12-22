@@ -2,6 +2,7 @@
 #include "tpmshx/asym_geometry.hpp"
 #include "tpmshx/geometry.hpp"
 #include "tpmshx/grid.hpp"
+#include "tpmshx/lattice_surface.hpp"
 #include "tpmshx/model_coefficients.hpp"
 #include "tpmshx/zones.hpp"
 #include "../../native/geometry/field_continuous.hpp"
@@ -9,11 +10,14 @@
 #include "../../native/geometry/field_sigmoid.hpp"
 #include <algorithm>
 #include <array>
+#include <atomic>
 #include <cmath>
 #include <cstdint>
 #include <iostream>
+#include <map>
 #include <stdexcept>
 #include <string>
+#include <tuple>
 #include <utility>
 #include <vector>
 
@@ -334,6 +338,188 @@ void check_sides(const g::PhiIndex& index) {
                                "all-solid split was accepted");
 }
 
+void check_lattice_surface() {
+    auto verify_closed_surface = [](const g::LatticeSurface& surf, const std::array<double, 3>& box_m,
+                                    double& signed_volume, std::array<double, 6>& cap_areas) {
+        check(surf.positions.size() == surf.vertex_count * 3, "lattice positions length mismatch");
+        check(surf.normals.size() == surf.vertex_count * 3, "lattice normals length mismatch");
+        check(surf.indices.size() == surf.triangle_count * 3, "lattice indices length mismatch");
+        for (std::size_t v = 0; v < surf.vertex_count; ++v) {
+            const double x = surf.positions[3 * v + 0];
+            const double y = surf.positions[3 * v + 1];
+            const double z = surf.positions[3 * v + 2];
+            check(std::isfinite(x) && std::isfinite(y) && std::isfinite(z), "nonfinite lattice vertex");
+            check(x >= -1e-7 && x <= box_m[0] + 1e-7
+                  && y >= -1e-7 && y <= box_m[1] + 1e-7
+                  && z >= -1e-7 && z <= box_m[2] + 1e-7, "lattice vertex outside box");
+            const double nx = surf.normals[3 * v + 0];
+            const double ny = surf.normals[3 * v + 1];
+            const double nz = surf.normals[3 * v + 2];
+            const double nlen = std::sqrt(nx * nx + ny * ny + nz * nz);
+            check(std::isfinite(nlen) && nlen >= 0.999 && nlen <= 1.001, "non-unit lattice normal");
+        }
+
+        // Quantize positions to weld wall-to-cap seams and verify closed manifold half-edges.
+        const double inv_tol = 1e6;
+        using Key = std::tuple<long long, long long, long long>;
+        std::map<Key, std::uint32_t> weld_map;
+        std::vector<std::uint32_t> welded(surf.vertex_count);
+        for (std::size_t v = 0; v < surf.vertex_count; ++v) {
+            const Key key{
+                static_cast<long long>(std::llround(static_cast<double>(surf.positions[3 * v + 0]) * inv_tol)),
+                static_cast<long long>(std::llround(static_cast<double>(surf.positions[3 * v + 1]) * inv_tol)),
+                static_cast<long long>(std::llround(static_cast<double>(surf.positions[3 * v + 2]) * inv_tol)),
+            };
+            auto [it, inserted] = weld_map.emplace(key, static_cast<std::uint32_t>(weld_map.size()));
+            welded[v] = it->second;
+        }
+
+        std::map<std::pair<std::uint32_t, std::uint32_t>, int> half_edges;
+        signed_volume = 0.0;
+        cap_areas = {0.0, 0.0, 0.0, 0.0, 0.0, 0.0};
+        for (std::size_t t = 0; t < surf.triangle_count; ++t) {
+            const std::uint32_t a = surf.indices[3 * t + 0];
+            const std::uint32_t b = surf.indices[3 * t + 1];
+            const std::uint32_t c = surf.indices[3 * t + 2];
+            check(a < surf.vertex_count && b < surf.vertex_count && c < surf.vertex_count, "index out of range");
+            const std::array<double, 3> p0{surf.positions[3 * a], surf.positions[3 * a + 1], surf.positions[3 * a + 2]};
+            const std::array<double, 3> p1{surf.positions[3 * b], surf.positions[3 * b + 1], surf.positions[3 * b + 2]};
+            const std::array<double, 3> p2{surf.positions[3 * c], surf.positions[3 * c + 1], surf.positions[3 * c + 2]};
+            const std::array<double, 3> e1{p1[0] - p0[0], p1[1] - p0[1], p1[2] - p0[2]};
+            const std::array<double, 3> e2{p2[0] - p0[0], p2[1] - p0[1], p2[2] - p0[2]};
+            const std::array<double, 3> cr{
+                e1[1] * e2[2] - e1[2] * e2[1],
+                e1[2] * e2[0] - e1[0] * e2[2],
+                e1[0] * e2[1] - e1[1] * e2[0],
+            };
+            const double double_area = std::sqrt(cr[0] * cr[0] + cr[1] * cr[1] + cr[2] * cr[2]);
+            check(double_area > 0.0, "degenerate lattice triangle survived");
+            signed_volume += (p0[0] * (p1[1] * p2[2] - p1[2] * p2[1])
+                            + p0[1] * (p1[2] * p2[0] - p1[0] * p2[2])
+                            + p0[2] * (p1[0] * p2[1] - p1[1] * p2[0])) / 6.0;
+
+            for (std::size_t axis = 0; axis < 3; ++axis) {
+                if (std::fabs(p0[axis]) < 1e-7 && std::fabs(p1[axis]) < 1e-7 && std::fabs(p2[axis]) < 1e-7) {
+                    check(cr[axis] < 0.0, "min-face cap triangle has inward winding");
+                    cap_areas[axis * 2] += 0.5 * double_area;
+                } else if (std::fabs(p0[axis] - box_m[axis]) < 1e-7
+                           && std::fabs(p1[axis] - box_m[axis]) < 1e-7
+                           && std::fabs(p2[axis] - box_m[axis]) < 1e-7) {
+                    check(cr[axis] > 0.0, "max-face cap triangle has inward winding");
+                    cap_areas[axis * 2 + 1] += 0.5 * double_area;
+                }
+            }
+
+            const std::uint32_t wa = welded[a], wb = welded[b], wc = welded[c];
+            if (wa != wb && wb != wc && wc != wa) {
+                ++half_edges[{wa, wb}];
+                ++half_edges[{wb, wc}];
+                ++half_edges[{wc, wa}];
+            }
+        }
+        for (const auto& [edge, count] : half_edges) {
+            const auto rev = half_edges.find({edge.second, edge.first});
+            check(count == 1 && rev != half_edges.end() && rev->second == 1,
+                  "lattice surface is not a closed watertight manifold");
+        }
+    };
+
+    const std::array<double, 3> box_mm{12.0, 9.0, 7.0};
+    const std::array<double, 3> box_m{0.012, 0.009, 0.007};
+    const g::Shape shape{21, 17, 13};
+    const std::size_t total = shape[0] * shape[1] * shape[2];
+    const double rect_areas[6] = {
+        box_m[1] * box_m[2], box_m[1] * box_m[2],
+        box_m[0] * box_m[2], box_m[0] * box_m[2],
+        box_m[0] * box_m[1], box_m[0] * box_m[1],
+    };
+    const double box_vol = box_m[0] * box_m[1] * box_m[2];
+
+    for (const auto topology : {Topology::gyroid, Topology::diamond}) {
+        const std::vector<double> wall_scalar{0.5};
+        const std::vector<double> delta_zero{0.0};
+        const std::vector<double> delta_asym{0.15};
+        std::vector<double> wall_graded(total);
+        for (std::size_t i = 0; i < shape[0]; ++i)
+            for (std::size_t j = 0; j < shape[1]; ++j)
+                for (std::size_t k = 0; k < shape[2]; ++k)
+                    wall_graded[(i * shape[1] + j) * shape[2] + k] = 0.35 + 0.35 * (static_cast<double>(i) / (shape[0] - 1));
+
+        for (int cfg_idx = 0; cfg_idx < 3; ++cfg_idx) {
+            const auto& walls = cfg_idx == 2 ? wall_graded : wall_scalar;
+            const auto& delta = cfg_idx == 1 ? delta_asym : delta_zero;
+            double vol_sum = 0.0;
+            std::array<double, 6> face_sum{};
+            for (const auto phase : {g::LatticePhase::fluid_a, g::LatticePhase::fluid_b, g::LatticePhase::solid}) {
+                const auto surf = g::extract_lattice_surface(
+                    topology, 6.0, box_mm, shape, view(walls), view(delta), phase);
+                check(surf.vertex_count > 0 && surf.triangle_count > 0, "expected non-empty phase mesh");
+                double vol = 0.0;
+                std::array<double, 6> caps{};
+                verify_closed_surface(surf, box_m, vol, caps);
+                check(vol > 0.0, "phase enclosed volume must be positive");
+                vol_sum += vol;
+                for (std::size_t f = 0; f < 6; ++f) face_sum[f] += caps[f];
+            }
+            check(std::fabs(vol_sum - box_vol) / box_vol < 1e-4, "A+B+S volume sum disagrees with domain volume");
+            for (std::size_t f = 0; f < 6; ++f) {
+                check(std::fabs(face_sum[f] - rect_areas[f]) / rect_areas[f] < 1e-4,
+                      "A+B+S boundary cap area sum disagrees with face rectangle");
+            }
+        }
+    }
+
+    // Empty phase & full-box phase via large positive delta (all phi < delta - C -> all A).
+    const std::vector<double> wall_one{0.4};
+    const std::vector<double> huge_delta{10.0};
+    const auto full_a = g::extract_lattice_surface(
+        Topology::gyroid, 6.0, box_mm, {7, 7, 7}, view(wall_one), view(huge_delta), g::LatticePhase::fluid_a);
+    const auto empty_b = g::extract_lattice_surface(
+        Topology::gyroid, 6.0, box_mm, {7, 7, 7}, view(wall_one), view(huge_delta), g::LatticePhase::fluid_b);
+    const auto empty_s = g::extract_lattice_surface(
+        Topology::gyroid, 6.0, box_mm, {7, 7, 7}, view(wall_one), view(huge_delta), g::LatticePhase::solid);
+    check(empty_b.vertex_count == 0 && empty_b.triangle_count == 0, "expected empty B phase");
+    check(empty_s.vertex_count == 0 && empty_s.triangle_count == 0, "expected empty S phase");
+    double full_vol = 0.0;
+    std::array<double, 6> full_caps{};
+    verify_closed_surface(full_a, box_m, full_vol, full_caps);
+    check(std::fabs(full_vol - box_vol) / box_vol < 1e-4, "full-box A volume disagrees");
+
+    // Exact-zero grid hit: for Gyroid at (0,0,0), phi == 0; choose delta == C so lower == 0 exactly on grid points.
+    const double exact_c = g::level_set_threshold(g::calibration(Topology::gyroid).level_set, 0.5 / 6.0);
+    const std::vector<double> exact_delta{exact_c};
+    double hit_vol_sum = 0.0;
+    std::array<double, 6> hit_face_sum{};
+    for (const auto phase : {g::LatticePhase::fluid_a, g::LatticePhase::fluid_b, g::LatticePhase::solid}) {
+        const auto surf = g::extract_lattice_surface(
+            Topology::gyroid, 6.0, box_mm, {13, 11, 9}, view(wall_one), view(exact_delta), phase);
+        check(surf.vertex_count > 0 && surf.triangle_count > 0, "expected non-empty exact-hit phase mesh");
+        double vol = 0.0;
+        std::array<double, 6> caps{};
+        verify_closed_surface(surf, box_m, vol, caps);
+        check(vol > 0.0, "exact-hit enclosed volume must be positive");
+        hit_vol_sum += vol;
+        for (std::size_t f = 0; f < 6; ++f) hit_face_sum[f] += caps[f];
+    }
+    check(std::fabs(hit_vol_sum - box_vol) / box_vol < 1e-4, "exact-hit A+B+S volume sum disagrees");
+    for (std::size_t f = 0; f < 6; ++f) {
+        check(std::fabs(hit_face_sum[f] - rect_areas[f]) / rect_areas[f] < 1e-4,
+              "exact-hit A+B+S boundary cap area sum disagrees");
+    }
+
+    // Pre-allocation sample limit & cancellation check.
+    const std::vector<double> zero_d{0.0};
+    rejects<std::length_error>([&] {
+        g::extract_lattice_surface(Topology::gyroid, 6.0, box_mm, shape, view(wall_one), view(zero_d),
+                                   g::LatticePhase::solid, {100, 2'500'000, 3'000'000});
+    }, "oversized sample grid was accepted");
+    std::atomic<bool> cancelled{true};
+    rejects<std::runtime_error>([&] {
+        g::extract_lattice_surface(Topology::gyroid, 6.0, box_mm, {7, 7, 7}, view(wall_one), view(zero_d),
+                                   g::LatticePhase::solid, {}, &cancelled);
+    }, "cancelled extraction was not stopped");
+}
+
 int main() {
     try {
         const g::PhiIndex index({2, 2, 2}, {0., 1., 1., 1., 1., 1., 1., 2.});
@@ -372,6 +558,7 @@ int main() {
         check_sides(diamond);
         check_gaussian();
         check_fields();
+        check_lattice_surface();
         std::cout << "geometry kernel checks passed\n";
         return 0;
     } catch (const std::exception& error) {
