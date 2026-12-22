@@ -26,10 +26,17 @@ struct Cell {
     int* layer=nullptr;
     std::vector<std::array<float, 3>> vertices;
     std::vector<int> faces;
+    std::size_t max_vertices = std::numeric_limits<std::size_t>::max();
+    std::size_t max_face_indices = std::numeric_limits<std::size_t>::max();
 
-    Cell(int width, int height)
+    Cell(int width, int height,
+         std::size_t vertex_cap = std::numeric_limits<std::size_t>::max(),
+         std::size_t triangle_cap = std::numeric_limits<std::size_t>::max())
         : nx(width), layer1(static_cast<std::size_t>(width)*height*4, -1),
-          layer2(layer1.size(), -1) {}
+          layer2(layer1.size(), -1), max_vertices(vertex_cap),
+          max_face_indices(triangle_cap > std::numeric_limits<std::size_t>::max() / 3
+                               ? std::numeric_limits<std::size_t>::max()
+                               : triangle_cap * 3) {}
 
     void new_z_value() {
         layer1.swap(layer2);
@@ -101,9 +108,15 @@ struct Cell {
                        static_cast<double>(y)+1.*fy/ff,
                        static_cast<double>(z)+1.*fz/ff};
             }
+            if (vertices.size() >= max_vertices) {
+                throw std::length_error("marching cubes raw vertex count exceeds limit");
+            }
             vertex=static_cast<int>(vertices.size());
             vertices.push_back({static_cast<float>(point[0]),static_cast<float>(point[1]),static_cast<float>(point[2])});
             layer[slot]=vertex;
+        }
+        if (faces.size() >= max_face_indices) {
+            throw std::length_error("marching cubes raw triangle count exceeds limit");
         }
         faces.push_back(vertex);
     }
@@ -165,11 +178,13 @@ double mesh_area(const Mesh& surface, const std::array<double,3>& spacing) {
 }
 }  // namespace
 
-Mesh mesh(const float* volume, std::size_t Nx, std::size_t Ny, std::size_t Nz,
-          double level) {
+Mesh mesh_bounded(const float* volume, std::size_t Nx, std::size_t Ny, std::size_t Nz,
+                  double level, const MeshBounds& bounds) {
     const auto limit=static_cast<std::size_t>(std::numeric_limits<int>::max());
     if (!volume || Nx<2 || Ny<2 || Nz<2 || Nx>limit || Ny>limit || Nz>limit || Ny>limit/4/Nz)
         throw std::invalid_argument("volume requires a nonempty C-order 3D grid with bounded dimensions");
+    if (bounds.cancel && bounds.cancel->load(std::memory_order_relaxed))
+        throw std::runtime_error("lattice surface extraction cancelled");
     // Internal Lewiner x runs along the last NumPy axis.
     const int nx=static_cast<int>(Nz), ny=static_cast<int>(Ny), nz=static_cast<int>(Nx);
     float minimum=volume[0], maximum=volume[0];
@@ -183,8 +198,10 @@ Mesh mesh(const float* volume, std::size_t Nx, std::size_t Ny, std::size_t Nz,
     const auto at=[&](int z, int y, int x) -> double {
         return volume[(static_cast<std::size_t>(z)*Ny+y)*Nz+x];
     };
-    Cell cell(nx,ny);
+    Cell cell(nx,ny,bounds.max_vertices,bounds.max_triangles);
     for (int z=0; z<nz-1; ++z) {
+        if (bounds.cancel && bounds.cancel->load(std::memory_order_relaxed))
+            throw std::runtime_error("lattice surface extraction cancelled");
         cell.new_z_value();
         for (int y=0; y<ny-1; ++y)
             for (int x=0; x<nx-1; ++x) {
@@ -202,6 +219,11 @@ Mesh mesh(const float* volume, std::size_t Nx, std::size_t Ny, std::size_t Nz,
     for (std::size_t i=0; i<cell.faces.size(); i+=3)
         result.faces.push_back({cell.faces[i+2],cell.faces[i+1],cell.faces[i]});
     return result;
+}
+
+Mesh mesh(const float* volume, std::size_t Nx, std::size_t Ny, std::size_t Nz,
+          double level) {
+    return mesh_bounded(volume, Nx, Ny, Nz, level, MeshBounds{});
 }
 
 double area(const float* volume, std::size_t Nx, std::size_t Ny, std::size_t Nz,

@@ -8,6 +8,7 @@
 #include "../../native/geometry/field_continuous.hpp"
 #include "../../native/geometry/field_lut.hpp"
 #include "../../native/geometry/field_sigmoid.hpp"
+#include "../../native/geometry/marching_cubes.hpp"
 #include <algorithm>
 #include <array>
 #include <atomic>
@@ -519,12 +520,50 @@ void check_lattice_surface() {
         }
     }
 
-    // Pre-allocation sample limit & cancellation check.
+    // Pre-allocation sample limit, bounded raw MC caps, and per-Z-slice cancellation checks.
     const std::vector<double> zero_d{0.0};
     rejects<std::length_error>([&] {
         g::extract_lattice_surface(Topology::gyroid, 6.0, box_mm, shape, view(wall_one), view(zero_d),
-                                   g::LatticePhase::solid, {100, 2'500'000, 3'000'000});
+                                   g::LatticePhase::solid, {100, 2'500'000, 4'000'000});
     }, "oversized sample grid was accepted");
+
+    // Verify mesh_bounded matches legacy mesh bit-for-bit and stops early on tight raw caps & cancel.
+    {
+        const std::size_t n = 16;
+        std::vector<float> sphere(n * n * n);
+        for (std::size_t i = 0; i < n; ++i)
+            for (std::size_t j = 0; j < n; ++j)
+                for (std::size_t k = 0; k < n; ++k) {
+                    const double dx = static_cast<double>(i) - 7.5;
+                    const double dy = static_cast<double>(j) - 7.5;
+                    const double dz = static_cast<double>(k) - 7.5;
+                    sphere[(i * n + j) * n + k] = static_cast<float>(25.0 - (dx * dx + dy * dy + dz * dz));
+                }
+        const auto legacy = g::marching_cubes::mesh(sphere.data(), n, n, n, 0.0);
+        const auto bounded = g::marching_cubes::mesh_bounded(sphere.data(), n, n, n, 0.0, {});
+        check(legacy.vertices == bounded.vertices && legacy.faces == bounded.faces,
+              "mesh_bounded disagreed with legacy marching_cubes::mesh");
+        rejects<std::length_error>([&] {
+            g::marching_cubes::mesh_bounded(sphere.data(), n, n, n, 0.0, {16, 100000, nullptr});
+        }, "raw vertex cap was not enforced inside marching cubes");
+        rejects<std::length_error>([&] {
+            g::marching_cubes::mesh_bounded(sphere.data(), n, n, n, 0.0, {100000, 16, nullptr});
+        }, "raw triangle cap was not enforced inside marching cubes");
+        std::atomic<bool> stop_flag{true};
+        rejects<std::runtime_error>([&] {
+            g::marching_cubes::mesh_bounded(sphere.data(), n, n, n, 0.0, {100000, 100000, &stop_flag});
+        }, "per-Z-slice cancel inside mesh_bounded did not stop");
+    }
+
+    // Separate raw vs post-weld limits on extract_lattice_surface.
+    rejects<std::length_error>([&] {
+        g::extract_lattice_surface(Topology::gyroid, 6.0, box_mm, shape, view(wall_one), view(zero_d),
+                                   g::LatticePhase::solid, {4'000'000, 2'500'000, 4'000'000, 64, 4'000'000});
+    }, "raw vertex limit on extract_lattice_surface was not enforced");
+    rejects<std::length_error>([&] {
+        g::extract_lattice_surface(Topology::gyroid, 6.0, box_mm, shape, view(wall_one), view(zero_d),
+                                   g::LatticePhase::solid, {4'000'000, 2'500'000, 4'000'000, 2'500'000, 64});
+    }, "raw triangle limit on extract_lattice_surface was not enforced");
     std::atomic<bool> cancelled{true};
     rejects<std::runtime_error>([&] {
         g::extract_lattice_surface(Topology::gyroid, 6.0, box_mm, {7, 7, 7}, view(wall_one), view(zero_d),
