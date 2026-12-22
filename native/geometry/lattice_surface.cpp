@@ -455,6 +455,30 @@ LatticeSurface extract_lattice_surface(
         box_m[2] / static_cast<double>(sample_shape[2] - 1),
     };
 
+    const std::size_t raw_v_cap = limits.max_raw_vertices
+        ? limits.max_raw_vertices
+        : (limits.max_vertices > std::numeric_limits<std::size_t>::max() / 2
+               ? std::numeric_limits<std::size_t>::max()
+               : limits.max_vertices * 2);
+    const std::size_t raw_t_cap = limits.max_raw_triangles
+        ? limits.max_raw_triangles
+        : (limits.max_triangles > std::numeric_limits<std::size_t>::max() / 2
+               ? std::numeric_limits<std::size_t>::max()
+               : limits.max_triangles * 2);
+    std::size_t raw_v_used = 0;
+    std::size_t raw_t_used = 0;
+
+    auto extract_bounded = [&](const std::vector<float>& vol, const Shape& sh) -> marching_cubes::Mesh {
+        if (raw_v_used >= raw_v_cap || raw_t_used >= raw_t_cap) {
+            throw std::length_error("marching cubes raw vertex or triangle budget exhausted");
+        }
+        const marching_cubes::MeshBounds bounds{raw_v_cap - raw_v_used, raw_t_cap - raw_t_used, cancel};
+        auto raw = marching_cubes::mesh_bounded(vol.data(), sh[0], sh[1], sh[2], 0.0, bounds);
+        raw_v_used += raw.vertices.size();
+        raw_t_used += raw.faces.size();
+        return raw;
+    };
+
     LatticeSurface out;
 
     // 1. Interior TPMS wall surfaces (separate lower/upper extraction for solid phase S).
@@ -462,24 +486,24 @@ LatticeSurface extract_lattice_surface(
     if (phase == LatticePhase::fluid_a) {
         check_cancel(cancel);
         if (crosses_zero(f_low)) {
-            const auto raw = marching_cubes::mesh(f_low.data(), sample_shape[0], sample_shape[1], sample_shape[2], 0.0);
+            const auto raw = extract_bounded(f_low, sample_shape);
             append_wall_piece(raw, f_low, sample_shape, box_m, spacing, /*flip=*/false, limits, out);
         }
     } else if (phase == LatticePhase::fluid_b) {
         check_cancel(cancel);
         if (crosses_zero(f_high)) {
-            const auto raw = marching_cubes::mesh(f_high.data(), sample_shape[0], sample_shape[1], sample_shape[2], 0.0);
+            const auto raw = extract_bounded(f_high, sample_shape);
             append_wall_piece(raw, f_high, sample_shape, box_m, spacing, /*flip=*/true, limits, out);
         }
     } else {
         check_cancel(cancel);
         if (crosses_zero(f_low)) {
-            const auto raw_lo = marching_cubes::mesh(f_low.data(), sample_shape[0], sample_shape[1], sample_shape[2], 0.0);
+            const auto raw_lo = extract_bounded(f_low, sample_shape);
             append_wall_piece(raw_lo, f_low, sample_shape, box_m, spacing, /*flip=*/true, limits, out);
         }
         check_cancel(cancel);
         if (crosses_zero(f_high)) {
-            const auto raw_hi = marching_cubes::mesh(f_high.data(), sample_shape[0], sample_shape[1], sample_shape[2], 0.0);
+            const auto raw_hi = extract_bounded(f_high, sample_shape);
             append_wall_piece(raw_hi, f_high, sample_shape, box_m, spacing, /*flip=*/false, limits, out);
         }
     }
@@ -496,7 +520,7 @@ LatticeSurface extract_lattice_surface(
             check_cancel(cancel);
             const auto cap_vol = build_cap_volume(sample_shape, axis, side, cap_layer0, cap_layer1, cap_const1);
             if (!crosses_zero(cap_vol)) continue;
-            const auto raw_cap = marching_cubes::mesh(cap_vol.data(), cap_shape[0], cap_shape[1], cap_shape[2], 0.0);
+            const auto raw_cap = extract_bounded(cap_vol, cap_shape);
             const bool cap_flip = phase == LatticePhase::fluid_a ? (side == 0) : (side == 1);
             append_cap_piece(raw_cap, sample_shape, axis, side, box_m, spacing, cap_flip, limits, out);
         }

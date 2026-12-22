@@ -19,6 +19,9 @@ struct LatticeSurfaceLimits {
     std::size_t max_sample_points = 4'000'000;
     std::size_t max_vertices = 2'500'000;
     std::size_t max_triangles = 4'000'000;
+    // Raw Marching Cubes extraction caps (0 derives a safe 2x pre-weld budget).
+    std::size_t max_raw_vertices = 0;
+    std::size_t max_raw_triangles = 0;
 };
 
 struct LatticeSurface {
