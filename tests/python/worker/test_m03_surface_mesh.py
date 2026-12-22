@@ -452,26 +452,32 @@ def test_review_regressions_h1_m1_m3_m4_m5_l1_l3(tmp_path):
         ref = trilinear_sample_cell_field(values, centers, pts).reshape(dst_shape)
         np.testing.assert_allclose(got, ref, rtol=1e-13, atol=1e-13)
 
-    # M1: exact and near-exact level hits have 0 unpaired edges and 0 zero-area float32 triangles.
-    for topo in ('Gyroid', 'Diamond'):
-        c_val = float(_C_from_tL(topo, 0.4 / 6.0))
-        for offset in (0.0, 1e-7):
-            mesh = extract_lattice_mesh_native(
-                topology=topo, domain_m=(0.012, 0.009, 0.007), L_mm=6.0, t_mm=0.4,
-                phase='S', detail='medium', delta=c_val + offset,
-            )
-            pos = mesh.positions
-            idx = mesh.indices
-            _, inv = np.unique(pos, axis=0, return_inverse=True)
-            wf = inv[idx]
-            edges = Counter()
-            for a, b, c in wf:
-                for u, v in ((int(a), int(b)), (int(b), int(c)), (int(c), int(a))):
-                    edges[(min(u, v), max(u, v))] += 1
-            assert sum(1 for cnt in edges.values() if cnt != 2) == 0
-            p64 = pos.astype(np.float64)
-            areas = 0.5 * np.linalg.norm(np.cross(p64[idx[:, 1]] - p64[idx[:, 0]], p64[idx[:, 2]] - p64[idx[:, 0]]), axis=1)
-            assert int(np.sum(areas <= 0.0)) == 0
+    # M1: exact and near-exact level hits (medium and long-axis high) have 0 unpaired edges and 0 zero-area float32 triangles.
+    m1_cases = [
+        ((0.012, 0.009, 0.007), 6.0, 0.4, 'medium'),
+        ((0.156, 0.006, 0.006), 6.0, 0.4, 'high'),
+        ((0.182, 0.007, 0.007), 7.0, 0.6, 'high'),
+    ]
+    for dom, L_mm, t_mm, det in m1_cases:
+        for topo in ('Gyroid', 'Diamond'):
+            c_val = float(_C_from_tL(topo, t_mm / L_mm))
+            for offset in (0.0, 1e-7):
+                mesh = extract_lattice_mesh_native(
+                    topology=topo, domain_m=dom, L_mm=L_mm, t_mm=t_mm,
+                    phase='S', detail=det, delta=c_val + offset,
+                )
+                pos = mesh.positions
+                idx = mesh.indices
+                _, inv = np.unique(pos, axis=0, return_inverse=True)
+                wf = inv[idx]
+                edges = Counter()
+                for a, b, c in wf:
+                    for u, v in ((int(a), int(b)), (int(b), int(c)), (int(c), int(a))):
+                        edges[(min(u, v), max(u, v))] += 1
+                assert sum(1 for cnt in edges.values() if cnt != 2) == 0, (topo, det, dom, offset)
+                p64 = pos.astype(np.float64)
+                areas = 0.5 * np.linalg.norm(np.cross(p64[idx[:, 1]] - p64[idx[:, 0]], p64[idx[:, 2]] - p64[idx[:, 0]]), axis=1)
+                assert int(np.sum(areas <= 0.0)) == 0, (topo, det, dom, offset)
 
     # M4: empty meshes never accumulate in GeometryCache even when limit_bytes == 0.
     empty_cache = GeometryCache(limit_bytes=0)

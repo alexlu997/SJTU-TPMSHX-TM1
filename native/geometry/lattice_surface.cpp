@@ -92,13 +92,24 @@ Vec3d fallback_wall_normal(const std::vector<float>& field, const Shape& shape,
     return {0.0, 0.0, 1.0};
 }
 
-float perturb_near_zero(double value) {
+float perturb_near_zero(double value, float eps) {
     // Keep exact sign (> 0 vs <= 0) while bounding edge denominators away from
-    // zero so walls and caps never collapse distinct cube edges onto grid nodes.
-    constexpr float eps = 1e-5f;
+    // zero by an ULP-safe margin so walls and caps never snap onto grid nodes.
     const float v = static_cast<float>(value);
     if (v > 0.0f) return v < eps ? eps : v;
     return v > -eps ? -eps : v;
+}
+
+float compute_ulp_eps(const Shape& shape, double max_abs_field, double min_wall_gap) {
+    const float max_idx = static_cast<float>(std::max({shape[0], shape[1], shape[2]}));
+    const double ulp_idx = static_cast<double>(
+        std::nextafter(max_idx, std::numeric_limits<float>::infinity()) - max_idx);
+    const double scale = std::max(1.0, max_abs_field);
+    double eps = std::max(1e-5, 32.0 * ulp_idx * scale);
+    if (min_wall_gap > 0.0 && std::isfinite(min_wall_gap)) {
+        eps = std::min(eps, 0.25 * min_wall_gap);
+    }
+    return static_cast<float>(eps);
 }
 
 std::uint32_t float_bits(float v) {
@@ -137,8 +148,15 @@ void append_wall_piece(
     for (std::size_t i = 0; i < raw_v; ++i) {
         std::array<float, 3> p{};
         for (std::size_t d = 0; d < 3; ++d) {
-            const double coord = static_cast<double>(raw.vertices[i][d]) * spacing[d];
-            float fcoord = static_cast<float>(std::clamp(coord, 0.0, box_m[d]));
+            float fcoord;
+            if (raw.vertices[i][d] <= 0.0f) {
+                fcoord = 0.0f;
+            } else if (raw.vertices[i][d] >= static_cast<float>(shape[d] - 1)) {
+                fcoord = static_cast<float>(box_m[d]);
+            } else {
+                const double coord = static_cast<double>(raw.vertices[i][d]) * spacing[d];
+                fcoord = static_cast<float>(std::clamp(coord, 0.0, box_m[d]));
+            }
             if (!std::isfinite(fcoord)) {
                 throw std::invalid_argument("lattice vertex coordinates overflow float32");
             }
@@ -228,6 +246,7 @@ void append_wall_piece(
 
 void append_cap_piece(
     const marching_cubes::Mesh& raw,
+    const Shape& shape,
     std::size_t axis,
     int side,
     const std::array<double, 3>& box_m,
@@ -264,8 +283,15 @@ void append_cap_piece(
             if (d == axis) {
                 p[d] = face_coord == 0.0f ? 0.0f : face_coord;
             } else {
-                const double coord = static_cast<double>(raw.vertices[i][d]) * spacing[d];
-                float fcoord = static_cast<float>(std::clamp(coord, 0.0, box_m[d]));
+                float fcoord;
+                if (raw.vertices[i][d] <= 0.0f) {
+                    fcoord = 0.0f;
+                } else if (raw.vertices[i][d] >= static_cast<float>(shape[d] - 1)) {
+                    fcoord = static_cast<float>(box_m[d]);
+                } else {
+                    const double coord = static_cast<double>(raw.vertices[i][d]) * spacing[d];
+                    fcoord = static_cast<float>(std::clamp(coord, 0.0, box_m[d]));
+                }
                 if (!std::isfinite(fcoord)) {
                     throw std::invalid_argument("lattice cap coordinates overflow float32");
                 }
@@ -394,18 +420,27 @@ LatticeSurface extract_lattice_surface(
                      {phi.data(), phi.size()}, {lower.data(), lower.size()}, {upper.data(), upper.size()});
     check_cancel(cancel);
 
+    double max_abs_field = 1.0;
+    double min_wall_gap = std::numeric_limits<double>::infinity();
+    for (std::size_t i = 0; i < count; ++i) {
+        max_abs_field = std::max(max_abs_field, std::max(std::fabs(phi[i] - lower[i]), std::fabs(phi[i] - upper[i])));
+        const double gap = upper[i] - lower[i];
+        if (gap > 0.0) min_wall_gap = std::min(min_wall_gap, gap);
+    }
+    const float eps = compute_ulp_eps(sample_shape, max_abs_field, min_wall_gap);
+
     std::vector<float> f_low;
     std::vector<float> f_high;
     if (phase != LatticePhase::fluid_b) {
         f_low.resize(count);
         for (std::size_t i = 0; i < count; ++i) {
-            f_low[i] = perturb_near_zero(phi[i] - lower[i]);
+            f_low[i] = perturb_near_zero(phi[i] - lower[i], eps);
         }
     }
     if (phase != LatticePhase::fluid_a) {
         f_high.resize(count);
         for (std::size_t i = 0; i < count; ++i) {
-            f_high[i] = perturb_near_zero(phi[i] - upper[i]);
+            f_high[i] = perturb_near_zero(phi[i] - upper[i], eps);
         }
     }
     // Release double-precision scratch buffers before running Marching Cubes.
@@ -463,7 +498,7 @@ LatticeSurface extract_lattice_surface(
             if (!crosses_zero(cap_vol)) continue;
             const auto raw_cap = marching_cubes::mesh(cap_vol.data(), cap_shape[0], cap_shape[1], cap_shape[2], 0.0);
             const bool cap_flip = phase == LatticePhase::fluid_a ? (side == 0) : (side == 1);
-            append_cap_piece(raw_cap, axis, side, box_m, spacing, cap_flip, limits, out);
+            append_cap_piece(raw_cap, sample_shape, axis, side, box_m, spacing, cap_flip, limits, out);
         }
     }
 
