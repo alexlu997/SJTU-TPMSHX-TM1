@@ -1,6 +1,6 @@
 # SJTU-TPMSHX-TM1 architecture
 
-Version 0.2 uses C++ as the only numerical backend. Full 2D, full 3D, and Quick
+Version 0.3 uses C++ as the only numerical backend. Full 2D, full 3D, and Quick
 Design run on macOS arm64 and Windows x64. Linux x86_64 supports independent
 result evaluation.
 
