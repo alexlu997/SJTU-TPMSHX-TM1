@@ -31,8 +31,30 @@ def _port(config):
                           for key in row) for row in _WINDOWS)
     return _index(config.get('dir', 0), name='dir'), True, windows
 
+_GRID_DISPATCH = {
+    'adaptive': lambda m: m.grid_adaptive,
+    'aligned': lambda m: m.grid_aligned,
+    'aligned_filter': lambda m: m.grid_aligned_filter,
+    'breaks_2d': lambda m: m.grid_breaks_2d,
+    'continuous_centres': lambda m: m.grid_continuous_centres,
+    'fixed_port': lambda m: m.grid_fixed_port,
+    'fractions': lambda m: m.grid_fractions,
+    'overlap': lambda m: m.grid_overlap,
+    'partial': lambda m: m.grid_partial,
+    'port_edges': lambda m: m.grid_port_edges,
+    'port_wall_axis': lambda m: m.grid_port_wall_axis,
+    'rectangles': lambda m: m.grid_rectangles,
+    'sigmoid_centres': lambda m: m.grid_sigmoid_centres,
+    'suggest': lambda m: m.grid_suggest,
+    'wall': lambda m: m.grid_wall,
+    'wall_spec': lambda m: m.grid_wall_spec,
+}
+
 def _call(name, *arguments):
-    return _geometry._call('grid_' + name, *arguments)
+    resolver = _GRID_DISPATCH.get(name)
+    if resolver is None:
+        raise ValueError(f'unknown native grid entry: {name!r}')
+    return _geometry._call('grid_' + name, resolver(_geometry._module()), *arguments)
 
 def adaptive(length, height, diameter, alpha):
     result = _call('adaptive', _scalars((length, height)), _scalar(diameter), _scalar(alpha))

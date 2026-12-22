@@ -20,8 +20,8 @@ def _invoke(operation, function, arguments):
         raise native_error('geometry', operation, status, message or f'native geometry failed with code {status}')
     return value
 
-def _call(name, *arguments):
-    return _invoke(f'tpmshx_geometry_{name}_v1', getattr(_module(), name), arguments)
+def _call(name, fn, *arguments):
+    return _invoke(f'tpmshx_geometry_{name}_v1', fn, arguments)
 
 def _resolution(value):
     if (isinstance(value, (bool, np.bool_)) or not isinstance(value, (int, np.integer))
@@ -31,7 +31,7 @@ def _resolution(value):
 
 @lru_cache(maxsize=2)
 def _cached_index(topology, resolution):
-    return _call('index_create', topology, resolution)
+    return _call('index_create', _module().index_create, topology, resolution)
 
 def _index(topology, resolution):
     code, n = geometry_topology(topology), _resolution(resolution)
@@ -101,20 +101,20 @@ def signed_wall_grid(topology, cell_mm, box_mm, sample_counts, t_mm, delta):
         if field.ndim and field.shape != shape:
             raise ValueError(f'{name} must be scalar or have sample shape {shape}')
     phi, lower, upper = (np.empty(shape, dtype=np.float64) for _ in range(3))
-    _call('signed_wall_grid', code, _scalar(cell_mm), tuple(box.tolist()), shape, walls, offsets,
-          phi, lower, upper)
+    _call('signed_wall_grid', _module().signed_wall_grid, code, _scalar(cell_mm), tuple(box.tolist()), shape,
+          walls, offsets, phi, lower, upper)
     return {'phi': phi, 'lower': lower, 'upper': upper}
 
 def threshold(topology, wall_over_cell):
     code, values = geometry_topology(topology), _array(wall_over_cell)
     result = np.empty(values.shape, dtype=np.float64, order='C')
-    _call('threshold_batch', code, values, result)
+    _call('threshold_batch', _module().threshold_batch, code, values, result)
     return result
 
 def hydraulic_radius(diameter):
     values = _array(diameter)
     result = np.empty(values.shape, dtype=np.float64, order='C')
-    _call('hydraulic_radius_batch', values, result)
+    _call('hydraulic_radius_batch', _module().hydraulic_radius_batch, values, result)
     return result
 
 def standard_fields(topology, cells_mm, walls_mm, conductivity, *, chi_s=None, N=128):
@@ -123,78 +123,81 @@ def standard_fields(topology, cells_mm, walls_mm, conductivity, *, chi_s=None, N
     _invoke('tpmshx_geometry_standard_batch_v1', _module().validate_standard_dimensions, (cells, walls))
     index = _cached_index(code, _resolution(N))
     result = _rows(cells.shape, 6)
-    _call('standard_batch', index, code, cells, walls, _scalar(conductivity), _override(chi_s), result)
+    _call('standard_batch', _module().standard_batch, index, code, cells, walls, _scalar(conductivity),
+          _override(chi_s), result)
     return _fields(result, _GEOMETRY_KEYS)
 
 def chi_fields(topology, epsilon, *, chi_s=None):
     code, values = geometry_topology(topology), _array(epsilon)
     result = np.empty(values.shape, dtype=np.float64, order='C')
-    _call('chi_batch', code, values, _override(chi_s), result)
+    _call('chi_batch', _module().chi_batch, code, values, _override(chi_s), result)
     return result
 
 def material_fields(topology, epsilon, conductivity, *, chi_s=None):
     code, values = geometry_topology(topology), _array(epsilon)
     result = _rows(values.shape, 2)
-    _call('material_batch', code, values, _scalar(conductivity), _override(chi_s), result)
+    _call('material_batch', _module().material_batch, code, values, _scalar(conductivity), _override(chi_s), result)
     return _fields(result, ('chi_s', 'K_ss'))
 
 def lut_fields(topology, epsilon, area, conductivity, *, chi_s=None):
     code = geometry_topology(topology)
     values, areas = _pair(epsilon, area)
     result = _rows(values.shape, 7)
-    _call('lut_batch', code, values, areas, _scalar(conductivity), _override(chi_s), result)
+    _call('lut_batch', _module().lut_batch, code, values, areas, _scalar(conductivity), _override(chi_s), result)
     return _fields(result, (*_GEOMETRY_KEYS, 'r_h'))
 
 def standard_minimum(topology, cell_bounds_mm, wall_bounds_mm):
     cells, walls = _bounds(cell_bounds_mm), _bounds(wall_bounds_mm)
     index, code = _index(topology, 128)
     result = np.empty(3, dtype=np.float64)
-    _call('standard_minimum', index, code, cells, walls, result)
+    _call('standard_minimum', _module().standard_minimum, index, code, cells, walls, result)
     return dict(zip(_MINIMUM_KEYS, result))
 
 def co2_fields(topology, cells_mm, walls_mm, conductivity, *, chi_s=None):
     code = geometry_topology(topology)
     cells, walls = _pair(cells_mm, walls_mm)
     result = _rows(cells.shape, 6)
-    _call('co2_batch', code, cells, walls, _scalar(conductivity), _override(chi_s), result)
+    _call('co2_batch', _module().co2_batch, code, cells, walls, _scalar(conductivity), _override(chi_s), result)
     return _fields(result, _GEOMETRY_KEYS)
 
 def co2_minimum(topology, cell_bounds_mm, wall_bounds_mm, *, chi_s=None):
     code = geometry_topology(topology)
     cells, walls = _bounds(cell_bounds_mm), _bounds(wall_bounds_mm)
     result = np.empty(3, dtype=np.float64)
-    _call('co2_minimum', code, cells, walls, _override(chi_s), result)
+    _call('co2_minimum', _module().co2_minimum, code, cells, walls, _override(chi_s), result)
     return dict(zip(_MINIMUM_KEYS, result))
 
 def eps_sides(phi, C, delta=0.):
     values = _array(phi)
     result = np.empty(3, dtype=np.float64)
-    _call('eps_sides', values, *_raw_levels(C, delta), result)
+    _call('eps_sides', _module().eps_sides, values, *_raw_levels(C, delta), result)
     return result
 
-def _sides(name, phi, C, delta, length_m, N, area_correction, mc):
+def _sides(name, fn, phi, C, delta, length_m, N, area_correction, mc):
     values = _phi3(phi)
     levels = _raw_levels(C, delta)
     result = np.empty(2, dtype=np.float64)
-    _call(name, values, *levels, _scalar(length_m), _scalar(N), _scalar(area_correction), int(mc) & 0xFFFFFFFF,
-          result)
+    _call(name, fn, values, *levels, _scalar(length_m), _scalar(N), _scalar(area_correction),
+          int(mc) & 0xFFFFFFFF, result)
     return result
 
 def area_sides(phi, C, delta, length_m, N, area_correction, *, mc=False):
-    return _sides('area_sides', phi, C, delta, length_m, N, area_correction, mc)
+    return _sides('area_sides', _module().area_sides, phi, C, delta, length_m, N, area_correction, mc)
 
 def dh_sides(phi, C, delta, length_m, N, area_correction, *, mc=False):
-    return _sides('dh_sides', phi, C, delta, length_m, N, area_correction, mc)
+    return _sides('dh_sides', _module().dh_sides, phi, C, delta, length_m, N, area_correction, mc)
 
 def dh_from_sides(epsilon_a, epsilon_b, area_a, area_b):
     result = np.empty(2, dtype=np.float64)
-    _call('dh_from_sides', _scalar(epsilon_a), _scalar(epsilon_b), _scalar(area_a), _scalar(area_b), result)
+    _call('dh_from_sides', _module().dh_from_sides, _scalar(epsilon_a), _scalar(epsilon_b),
+          _scalar(area_a), _scalar(area_b), result)
     return result
 
 def wall_thickness(phi, C, delta, length_m, N, area_correction):
     values = _phi3(phi)
-    return np.float64(_call('wall_thickness', values, *_raw_levels(C, delta), _scalar(length_m), _scalar(N),
-                            _scalar(area_correction)))
+    return np.float64(_call('wall_thickness', _module().wall_thickness, values, *_raw_levels(C, delta),
+                            _scalar(length_m), _scalar(N), _scalar(area_correction)))
 
 def wall_from_sides(epsilon_total, area_a, area_b):
-    return np.float64(_call('wall_from_sides', _scalar(epsilon_total), _scalar(area_a), _scalar(area_b)))
+    return np.float64(_call('wall_from_sides', _module().wall_from_sides,
+                            _scalar(epsilon_total), _scalar(area_a), _scalar(area_b)))

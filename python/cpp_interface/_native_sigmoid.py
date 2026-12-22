@@ -2,6 +2,7 @@ import warnings
 
 import numpy as np
 
+from . import _native_geometry
 from ._native_continuous import _call
 from ._native_values import real_scalar
 from tm1.data_types.numeric_inputs import reject_boolean
@@ -37,7 +38,7 @@ def _output(result, shape):
 def values(x, center, width):
     source = _array(x)
     result = np.empty(source.size)
-    flags = _call('sigmoid_values', source, _scalar(center), _scalar(width), result)
+    flags = _call('sigmoid_values', _native_geometry._module().sigmoid_values, source, _scalar(center), _scalar(width), result)
     _exp_warnings(flags)
     return _output(result, source.shape)
 
@@ -54,7 +55,7 @@ def blend(x, boundaries, layers, width):
     source = np.ascontiguousarray(inputs[0])
     packed = np.stack([np.ascontiguousarray(value).ravel() for value in inputs[1:]])
     result = np.empty(source.size)
-    flags = _call('sigmoid_blend', source, _scalars(boundaries), packed, _scalar(width), result)
+    flags = _call('sigmoid_blend', _native_geometry._module().sigmoid_blend, source, _scalars(boundaries), packed, _scalar(width), result)
     _exp_warnings(flags)
     if not source.size and original_x.size:
         for boundary in boundaries:
@@ -69,7 +70,7 @@ def field(x, y, inlet, outlet, uniform, boundaries, width_x, width_y):
     inlet = _scalars(inlet[row][column] for row in range(3) for column in range(3))
     outlet = _scalars(outlet[row][column] for row in range(3) for column in range(3))
     result = np.empty(x.size)
-    flags = _call('sigmoid_field', x, y, inlet, outlet, _scalar(uniform), _scalars(boundaries),
+    flags = _call('sigmoid_field', _native_geometry._module().sigmoid_field, x, y, inlet, outlet, _scalar(uniform), _scalars(boundaries),
                   _scalar(width_x), _scalar(width_y), result)
     _exp_warnings(flags)
     if not x.size:
@@ -84,5 +85,5 @@ def field(x, y, inlet, outlet, uniform, boundaries, width_x, width_y):
 def clip(values, lower, upper):
     source = _array(values)
     result = np.empty(source.size)
-    _call('clip', source, _scalar(lower), _scalar(upper), result)
+    _call('clip', _native_geometry._module().clip, source, _scalar(lower), _scalar(upper), result)
     return _output(result, source.shape)

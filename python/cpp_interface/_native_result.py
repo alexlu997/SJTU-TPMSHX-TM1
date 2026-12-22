@@ -49,8 +49,53 @@ def check(status, cause, error_number, message):
         raise exception(text)
     raise RuntimeError(text)
 
+_RESULT_DISPATCH = {
+    'array_checks': lambda m: m.array_checks,
+    'box_bulk_mass': lambda m: m.box_bulk_mass,
+    'box_bulk_mass_array': lambda m: m.box_bulk_mass_array,
+    'box_density_length': lambda m: m.box_density_length,
+    'box_density_length_array': lambda m: m.box_density_length_array,
+    'box_solid_mass': lambda m: m.box_solid_mass,
+    'box_solid_mass_array': lambda m: m.box_solid_mass_array,
+    'capture_area': lambda m: m.capture_area,
+    'capture_area_weights': lambda m: m.capture_area_weights,
+    'collect_range': lambda m: m.collect_range,
+    'energy_ratio': lambda m: m.energy_ratio,
+    'field_mach_max': lambda m: m.field_mach_max,
+    'field_sound_speed': lambda m: m.field_sound_speed,
+    'field_temperature_floor': lambda m: m.field_temperature_floor,
+    'final_condition': lambda m: m.final_condition,
+    'mach_from_sound': lambda m: m.mach_from_sound,
+    'mach_limit_array_flags': lambda m: m.mach_limit_array_flags,
+    'mach_limit_flags': lambda m: m.mach_limit_flags,
+    'outlet_pressure_squared': lambda m: m.outlet_pressure_squared,
+    'parameter_bounds': lambda m: m.parameter_bounds,
+    'phase2a': lambda m: m.phase2a,
+    'pressure_face': lambda m: m.pressure_face,
+    'pressure_flags': lambda m: m.pressure_flags,
+    'pressure_ratio': lambda m: m.pressure_ratio,
+    'pressure_square': lambda m: m.pressure_square,
+    'query': lambda m: m.query,
+    'range_values': lambda m: m.range_values,
+    'scalar_samples': lambda m: m.scalar_samples,
+    'sound_speed': lambda m: m.sound_speed,
+    'source_bounds': lambda m: m.source_bounds,
+    'zone_cv': lambda m: m.zone_cv,
+    'zone_maximum': lambda m: m.zone_maximum,
+    'zone_mean': lambda m: m.zone_mean,
+    'zone_minimum': lambda m: m.zone_minimum,
+    'zone_power_two': lambda m: m.zone_power_two,
+    'zone_speed_from_squared': lambda m: m.zone_speed_from_squared,
+    'zone_spread': lambda m: m.zone_spread,
+    'zone_std': lambda m: m.zone_std,
+    'zone_temperatures': lambda m: m.zone_temperatures,
+}
+
 def call(name, *arguments, stacklevel=4):
-    function = getattr(extensions.load('result').module, name)
+    resolver = _RESULT_DISPATCH.get(name)
+    if resolver is None:
+        raise ValueError(f'unknown native result entry: {name!r}')
+    function = resolver(extensions.load('result').module)
     value, events, status, cause, error_number, _, message = function(*arguments)
     notify(events, stacklevel=stacklevel)
     check(status, cause, error_number, message)

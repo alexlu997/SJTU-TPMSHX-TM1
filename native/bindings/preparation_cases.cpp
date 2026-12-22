@@ -8,6 +8,7 @@
 #include <memory>
 #include <optional>
 #include <string>
+#include <string_view>
 #include <tuple>
 #include <utility>
 #include <vector>
@@ -16,25 +17,41 @@ namespace tpmshx::bindings {
 namespace {
 using namespace nb::literals;
 
+nb::dict as_dict(nb::handle obj, const char* label) {
+    if (!nb::isinstance<nb::dict>(obj))
+        throw nb::type_error((std::string(label) + " must be a dict").c_str());
+    return nb::borrow<nb::dict>(obj);
+}
+
+nb::object req_key(const nb::dict& d, const char* key) {
+    if (!d.contains(key))
+        throw nb::value_error((std::string("missing preparation field: ") + key).c_str());
+    return d[key];
+}
+
+nb::object opt_key(const nb::dict& d, const char* key) {
+    return d.contains(key) ? nb::object(d[key]) : nb::none();
+}
+
+bool opt_bool(const nb::dict& d, const char* key, bool fallback = false) {
+    const auto v = opt_key(d, key);
+    return v.is_none() ? fallback : strict_bool(v);
+}
+
 prep::PreparationOptions unpack_options(nb::handle obj) {
     if (obj.is_none()) return {};
-    auto row = nb::cast<nb::tuple>(obj, false);
-    if (row.size() < 3 || row.size() > 6)
-        throw nb::value_error("options require 3 to 6 fields");
-    const auto chi_tag = strict_number<std::uint32_t>(row[0]);
+    const auto d = as_dict(obj, "options");
+    const auto chi_tag = strict_number<std::uint32_t>(req_key(d, "chi_tag"));
     if (chi_tag > 2) throw nb::value_error("invalid chi selection tag");
-    const bool allow = strict_bool(row[1]);
-    const double chi = strict_number<double>(row[2]);
-    const bool per_cell_hx_transfer = row.size() >= 4 ? strict_bool(row[3]) : false;
-    const bool allow_nonuniform_cell_length = row.size() >= 5 ? strict_bool(row[4]) : false;
-    const bool allow_coupled_lt_sensitivity = row.size() >= 6 ? strict_bool(row[5]) : false;
+    const bool allow = strict_bool(req_key(d, "allow_extrapolation"));
+    const double chi = strict_number<double>(req_key(d, "chi"));
     return {
         chi_tag == 1 ? std::optional<double>(chi) : std::nullopt,
         allow,
         chi_tag == 2,
-        per_cell_hx_transfer,
-        allow_nonuniform_cell_length,
-        allow_coupled_lt_sensitivity,
+        opt_bool(d, "per_cell_hx_transfer"),
+        opt_bool(d, "allow_nonuniform_cell_length"),
+        opt_bool(d, "allow_coupled_lt_sensitivity"),
     };
 }
 
@@ -46,142 +63,146 @@ std::optional<std::array<double, 2>> unpack_targets(nb::handle obj) {
 }
 
 prep::PortInput2D unpack_port_2d(nb::handle obj) {
-    auto row = nb::cast<nb::tuple>(obj, false);
-    if (row.size() != 6) throw nb::value_error("2D port requires 6 fields");
+    const auto d = as_dict(obj, "2D port");
     return {
-        strict_number<std::int32_t>(row[0]),
-        strict_number<double>(row[1]),
-        strict_number<double>(row[2]),
-        strict_number<double>(row[3]),
-        strict_number<double>(row[4]),
-        strict_bool(row[5]),
+        strict_number<std::int32_t>(req_key(d, "direction")),
+        strict_number<double>(req_key(d, "in_ctr")),
+        strict_number<double>(req_key(d, "in_w")),
+        strict_number<double>(req_key(d, "out_ctr")),
+        strict_number<double>(req_key(d, "out_w")),
+        strict_bool(req_key(d, "uniform_inlet_2d")),
     };
 }
 
 prep::InletInput2D unpack_inlet_2d(nb::handle obj) {
-    auto row = nb::cast<nb::tuple>(obj, false);
-    if (row.size() != 6) throw nb::value_error("2D inlet requires 6 fields");
+    const auto d = as_dict(obj, "2D inlet");
     std::optional<double> mass;
-    if (!row[5].is_none()) mass = strict_number<double>(row[5]);
+    if (const auto m = opt_key(d, "mass_flow_kg_s"); !m.is_none()) mass = strict_number<double>(m);
     return {
-        static_cast<tpmshx::Fluid>(strict_number<std::uint32_t>(row[0])),
-        strict_number<double>(row[1]),
-        strict_number<double>(row[2]),
-        strict_number<double>(row[3]),
-        unpack_port_2d(row[4]),
+        static_cast<tpmshx::Fluid>(strict_number<std::uint32_t>(req_key(d, "fluid"))),
+        strict_number<double>(req_key(d, "u_mps")),
+        strict_number<double>(req_key(d, "T_in_K")),
+        strict_number<double>(req_key(d, "P_in_Pa")),
+        unpack_port_2d(req_key(d, "port")),
         mass,
     };
 }
 
 prep::CaseInput2D unpack_case_input_2d(nb::handle obj) {
-    auto row = nb::cast<nb::tuple>(obj, false);
-    if (row.size() != 15) throw nb::value_error("2D case input requires 15 fields");
+    const auto d = as_dict(obj, "2D case input");
     prep::CaseInput2D out{};
     out.grid = {
-        strict_number<double>(row[0]),
-        strict_number<double>(row[1]),
-        strict_number<std::size_t>(row[2]),
-        strict_number<std::size_t>(row[3]),
-        strict_bool(row[4]),
+        strict_number<double>(req_key(d, "L_dom_m")),
+        strict_number<double>(req_key(d, "H_dom_m")),
+        strict_number<std::size_t>(req_key(d, "Nx")),
+        strict_number<std::size_t>(req_key(d, "Ny")),
+        strict_bool(req_key(d, "port_wall_refine")),
     };
     out.geometry = {
-        static_cast<tpmshx::Topology>(strict_number<std::uint32_t>(row[5])),
-        strict_number<double>(row[6]),
-        strict_number<double>(row[7]),
-        strict_number<double>(row[8]),
-        strict_number<double>(row[9]),
+        static_cast<tpmshx::Topology>(strict_number<std::uint32_t>(req_key(d, "topology"))),
+        strict_number<double>(req_key(d, "L_cell_mm")),
+        strict_number<double>(req_key(d, "t_wall_mm")),
+        strict_number<double>(req_key(d, "k_s_W_mK")),
+        strict_number<double>(req_key(d, "delta_levelset")),
     };
-    auto sides = nb::cast<nb::tuple>(row[10], false);
+    auto sides = nb::cast<nb::tuple>(req_key(d, "sides"), false);
     if (sides.size() != 2) throw nb::value_error("2D case input requires 2 sides");
     out.sides = {unpack_inlet_2d(sides[0]), unpack_inlet_2d(sides[1])};
-    if (!row[11].is_none()) out.physical_depth_m = strict_number<double>(row[11]);
-    out.geometry_mode = strict_number<std::uint32_t>(row[12]);
-    out.df_mode = strict_number<std::uint32_t>(row[13]);
-    out.sco2_nu = unpack_sco2_nu(row[14]);
+    if (const auto lz = opt_key(d, "physical_depth_m"); !lz.is_none())
+        out.physical_depth_m = strict_number<double>(lz);
+    out.geometry_mode = strict_number<std::uint32_t>(req_key(d, "geometry_mode"));
+    out.df_mode = strict_number<std::uint32_t>(req_key(d, "df_mode"));
+    out.sco2_nu = unpack_sco2_nu(req_key(d, "sco2_nu"));
     return out;
 }
 
-prep::ContinuousControls2D unpack_continuous_2d(nb::handle obj) {
-    auto row = nb::cast<nb::tuple>(obj, false);
-    if (row.size() != 7) throw nb::value_error("2D continuous controls require 7 fields");
-    prep::ContinuousControls2D out;
-    out.nx = strict_number<std::size_t>(row[0]);
-    out.ny = strict_number<std::size_t>(row[1]);
-    out.order = strict_number<std::uint32_t>(row[2]);
-    out.symmetric_y = strict_bool(row[3]);
-    auto lb = nb::cast<nb::tuple>(row[4], false);
-    auto tb = nb::cast<nb::tuple>(row[5], false);
+template<class Controls>
+void unpack_continuous_common(const nb::dict& d, Controls& out) {
+    out.nx = strict_number<std::size_t>(req_key(d, "nx"));
+    out.ny = strict_number<std::size_t>(req_key(d, "ny"));
+    out.order = strict_number<std::uint32_t>(req_key(d, "order"));
+    out.symmetric_y = strict_bool(req_key(d, "symmetric_y"));
+    auto lb = nb::cast<nb::tuple>(req_key(d, "cell_bounds_mm"), false);
+    auto tb = nb::cast<nb::tuple>(req_key(d, "wall_bounds_mm"), false);
     if (lb.size() != 2 || tb.size() != 2) throw nb::value_error("continuous bounds require 2 values");
     out.cell_bounds_mm = {strict_number<double>(lb[0]), strict_number<double>(lb[1])};
     out.wall_bounds_mm = {strict_number<double>(tb[0]), strict_number<double>(tb[1])};
-    auto decision = DoubleReadView::from(row[6], "decision_mm");
+    auto decision = DoubleReadView::from(req_key(d, "decision_mm"), "decision_mm");
     if (decision.size) out.decision_mm.assign(decision.data, decision.data + decision.size);
+}
+
+prep::ContinuousControls2D unpack_continuous_2d(nb::handle obj) {
+    prep::ContinuousControls2D out{};
+    unpack_continuous_common(as_dict(obj, "2D continuous controls"), out);
     return out;
 }
 
-prep::ZonedFlowRequest2D unpack_zoned_2d(nb::handle base_obj, nb::handle targets_obj,
-                                         nb::handle kind_obj, nb::handle axis_obj,
-                                         nb::handle regions_obj, nb::handle model_obj) {
+prep::ContinuousControls3D unpack_continuous_3d(nb::handle obj) {
+    const auto d = as_dict(obj, "3D continuous controls");
+    prep::ContinuousControls3D out{};
+    unpack_continuous_common(d, out);
+    if (const auto nz = opt_key(d, "nz"); !nz.is_none()) out.nz = strict_number<std::size_t>(nz);
+    return out;
+}
+
+prep::ZonedFlowRequest2D unpack_zoned_2d(nb::handle base_obj, nb::handle targets_obj, nb::handle payload_obj) {
+    const auto p = as_dict(payload_obj, "2D zoned payload");
     prep::ZonedFlowRequest2D out;
     out.input.input = unpack_case_input_2d(base_obj);
     out.input.input.offset_scope = true;
     out.explicit_targets = unpack_targets(targets_obj);
-    out.input.kind = strict_number<std::uint32_t>(kind_obj);
-    out.input.axis = strict_number<std::uint32_t>(axis_obj);
-    auto regions = nb::cast<nb::tuple>(regions_obj, false);
+    out.input.kind = strict_number<std::uint32_t>(req_key(p, "kind"));
+    out.input.axis = strict_number<std::uint32_t>(req_key(p, "axis"));
+    auto regions = nb::cast<nb::tuple>(req_key(p, "regions"), false);
     out.input.regions.reserve(regions.size());
     for (nb::handle item : regions) {
-        auto r = nb::cast<nb::tuple>(item, false);
-        if (r.size() != 4) throw nb::value_error("zone region requires 4 fields");
+        const auto r = as_dict(item, "zone region");
         prep::ZoneRegion2D zone;
-        zone.name = nb::cast<std::string>(r[0], false);
-        auto b = nb::cast<nb::tuple>(r[1], false);
+        zone.name = nb::cast<std::string>(req_key(r, "name"), false);
+        auto b = nb::cast<nb::tuple>(req_key(r, "bounds"), false);
         if (b.size() != 4) throw nb::value_error("zone bounds require 4 values");
         for (std::size_t j = 0; j < 4; ++j) zone.bounds[j] = strict_number<double>(b[j]);
-        zone.cell_length_mm = strict_number<double>(r[2]);
-        zone.wall_thickness_mm = strict_number<double>(r[3]);
+        zone.cell_length_mm = strict_number<double>(req_key(r, "cell_length_mm"));
+        zone.wall_thickness_mm = strict_number<double>(req_key(r, "wall_thickness_mm"));
         out.input.regions.push_back(std::move(zone));
     }
-    auto model = nb::cast<nb::tuple>(model_obj, false);
-    if (model.size() != 3) throw nb::value_error("spatial model requires 3 fields");
+    const auto model = as_dict(req_key(p, "model"), "spatial model");
     out.input.spatial_model = prep::SpatialModel2D{
-        strict_number<double>(model[0]),
-        strict_bool(model[1]),
-        strict_bool(model[2]),
+        strict_number<double>(req_key(model, "k_s")),
+        strict_bool(req_key(model, "allow_extrapolation")),
+        strict_bool(req_key(model, "load_default_lut")),
     };
     return out;
 }
 
-prep::SigmoidInput2D unpack_sigmoid_input_2d(nb::handle controls_obj, nb::handle lut_obj) {
-    auto c = nb::cast<nb::tuple>(controls_obj, false);
-    if (c.size() != 3) throw nb::value_error("sigmoid controls require 3 fields");
+prep::SigmoidInput2D unpack_sigmoid_input_2d(const nb::dict& payload) {
+    const auto c = as_dict(req_key(payload, "controls"), "sigmoid controls");
     prep::SigmoidInput2D out;
-    auto decision = DoubleReadView::from(c[0], "decision_mm");
+    auto decision = DoubleReadView::from(req_key(c, "decision_mm"), "decision_mm");
     if (decision.size) out.controls.decision_mm.assign(decision.data, decision.data + decision.size);
-    out.controls.inlet_transition = strict_number<double>(c[1]);
-    out.controls.outlet_transition = strict_number<double>(c[2]);
-    if (!lut_obj.is_none()) {
-        auto lut = nb::cast<nb::tuple>(lut_obj, false);
-        if (lut.size() != 6) throw nb::value_error("sigmoid LUT requires 6 fields");
-        auto cell = DoubleReadView::optional(lut[0], "cell_mm");
-        auto wall = DoubleReadView::optional(lut[1], "wall_mm");
-        auto por = DoubleReadView::optional(lut[2], "porosity");
-        auto area = DoubleReadView::optional(lut[3], "area_density");
+    out.controls.inlet_transition = strict_number<double>(req_key(c, "inlet_transition"));
+    out.controls.outlet_transition = strict_number<double>(req_key(c, "outlet_transition"));
+    if (const auto lut_obj = opt_key(payload, "lut"); !lut_obj.is_none()) {
+        const auto lut = as_dict(lut_obj, "sigmoid LUT");
+        auto cell = DoubleReadView::optional(opt_key(lut, "cell_mm"), "cell_mm");
+        auto wall = DoubleReadView::optional(opt_key(lut, "wall_mm"), "wall_mm");
+        auto por = DoubleReadView::optional(opt_key(lut, "porosity"), "porosity");
+        auto area = DoubleReadView::optional(opt_key(lut, "area_density"), "area_density");
         if (cell.size) out.lut.cell_mm.assign(cell.data, cell.data + cell.size);
         if (wall.size) out.lut.wall_mm.assign(wall.data, wall.data + wall.size);
         if (por.size) out.lut.porosity.assign(por.data, por.data + por.size);
         if (area.size) out.lut.area_density.assign(area.data, area.data + area.size);
-        out.lut.porosity_fast = strict_number<std::uint32_t>(lut[4]);
-        out.lut.area_fast = strict_number<std::uint32_t>(lut[5]);
+        out.lut.porosity_fast = strict_number<std::uint32_t>(req_key(lut, "porosity_fast"));
+        out.lut.area_fast = strict_number<std::uint32_t>(req_key(lut, "area_fast"));
     }
     return out;
 }
 
 tpmshx::grid::Port unpack_port_3d(nb::handle obj) {
-    auto row = nb::cast<nb::tuple>(obj, false);
-    if (row.size() != 3) throw nb::value_error("3D port requires 3 fields");
-    tpmshx::grid::Port port{strict_number<std::int32_t>(row[0]), strict_bool(row[1]), {}};
-    auto ends = nb::cast<nb::tuple>(row[2], false);
+    const auto d = as_dict(obj, "3D port");
+    tpmshx::grid::Port port{strict_number<std::int32_t>(req_key(d, "direction")),
+                            strict_bool(req_key(d, "active")), {}};
+    auto ends = nb::cast<nb::tuple>(req_key(d, "ends"), false);
     if (ends.size() != 2) throw nb::value_error("3D port requires 2 ends");
     for (std::size_t i = 0; i < 2; ++i) {
         auto e = nb::cast<nb::tuple>(ends[i], false);
@@ -195,71 +216,50 @@ tpmshx::grid::Port unpack_port_3d(nb::handle obj) {
 }
 
 prep::CaseInput3D unpack_case_input_3d(nb::handle obj) {
-    auto row = nb::cast<nb::tuple>(obj, false);
-    if (row.size() != 13 && row.size() != 14) throw nb::value_error("3D case input requires 13 fields and optional fixed x counts");
+    const auto d = as_dict(obj, "3D case input");
     prep::CaseInput3D out{};
-    auto lengths = nb::cast<nb::tuple>(row[0], false);
-    auto counts = nb::cast<nb::tuple>(row[1], false);
+    auto lengths = nb::cast<nb::tuple>(req_key(d, "lengths"), false);
+    auto counts = nb::cast<nb::tuple>(req_key(d, "counts"), false);
     if (lengths.size() != 3 || counts.size() != 3) throw nb::value_error("3D grid requires 3 axes");
     for (std::size_t i = 0; i < 3; ++i) {
         out.grid.lengths[i] = strict_number<double>(lengths[i]);
         out.grid.counts[i] = strict_number<std::size_t>(counts[i]);
     }
-    out.grid.max_cells = strict_number<std::size_t>(row[2]);
-    out.grid.port_wall_refine = strict_bool(row[3]);
-    if (row.size() == 14) {
-        auto cells = nb::cast<nb::tuple>(row[13], false);
+    out.grid.max_cells = strict_number<std::size_t>(req_key(d, "max_cells"));
+    out.grid.port_wall_refine = strict_bool(req_key(d, "port_wall_refine"));
+    if (const auto fixed_x = opt_key(d, "fixed_port_x_cells"); !fixed_x.is_none()) {
+        auto cells = nb::cast<nb::tuple>(fixed_x, false);
         auto& segments = out.grid.fixed_port_x_cells.emplace();
-        if (cells.size() != segments.size()) throw nb::value_error("The fixed port grid needs five x counts");
-        for (std::size_t i = 0; i < segments.size(); ++i) {
+        if (cells.size() != segments.size())
+            throw nb::value_error("The fixed port grid needs five x counts");
+        for (std::size_t i = 0; i < segments.size(); ++i)
             segments[i] = strict_number<std::size_t>(cells[i]);
-        }
     }
     out.geometry = {
-        static_cast<tpmshx::Topology>(strict_number<std::uint32_t>(row[4])),
-        strict_number<double>(row[5]),
-        strict_number<double>(row[6]),
-        strict_number<double>(row[7]),
-        strict_number<double>(row[8]),
+        static_cast<tpmshx::Topology>(strict_number<std::uint32_t>(req_key(d, "topology"))),
+        strict_number<double>(req_key(d, "L_cell_mm")),
+        strict_number<double>(req_key(d, "t_wall_mm")),
+        strict_number<double>(req_key(d, "k_s_W_mK")),
+        strict_number<double>(req_key(d, "delta_levelset")),
     };
-    auto sides = nb::cast<nb::tuple>(row[9], false);
+    auto sides = nb::cast<nb::tuple>(req_key(d, "sides"), false);
     if (sides.size() != 2) throw nb::value_error("3D case input requires 2 sides");
     for (std::size_t i = 0; i < 2; ++i) {
-        auto s = nb::cast<nb::tuple>(sides[i], false);
-        if (s.size() != 6) throw nb::value_error("3D inlet requires 6 fields");
+        const auto s = as_dict(sides[i], "3D inlet");
         std::optional<double> mass;
-        if (!s[5].is_none()) mass = strict_number<double>(s[5]);
+        if (const auto m = opt_key(s, "mass_flow_kg_s"); !m.is_none()) mass = strict_number<double>(m);
         out.sides[i] = {
-            static_cast<tpmshx::Fluid>(strict_number<std::uint32_t>(s[0])),
-            strict_number<double>(s[1]),
-            strict_number<double>(s[2]),
-            strict_number<double>(s[3]),
-            unpack_port_3d(s[4]),
+            static_cast<tpmshx::Fluid>(strict_number<std::uint32_t>(req_key(s, "fluid"))),
+            strict_number<double>(req_key(s, "u_mps")),
+            strict_number<double>(req_key(s, "T_in_K")),
+            strict_number<double>(req_key(s, "P_in_Pa")),
+            unpack_port_3d(req_key(s, "port")),
             mass,
         };
     }
-    out.geometry_mode = strict_number<std::uint32_t>(row[10]);
-    out.df_mode = strict_number<std::uint32_t>(row[11]);
-    out.sco2_nu = unpack_sco2_nu(row[12]);
-    return out;
-}
-
-prep::ContinuousControls3D unpack_continuous_3d(nb::handle obj) {
-    auto row = nb::cast<nb::tuple>(obj, false);
-    if (row.size() != 8) throw nb::value_error("3D continuous controls require 8 fields");
-    prep::ContinuousControls3D out;
-    out.nx = strict_number<std::size_t>(row[0]);
-    out.ny = strict_number<std::size_t>(row[1]);
-    if (!row[2].is_none()) out.nz = strict_number<std::size_t>(row[2]);
-    out.order = strict_number<std::uint32_t>(row[3]);
-    out.symmetric_y = strict_bool(row[4]);
-    auto lb = nb::cast<nb::tuple>(row[5], false);
-    auto tb = nb::cast<nb::tuple>(row[6], false);
-    if (lb.size() != 2 || tb.size() != 2) throw nb::value_error("continuous bounds require 2 values");
-    out.cell_bounds_mm = {strict_number<double>(lb[0]), strict_number<double>(lb[1])};
-    out.wall_bounds_mm = {strict_number<double>(tb[0]), strict_number<double>(tb[1])};
-    auto decision = DoubleReadView::from(row[7], "decision_mm");
-    if (decision.size) out.decision_mm.assign(decision.data, decision.data + decision.size);
+    out.geometry_mode = strict_number<std::uint32_t>(req_key(d, "geometry_mode"));
+    out.df_mode = strict_number<std::uint32_t>(req_key(d, "df_mode"));
+    out.sco2_nu = unpack_sco2_nu(req_key(d, "sco2_nu"));
     return out;
 }
 
@@ -268,14 +268,13 @@ std::vector<prep::GridCell3D> unpack_grid_cells_3d(nb::handle obj) {
     std::vector<prep::GridCell3D> out;
     out.reserve(rows.size());
     for (nb::handle item : rows) {
-        auto r = nb::cast<nb::tuple>(item, false);
-        if (r.size() != 3) throw nb::value_error("3D grid cell requires 3 fields");
-        auto b = nb::cast<nb::tuple>(r[0], false);
+        const auto r = as_dict(item, "3D grid cell");
+        auto b = nb::cast<nb::tuple>(req_key(r, "bounds"), false);
         if (b.size() != 4) throw nb::value_error("3D grid cell bounds require 4 values");
         prep::GridCell3D cell{};
         for (std::size_t j = 0; j < 4; ++j) cell.bounds[j] = strict_number<double>(b[j]);
-        cell.cell_length_mm = strict_number<double>(r[1]);
-        cell.wall_thickness_mm = strict_number<double>(r[2]);
+        cell.cell_length_mm = strict_number<double>(req_key(r, "cell_length_mm"));
+        cell.wall_thickness_mm = strict_number<double>(req_key(r, "wall_thickness_mm"));
         out.push_back(cell);
     }
     return out;
@@ -292,91 +291,121 @@ nb::tuple pack_property_scalars(const prep::UniformInletProperties& q) {
         q.surface_transfer_W_m2K, q.fluid_conductivity_W_mK, q.solid_conductivity_W_mK);
 }
 
-nb::tuple pack_df_summary(const prep::DfSummary& s) {
-    return nb::make_tuple(s.minimum, s.maximum, s.scalar);
+nb::dict pack_df_summary(const prep::DfSummary& s) {
+    nb::dict out;
+    out["minimum"] = s.minimum;
+    out["maximum"] = s.maximum;
+    out["scalar"] = s.scalar;
+    return out;
 }
 
 nb::object pack_df_selection(const std::optional<prep::DfSelection>& sel) {
     if (!sel || !sel->scope) return nb::none();
     const auto& s = *sel;
-    return nb::make_tuple(
-        s.branch, s.campaign, s.scope, s.flags, s.scale_K, s.scale_F,
-        nb::make_tuple(s.application_u[0], s.application_u[1]),
-        nb::make_tuple(s.calibration_u[0], s.calibration_u[1]),
-        nb::make_tuple(s.runtime_u[0], s.runtime_u[1]));
+    nb::dict out;
+    out["branch"] = s.branch;
+    out["campaign"] = s.campaign;
+    out["scope"] = s.scope;
+    out["flags"] = s.flags;
+    out["scale_K"] = s.scale_K;
+    out["scale_F"] = s.scale_F;
+    out["application_u"] = nb::make_tuple(s.application_u[0], s.application_u[1]);
+    out["calibration_u"] = nb::make_tuple(s.calibration_u[0], s.calibration_u[1]);
+    out["runtime_u"] = nb::make_tuple(s.runtime_u[0], s.runtime_u[1]);
+    return out;
 }
 
-nb::tuple pack_drag_evidence(const prep::PreparationDragEvidence& d, bool continuous_ext) {
-    auto base = nb::make_tuple(
-        pack_df_summary(d.base_permeability),
-        pack_df_summary(d.base_forchheimer),
-        pack_df_summary(d.applied_permeability),
-        pack_df_summary(d.applied_forchheimer),
-        d.scale_permeability, d.scale_forchheimer,
-        d.campaign, d.scope);
+nb::dict pack_drag_evidence(const prep::PreparationDragEvidence& d, bool continuous_ext) {
+    nb::dict base;
+    base["base_permeability"] = pack_df_summary(d.base_permeability);
+    base["base_forchheimer"] = pack_df_summary(d.base_forchheimer);
+    base["applied_permeability"] = pack_df_summary(d.applied_permeability);
+    base["applied_forchheimer"] = pack_df_summary(d.applied_forchheimer);
+    base["scale_permeability"] = d.scale_permeability;
+    base["scale_forchheimer"] = d.scale_forchheimer;
+    base["campaign"] = d.campaign;
+    base["scope"] = d.scope;
+
     nb::list cal;
     for (const auto& kv : d.calibration) cal.append(nb::make_tuple(kv[0], kv[1]));
-    auto details = nb::make_tuple(d.application_scope, d.fluid, cal, pack_df_selection(d.selection));
+    nb::dict details;
+    details["application_scope"] = d.application_scope;
+    details["fluid"] = d.fluid;
+    details["calibration"] = cal;
+    details["selection"] = pack_df_selection(d.selection);
+
     nb::object ext = nb::none();
     const bool has_transfer = continuous_ext || d.size_transfer || d.port_transfer
         || d.geometry_extrapolation || !d.transfer_policy.empty() || !d.geometry_application.empty()
         || !d.transfer_flags.empty() || !d.scale_forchheimer_mode.empty();
     if (has_transfer) {
-        nb::object ref = d.reference_geometry_mm
-            ? nb::object(nb::make_tuple((*d.reference_geometry_mm)[0], (*d.reference_geometry_mm)[1]))
-            : nb::none();
+        nb::dict ex;
         nb::list flags;
         for (const auto& flag : d.transfer_flags) flags.append(nb::cast(flag));
-        if (!d.scale_forchheimer_mode.empty()) {
-            nb::object scale_summary = d.scale_forchheimer_summary
-                ? nb::object(pack_df_summary(*d.scale_forchheimer_summary))
-                : nb::none();
-            ext = nb::make_tuple(d.transfer_policy, d.geometry_application,
-                                 d.reference_geometry_mm.has_value(), ref,
-                                 d.size_transfer, d.port_transfer, d.geometry_extrapolation,
-                                 nb::tuple(flags), d.scale_forchheimer_mode, scale_summary);
-        } else {
-            ext = nb::make_tuple(d.transfer_policy, d.geometry_application,
-                                 d.reference_geometry_mm.has_value(), ref,
-                                 d.size_transfer, d.port_transfer, d.geometry_extrapolation, nb::tuple(flags));
-        }
+        ex["transfer_policy"] = d.transfer_policy;
+        ex["geometry_application"] = d.geometry_application;
+        ex["have_reference_geometry"] = d.reference_geometry_mm.has_value();
+        ex["reference_geometry_mm"] = d.reference_geometry_mm
+            ? nb::object(nb::make_tuple((*d.reference_geometry_mm)[0], (*d.reference_geometry_mm)[1]))
+            : nb::none();
+        ex["size_transfer"] = d.size_transfer;
+        ex["port_transfer"] = d.port_transfer;
+        ex["geometry_extrapolation"] = d.geometry_extrapolation;
+        ex["transfer_flags"] = nb::tuple(flags);
+        ex["scale_forchheimer_mode"] = d.scale_forchheimer_mode;
+        ex["scale_forchheimer_summary"] = (!d.scale_forchheimer_mode.empty() && d.scale_forchheimer_summary)
+            ? nb::object(pack_df_summary(*d.scale_forchheimer_summary))
+            : nb::none();
+        ext = ex;
     }
-    return nb::make_tuple(base, details, ext);
+    nb::dict out;
+    out["base"] = base;
+    out["details"] = details;
+    out["extension"] = ext;
+    return out;
 }
 
-nb::tuple pack_model_evidence(const prep::PreparationEvidence& ev,
-                              const prep::Sco2NuSelection& nu,
-                              std::array<tpmshx::Fluid, 2> fluids) {
-    const std::string interp = nu.mode
-        ? "Total C_eff times the CFD base, applied once; not measured local Nu"
-        : "";
-    auto coeffs = nb::make_tuple(
+nb::dict pack_model_evidence(const prep::PreparationEvidence& ev,
+                             const prep::Sco2NuSelection& nu,
+                             std::array<tpmshx::Fluid, 2> fluids) {
+    nb::dict nu_dict;
+    nu_dict["mode"] = nu.mode;
+    nu_dict["model_version"] = ev.sco2_nu_model_version;
+    nu_dict["alpha"] = nb::make_tuple(nu.alpha[0].value_or(0.), nu.alpha[1].value_or(0.));
+    nu_dict["interpretation"] = nu.mode
+        ? std::string("Total C_eff times the CFD base, applied once; not measured local Nu")
+        : std::string();
+    nu_dict["parameter_version"] = nu.parameter_version;
+    nu_dict["source"] = nu.source;
+    nu_dict["applicability"] = nu.applicability;
+    nu_dict["coefficients"] = nb::make_tuple(
         nb::make_tuple(ev.sco2_nu_coefficients[0][0], ev.sco2_nu_coefficients[0][1], ev.sco2_nu_coefficients[0][2]),
         nb::make_tuple(ev.sco2_nu_coefficients[1][0], ev.sco2_nu_coefficients[1][1], ev.sco2_nu_coefficients[1][2]));
-    auto nu_tuple = nb::make_tuple(
-        nu.mode, ev.sco2_nu_model_version,
-        nb::make_tuple(nu.alpha[0].value_or(0.), nu.alpha[1].value_or(0.)),
-        interp, nu.parameter_version, nu.source, nu.applicability, coeffs);
+
     nb::object co2 = nb::none();
     if (ev.co2_geometry) {
-        co2 = nb::make_tuple(
-            nb::make_tuple(fluids[0] == tpmshx::Fluid::co2 ? 1u : 0u,
-                           fluids[1] == tpmshx::Fluid::co2 ? 1u : 0u),
-            ev.co2_version,
-            ev.co2_application_version,
-            ev.models[3].version,
-            ev.co2_pressure_multiplier,
-            ev.co2_drag_factors.K,
-            ev.co2_drag_factors.cF,
-            ev.co2_nu_multiplier,
-            ev.co2_nu_multiplier,
-            std::string("fixed user-specified factors; not fitted experimental evidence"),
-            std::string("HEOS::CO2; single-phase; low-Mach momentum adapter"),
-            std::string("single-side CFD geometry assigned symmetrically to both sides"),
-            nb::make_tuple(ev.co2_re_range[0], ev.co2_re_range[1]),
-            nb::make_tuple(ev.co2_pr_range[0], ev.co2_pr_range[1]));
+        nb::dict c;
+        c["sides"] = nb::make_tuple(fluids[0] == tpmshx::Fluid::co2 ? 1u : 0u,
+                                    fluids[1] == tpmshx::Fluid::co2 ? 1u : 0u);
+        c["version"] = ev.co2_version;
+        c["application_version"] = ev.co2_application_version;
+        c["pressure_model"] = ev.models[3].version;
+        c["pressure_multiplier"] = ev.co2_pressure_multiplier;
+        c["scale_K"] = ev.co2_drag_factors.K;
+        c["scale_F"] = ev.co2_drag_factors.cF;
+        c["nu_multiplier"] = ev.co2_nu_multiplier;
+        c["nu_floor_multiplier"] = ev.co2_nu_multiplier;
+        c["correction_source"] = std::string("fixed user-specified factors; not fitted experimental evidence");
+        c["property_model"] = std::string("HEOS::CO2; single-phase; low-Mach momentum adapter");
+        c["common_geometry"] = std::string("single-side CFD geometry assigned symmetrically to both sides");
+        c["re_range"] = nb::make_tuple(ev.co2_re_range[0], ev.co2_re_range[1]);
+        c["pr_range"] = nb::make_tuple(ev.co2_pr_range[0], ev.co2_pr_range[1]);
+        co2 = c;
     }
-    return nb::make_tuple(nu_tuple, co2);
+    nb::dict out;
+    out["nu"] = nu_dict;
+    out["co2"] = co2;
+    return out;
 }
 
 nb::tuple pack_models(const prep::PreparationEvidence& ev) {
@@ -385,14 +414,19 @@ nb::tuple pack_models(const prep::PreparationEvidence& ev) {
     return nb::tuple(out);
 }
 
-nb::tuple pack_port_2d(const prep::PortInput2D& p) {
-    return nb::make_tuple(p.direction, p.inlet_center_m, p.inlet_width_m,
-                          p.outlet_center_m, p.outlet_width_m, p.uniform_inlet ? 1u : 0u);
+nb::dict pack_port_2d(const prep::PortInput2D& p) {
+    nb::dict out;
+    out["direction"] = p.direction;
+    out["inlet_center_m"] = p.inlet_center_m;
+    out["inlet_width_m"] = p.inlet_width_m;
+    out["outlet_center_m"] = p.outlet_center_m;
+    out["outlet_width_m"] = p.outlet_width_m;
+    out["uniform_inlet"] = p.uniform_inlet ? 1u : 0u;
+    return out;
 }
 
-nb::tuple pack_port_3d(const tpmshx::grid::Port& p) {
-    nb::list values;
-    nb::list present;
+nb::dict pack_port_3d(const tpmshx::grid::Port& p) {
+    nb::list values, present;
     for (std::size_t i = 0; i < 2; ++i) {
         const std::optional<double> fields[]{p.ends[i].center, p.ends[i].width,
                                              p.ends[i].center2, p.ends[i].width2};
@@ -404,7 +438,12 @@ nb::tuple pack_port_3d(const tpmshx::grid::Port& p) {
         values.append(nb::tuple(row_v));
         present.append(nb::tuple(row_p));
     }
-    return nb::make_tuple(p.direction, p.active ? 1u : 0u, nb::tuple(values), nb::tuple(present));
+    nb::dict out;
+    out["direction"] = p.direction;
+    out["active"] = p.active ? 1u : 0u;
+    out["values"] = nb::tuple(values);
+    out["present"] = nb::tuple(present);
+    return out;
 }
 
 struct FlowResultData {
@@ -430,14 +469,8 @@ public:
         return *state_;
     }
 
-    nb::tuple capacities() const {
-        const auto& v = require();
-        return nb::make_tuple(v.capacities[0], v.capacities[1]);
-    }
-    nb::tuple speeds() const {
-        const auto& v = require();
-        return nb::make_tuple(v.speeds[0], v.speeds[1]);
-    }
+    nb::tuple capacities() const { const auto& v = require(); return nb::make_tuple(v.capacities[0], v.capacities[1]); }
+    nb::tuple speeds() const { const auto& v = require(); return nb::make_tuple(v.speeds[0], v.speeds[1]); }
     bool have_capacities() const { return require().have_capacities; }
 
 private:
@@ -503,14 +536,8 @@ public:
     }
 
     std::string family() const { return require().family; }
-    nb::tuple capacities() const {
-        const auto& v = require().flow;
-        return nb::make_tuple(v.capacities[0], v.capacities[1]);
-    }
-    nb::tuple speeds() const {
-        const auto& v = require().flow;
-        return nb::make_tuple(v.speeds[0], v.speeds[1]);
-    }
+    nb::tuple capacities() const { const auto& v = require().flow; return nb::make_tuple(v.capacities[0], v.capacities[1]); }
+    nb::tuple speeds() const { const auto& v = require().flow; return nb::make_tuple(v.speeds[0], v.speeds[1]); }
     bool have_capacities() const { return require().flow.have_capacities; }
 
     nb::tuple metadata() const {
@@ -557,8 +584,7 @@ public:
         out["split_a"] = p.split_a;
         out["co2_active"] = p.evidence.co2_geometry;
 
-        nb::list prop_geom;
-        nb::list sides;
+        nb::list prop_geom, sides;
         for (std::size_t i = 0; i < 2; ++i) {
             const auto& side = p.sides[i];
             prop_geom.append(pack_geometry(side.property_geometry));
@@ -620,16 +646,19 @@ public:
             if (s.kind == 0) {
                 nb::list regs;
                 for (const auto& item : s.regions) {
-                    auto reg = nb::make_tuple(
-                        item.region.name,
-                        nb::make_tuple(item.region.bounds[0], item.region.bounds[1],
-                                       item.region.bounds[2], item.region.bounds[3]),
-                        item.region.cell_length_mm, item.region.wall_thickness_mm);
-                    auto pg = nb::make_tuple(pack_geometry(item.property_geometry[0]),
-                                             pack_geometry(item.property_geometry[1]));
-                    auto pr = nb::make_tuple(pack_property_scalars(item.properties[0]),
-                                             pack_property_scalars(item.properties[1]));
-                    regs.append(nb::make_tuple(reg, pg, pr));
+                    nb::dict reg;
+                    reg["name"] = item.region.name;
+                    reg["bounds"] = nb::make_tuple(item.region.bounds[0], item.region.bounds[1],
+                                                   item.region.bounds[2], item.region.bounds[3]);
+                    reg["cell_length_mm"] = item.region.cell_length_mm;
+                    reg["wall_thickness_mm"] = item.region.wall_thickness_mm;
+                    nb::dict row;
+                    row["region"] = reg;
+                    row["property_geometry"] = nb::make_tuple(pack_geometry(item.property_geometry[0]),
+                                                              pack_geometry(item.property_geometry[1]));
+                    row["properties"] = nb::make_tuple(pack_property_scalars(item.properties[0]),
+                                                       pack_property_scalars(item.properties[1]));
+                    regs.append(row);
                 }
                 out["regions"] = regs;
                 out["region_hydraulic_radii_m"] = bytes_from_vec(s.region_hydraulic_radii_m);
@@ -659,13 +688,8 @@ public:
         return *state_;
     }
 
-    std::uint32_t topology() const {
-        return static_cast<std::uint32_t>(require().flow.input.input.geometry.topology);
-    }
-    std::size_t resolution() const {
-        (void)require();
-        return 256u;
-    }
+    std::uint32_t topology() const { return static_cast<std::uint32_t>(require().flow.input.input.geometry.topology); }
+    std::size_t resolution() const { (void)require(); return 256u; }
     nb::bytes cell_mm_bytes() const { return bytes_from_vec(require().requested_axes.cell_mm); }
     nb::bytes wall_mm_bytes() const { return bytes_from_vec(require().requested_axes.wall_mm); }
 
@@ -688,9 +712,7 @@ public:
         state_.reset();
         const auto op = pending.operation;
         pending.table = std::move(resolved);
-        return finish_resume(host, op, [&] {
-            return prep::finish_zoned(std::move(pending), sink);
-        });
+        return finish_resume(host, op, [&] { return prep::finish_zoned(std::move(pending), sink); });
     }
 
     nb::tuple resume_raw(nb::handle topology_obj, nb::handle resolution_obj,
@@ -723,9 +745,7 @@ public:
         state_.reset();
         const auto op = pending.operation;
         pending.table = std::move(resolved);
-        return finish_resume(host, op, [&] {
-            return prep::finish_zoned(std::move(pending), sink);
-        });
+        return finish_resume(host, op, [&] { return prep::finish_zoned(std::move(pending), sink); });
     }
 
 private:
@@ -738,17 +758,11 @@ private:
             validate();
             return std::nullopt;
         } catch (const std::invalid_argument& problem) {
-            status = 1;
-            message = problem.what();
-            failure.kind = 1;
+            status = 1; message = problem.what(); failure.kind = 1;
         } catch (const std::bad_alloc&) {
-            status = 2;
-            message = "preparation allocation failed";
-            failure.kind = 3;
+            status = 2; message = "preparation allocation failed"; failure.kind = 3;
         } catch (const std::exception& problem) {
-            status = 3;
-            message = problem.what();
-            failure.kind = 3;
+            status = 3; message = problem.what(); failure.kind = 3;
         }
         return nb::make_tuple(status, message, pack_preparation_failure(failure), nb::none());
     }
@@ -758,16 +772,14 @@ private:
         std::optional<prep::PreparedZonedFlowCase2D> result;
         std::string message;
         PreparationFailureInfo failure;
-        const int status = run_preparation_guarded(host, failure, message, [&] {
-            result.emplace(work());
-        });
+        const int status = run_preparation_guarded(host, failure, message, [&] { result.emplace(work()); });
         if (status) return nb::make_tuple(status, message, pack_preparation_failure(failure), nb::none());
         if (op == prep::ZonedOperation::prepare) {
             return nb::make_tuple(0, message, nb::none(),
-                nb::cast(std::make_unique<PreparedCase2D>("sigmoid", std::move(*result))));
+                                  nb::cast(std::make_unique<PreparedCase2D>("sigmoid", std::move(*result))));
         }
         return nb::make_tuple(0, message, nb::none(),
-            nb::cast(std::make_unique<PreparedFlow2D>(result->flow.flow)));
+                              nb::cast(std::make_unique<PreparedFlow2D>(result->flow.flow)));
     }
 
     std::optional<prep::ZonedPreparation> state_;
@@ -798,14 +810,8 @@ public:
     }
 
     bool continuous() const { return require().continuous; }
-    nb::tuple capacities() const {
-        const auto& v = require().flow;
-        return nb::make_tuple(v.capacities[0], v.capacities[1]);
-    }
-    nb::tuple speeds() const {
-        const auto& v = require().flow;
-        return nb::make_tuple(v.speeds[0], v.speeds[1]);
-    }
+    nb::tuple capacities() const { const auto& v = require().flow; return nb::make_tuple(v.capacities[0], v.capacities[1]); }
+    nb::tuple speeds() const { const auto& v = require().flow; return nb::make_tuple(v.speeds[0], v.speeds[1]); }
     bool have_capacities() const { return require().flow.have_capacities; }
 
     nb::dict snapshot() const {
@@ -813,12 +819,8 @@ public:
         const auto& p = s.prepared;
         nb::dict out;
         out["continuous"] = s.continuous;
-        out["widths"] = nb::make_tuple(bytes_from_vec(p.widths[0]),
-                                       bytes_from_vec(p.widths[1]),
-                                       bytes_from_vec(p.widths[2]));
-        out["edges"] = nb::make_tuple(bytes_from_vec(p.edges[0]),
-                                      bytes_from_vec(p.edges[1]),
-                                      bytes_from_vec(p.edges[2]));
+        out["widths"] = nb::make_tuple(bytes_from_vec(p.widths[0]), bytes_from_vec(p.widths[1]), bytes_from_vec(p.widths[2]));
+        out["edges"] = nb::make_tuple(bytes_from_vec(p.edges[0]), bytes_from_vec(p.edges[1]), bytes_from_vec(p.edges[2]));
         out["shape"] = nb::make_tuple(p.widths[0].size(), p.widths[1].size(), p.widths[2].size());
         out["cell_length"] = bytes_from_vec(p.cell_length);
         out["wall_thickness"] = bytes_from_vec(p.wall_thickness);
@@ -839,9 +841,7 @@ public:
         out["split_a"] = s.continuous ? 0.5 : p.thermal_sides.split_a;
         if (!p.area_density.empty()) {
             out["thermal_fields"] = nb::make_tuple(
-                bytes_from_vec(p.area_density),
-                bytes_from_vec(p.hydraulic_diameter),
-                bytes_from_vec(p.thermal_porosity));
+                bytes_from_vec(p.area_density), bytes_from_vec(p.hydraulic_diameter), bytes_from_vec(p.thermal_porosity));
         } else {
             out["thermal_fields"] = nb::none();
         }
@@ -897,23 +897,22 @@ nb::tuple run_case_entry(PreparationCallbacksHost& host, Work&& work, MakeHandle
     std::optional<Value> result;
     std::string message;
     PreparationFailureInfo failure;
-    const int status = run_preparation_guarded(host, failure, message, [&] {
-        result.emplace(work());
-    });
+    const int status = run_preparation_guarded(host, failure, message, [&] { result.emplace(work()); });
     if (status) return nb::make_tuple(status, message, pack_preparation_failure(failure), nb::none());
     return nb::make_tuple(0, message, nb::none(), make_handle(std::move(*result)));
 }
 
-nb::tuple run_sigmoid_entry(prep::ZonedOperation op,
-                            nb::handle base_obj, nb::handle targets_obj,
-                            nb::handle kind_obj, nb::handle axis_obj,
-                            nb::handle regions_obj, nb::handle model_obj,
-                            nb::handle controls_obj, nb::handle lut_obj,
-                            nb::handle defer_obj, nb::handle options_obj,
-                            nb::handle callbacks_obj) {
-    auto request = unpack_zoned_2d(base_obj, targets_obj, kind_obj, axis_obj, regions_obj, model_obj);
-    request.input.sigmoid = unpack_sigmoid_input_2d(controls_obj, lut_obj);
-    const bool defer = strict_bool(defer_obj);
+prep::ZonedOperation parse_operation(std::string_view operation) {
+    if (operation == "capacities") return prep::ZonedOperation::capacities;
+    if (operation == "resolve_flow") return prep::ZonedOperation::resolve;
+    if (operation == "case") return prep::ZonedOperation::prepare;
+    throw nb::value_error(("unsupported preparation operation: " + std::string(operation)).c_str());
+}
+
+nb::tuple run_sigmoid_entry(prep::ZonedOperation op, nb::handle base_obj, nb::handle targets_obj,
+                            nb::handle payload_obj, bool defer, nb::handle options_obj, nb::handle callbacks_obj) {
+    auto request = unpack_zoned_2d(base_obj, targets_obj, payload_obj);
+    request.input.sigmoid = unpack_sigmoid_input_2d(as_dict(payload_obj, "sigmoid payload"));
     const auto options = unpack_options(options_obj);
     auto host = unpack_callbacks(callbacks_obj, true);
     const auto sink = host.sink();
@@ -924,23 +923,16 @@ nb::tuple run_sigmoid_entry(prep::ZonedOperation op,
     PreparationFailureInfo failure;
     const int status = run_preparation_guarded(host, failure, message, [&] {
         auto state = prep::start_zoned(request, op, options, sink, defer);
-        if (!state.requested_axes.cell_mm.empty()) {
-            pending.emplace(std::move(state));
-        } else {
-            finished.emplace(prep::finish_zoned(std::move(state), sink));
-        }
+        if (!state.requested_axes.cell_mm.empty()) pending.emplace(std::move(state));
+        else finished.emplace(prep::finish_zoned(std::move(state), sink));
     });
     if (status) return nb::make_tuple(status, message, pack_preparation_failure(failure), nb::none());
-    if (pending) {
-        return nb::make_tuple(0, message, nb::none(),
-                              nb::cast(std::make_unique<SigmoidPrefix>(std::move(*pending))));
-    }
+    if (pending) return nb::make_tuple(0, message, nb::none(), nb::cast(std::make_unique<SigmoidPrefix>(std::move(*pending))));
     if (op == prep::ZonedOperation::prepare) {
         return nb::make_tuple(0, message, nb::none(),
                               nb::cast(std::make_unique<PreparedCase2D>("sigmoid", std::move(*finished))));
     }
-    return nb::make_tuple(0, message, nb::none(),
-                          nb::cast(std::make_unique<PreparedFlow2D>(finished->flow.flow)));
+    return nb::make_tuple(0, message, nb::none(), nb::cast(std::make_unique<PreparedFlow2D>(finished->flow.flow)));
 }
 
 template<class Handle>
@@ -953,77 +945,102 @@ auto bind_flow_props(nb::module_& module, const char* name) {
         .def_prop_ro("have_capacities", &Handle::have_capacities);
 }
 
-template<class Work, class Wrap>
-void def_2d_uniform(nb::module_& module, const char* name, bool offset_scope, Work&& work, Wrap&& wrap) {
-    module.def(name,
-        [offset_scope, work = std::forward<Work>(work), wrap = std::forward<Wrap>(wrap)](
-            nb::handle base_obj, nb::handle targets_obj, nb::handle options_obj, nb::handle callbacks_obj) {
-            prep::InletFlowRequest2D req{unpack_case_input_2d(base_obj), unpack_targets(targets_obj)};
-            if (offset_scope) req.input.offset_scope = true;
-            const auto options = unpack_options(options_obj);
-            auto host = unpack_callbacks(callbacks_obj, true);
-            const auto sink = host.sink();
-            return run_case_entry(host, [&] { return work(req, options, sink); }, wrap);
-        }, "input"_a, "explicit_targets"_a.none(), "options"_a.none(), "callbacks"_a.none());
+nb::tuple dispatch_prepare_2d(const std::string& family, const std::string& operation,
+                              nb::handle base_obj, nb::handle targets_obj, nb::handle payload_obj,
+                              nb::handle options_obj, nb::handle callbacks_obj, bool defer_default_lut) {
+    const auto op = parse_operation(operation);
+    if (family == "sigmoid") {
+        return run_sigmoid_entry(op, base_obj, targets_obj, payload_obj, defer_default_lut, options_obj, callbacks_obj);
+    }
+    const auto options = unpack_options(options_obj);
+    auto host = unpack_callbacks(callbacks_obj, true);
+    const auto sink = host.sink();
+
+    if (family == "uniform" || family == "continuous") {
+        prep::InletFlowRequest2D req{unpack_case_input_2d(base_obj), unpack_targets(targets_obj)};
+        if (family == "continuous") req.input.continuous = unpack_continuous_2d(payload_obj);
+        else if (op == prep::ZonedOperation::prepare) req.input.offset_scope = true;
+        if (op == prep::ZonedOperation::capacities) {
+            return run_case_entry(host, [&] {
+                if (req.explicit_targets) throw std::invalid_argument("capacity query does not accept explicit targets");
+                return prep::prepare_inlet_mass_capacities_2d(req.input, options, sink);
+            }, [](prep::InletFlow2D&& flow) { return nb::cast(std::make_unique<PreparedFlow2D>(flow)); });
+        }
+        if (op == prep::ZonedOperation::resolve) {
+            return run_case_entry(host, [&] {
+                return prep::resolve_inlet_flow_2d(req, options, sink);
+            }, [](prep::InletFlow2D&& flow) { return nb::cast(std::make_unique<PreparedFlow2D>(flow)); });
+        }
+        const std::string fam_str(family);
+        return run_case_entry(host, [&] {
+            return prep::prepare_flow_case_2d(req, options, sink);
+        }, [&](prep::PreparedFlowCase2D&& v) {
+            return nb::cast(std::make_unique<PreparedCase2D>(fam_str, std::move(v)));
+        });
+    }
+
+    if (family == "zoned" || family == "stripe") {
+        auto req = unpack_zoned_2d(base_obj, targets_obj, payload_obj);
+        if (family == "stripe") {
+            if (op != prep::ZonedOperation::prepare)
+                throw nb::value_error("stripe family supports only operation='case'");
+            return run_case_entry(host, [&] {
+                return prep::prepare_stripe_flow_case_2d(req, options, sink);
+            }, [](prep::PreparedStripeFlowCase2D&& v) {
+                return nb::cast(std::make_unique<PreparedCase2D>(
+                    "stripe", std::move(v.zoned), std::move(v.region_hydraulic_radii_m)));
+            });
+        }
+        if (op == prep::ZonedOperation::capacities) {
+            return run_case_entry(host, [&] {
+                return prep::prepare_zoned_inlet_mass_capacities_2d(req.input, options, sink);
+            }, [](prep::ZonedInletFlow2D&& flow) { return nb::cast(std::make_unique<PreparedFlow2D>(flow.flow)); });
+        }
+        if (op == prep::ZonedOperation::resolve) {
+            return run_case_entry(host, [&] {
+                return prep::resolve_zoned_inlet_flow_2d(req, options, sink);
+            }, [](prep::ZonedInletFlow2D&& flow) { return nb::cast(std::make_unique<PreparedFlow2D>(flow.flow)); });
+        }
+        return run_case_entry(host, [&] {
+            return prep::prepare_zoned_flow_case_2d(req, options, sink);
+        }, [](prep::PreparedZonedFlowCase2D&& v) {
+            return nb::cast(std::make_unique<PreparedCase2D>("zoned", std::move(v)));
+        });
+    }
+
+    throw nb::value_error(("unsupported 2D preparation family: " + std::string(family)).c_str());
 }
 
-template<class Work, class Wrap>
-void def_2d_continuous(nb::module_& module, const char* name, Work&& work, Wrap&& wrap) {
-    module.def(name,
-        [work = std::forward<Work>(work), wrap = std::forward<Wrap>(wrap)](
-            nb::handle base_obj, nb::handle targets_obj, nb::handle controls_obj,
-            nb::handle options_obj, nb::handle callbacks_obj) {
-            prep::InletFlowRequest2D req{unpack_case_input_2d(base_obj), unpack_targets(targets_obj)};
-            req.input.continuous = unpack_continuous_2d(controls_obj);
-            const auto options = unpack_options(options_obj);
-            auto host = unpack_callbacks(callbacks_obj, true);
-            const auto sink = host.sink();
-            return run_case_entry(host, [&] { return work(req, options, sink); }, wrap);
-        }, "input"_a, "explicit_targets"_a.none(), "controls"_a, "options"_a.none(), "callbacks"_a.none());
-}
+nb::tuple dispatch_prepare_3d(const std::string& family, const std::string& operation,
+                              nb::handle base_obj, nb::handle targets_obj, nb::handle payload_obj,
+                              nb::handle options_obj, nb::handle callbacks_obj) {
+    const auto op = parse_operation(operation);
+    const bool is_continuous = (family == "continuous");
+    if (!is_continuous && family != "spatial")
+        throw nb::value_error(("unsupported 3D preparation family: " + std::string(family)).c_str());
+    prep::InletFlowRequest3D req{unpack_case_input_3d(base_obj), unpack_targets(targets_obj)};
+    if (is_continuous) req.input.continuous = unpack_continuous_3d(payload_obj);
+    else req.input.grid_cells = unpack_grid_cells_3d(payload_obj);
+    const auto scope = is_continuous ? prep::CaseScope3D::symmetric_v3 : prep::CaseScope3D::spatial_v4;
+    const auto options = unpack_options(options_obj);
+    auto host = unpack_callbacks(callbacks_obj, false);
+    const auto sink = host.sink();
 
-template<class Work, class Wrap>
-void def_2d_zoned(nb::module_& module, const char* name, Work&& work, Wrap&& wrap) {
-    module.def(name,
-        [work = std::forward<Work>(work), wrap = std::forward<Wrap>(wrap)](
-            nb::handle base_obj, nb::handle targets_obj, nb::handle kind_obj, nb::handle axis_obj,
-            nb::handle regions_obj, nb::handle model_obj, nb::handle options_obj, nb::handle callbacks_obj) {
-            auto req = unpack_zoned_2d(base_obj, targets_obj, kind_obj, axis_obj, regions_obj, model_obj);
-            const auto options = unpack_options(options_obj);
-            auto host = unpack_callbacks(callbacks_obj, true);
-            const auto sink = host.sink();
-            return run_case_entry(host, [&] { return work(req, options, sink); }, wrap);
-        }, "input"_a, "explicit_targets"_a.none(), "kind"_a, "axis"_a,
-           "regions"_a, "model"_a, "options"_a.none(), "callbacks"_a.none());
-}
-
-void def_2d_sigmoid(nb::module_& module, const char* name, prep::ZonedOperation op) {
-    module.def(name,
-        [op](nb::handle base_obj, nb::handle targets_obj, nb::handle kind_obj, nb::handle axis_obj,
-             nb::handle regions_obj, nb::handle model_obj, nb::handle controls_obj, nb::handle lut_obj,
-             nb::handle defer_obj, nb::handle options_obj, nb::handle callbacks_obj) {
-            return run_sigmoid_entry(op, base_obj, targets_obj, kind_obj, axis_obj, regions_obj,
-                                     model_obj, controls_obj, lut_obj, defer_obj, options_obj, callbacks_obj);
-        }, "input"_a, "explicit_targets"_a.none(), "kind"_a, "axis"_a, "regions"_a, "model"_a,
-           "controls"_a, "lut"_a.none(), "defer_default_lut"_a, "options"_a.none(), "callbacks"_a.none());
-}
-
-template<class Attach, class Work, class Wrap>
-void def_3d_entry(nb::module_& module, const char* name, const char* extra_arg_name,
-                  Attach&& attach, Work&& work, Wrap&& wrap) {
-    module.def(name,
-        [attach = std::forward<Attach>(attach), work = std::forward<Work>(work),
-         wrap = std::forward<Wrap>(wrap)](
-            nb::handle base_obj, nb::handle targets_obj, nb::handle extra_obj,
-            nb::handle options_obj, nb::handle callbacks_obj) {
-            prep::InletFlowRequest3D req{unpack_case_input_3d(base_obj), unpack_targets(targets_obj)};
-            attach(req.input, extra_obj);
-            const auto options = unpack_options(options_obj);
-            auto host = unpack_callbacks(callbacks_obj, false);
-            const auto sink = host.sink();
-            return run_case_entry(host, [&] { return work(req, options, sink); }, wrap);
-        }, "input"_a, "explicit_targets"_a.none(), nb::arg(extra_arg_name),
-           "options"_a.none(), "callbacks"_a.none());
+    if (op == prep::ZonedOperation::capacities) {
+        return run_case_entry(host, [&] {
+            return prep::prepare_inlet_mass_capacities_3d(req.input, options, sink, scope);
+        }, [](prep::InletFlow3D&& flow) { return nb::cast(std::make_unique<PreparedFlow3D>(flow)); });
+    }
+    if (op == prep::ZonedOperation::resolve) {
+        return run_case_entry(host, [&] {
+            return prep::resolve_inlet_flow_3d(req, options, sink, scope);
+        }, [](prep::InletFlow3D&& flow) { return nb::cast(std::make_unique<PreparedFlow3D>(flow)); });
+    }
+    return run_case_entry(host, [&] {
+        return prep::prepare_flow_case_3d(req, options, sink, scope);
+    }, [is_continuous](prep::PreparedFlowCase3D&& v) {
+        return nb::cast(std::make_unique<PreparedCase3D>(is_continuous, std::move(v)));
+    });
 }
 
 }  // namespace
@@ -1052,95 +1069,16 @@ void bind_preparation_cases(nb::module_& module) {
         .def_prop_ro("continuous", &PreparedCase3D::continuous)
         .def("snapshot", &PreparedCase3D::snapshot);
 
-    const auto wrap_flow_2d = [](prep::InletFlow2D&& flow) {
-        return nb::cast(std::make_unique<PreparedFlow2D>(flow));
-    };
-    const auto wrap_zoned_flow_2d = [](prep::ZonedInletFlow2D&& flow) {
-        return nb::cast(std::make_unique<PreparedFlow2D>(flow.flow));
-    };
-    const auto wrap_flow_3d = [](prep::InletFlow3D&& flow) {
-        return nb::cast(std::make_unique<PreparedFlow3D>(flow));
-    };
-    const auto cap_2d_work = [](const prep::InletFlowRequest2D& req, const prep::PreparationOptions& opt,
-                                const prep::PreparationCallbacks& sink) {
-        if (req.explicit_targets) throw std::invalid_argument("capacity query does not accept explicit targets");
-        return prep::prepare_inlet_mass_capacities_2d(req.input, opt, sink);
-    };
-    const auto res_2d_work = [](const prep::InletFlowRequest2D& req, const prep::PreparationOptions& opt,
-                                const prep::PreparationCallbacks& sink) {
-        return prep::resolve_inlet_flow_2d(req, opt, sink);
-    };
-    const auto case_2d_work = [](const prep::InletFlowRequest2D& req, const prep::PreparationOptions& opt,
-                                 const prep::PreparationCallbacks& sink) {
-        return prep::prepare_flow_case_2d(req, opt, sink);
-    };
+    module.def("prepare_2d", &dispatch_prepare_2d,
+               "family"_a, "operation"_a, "input"_a,
+               "explicit_targets"_a.none() = nb::none(), "payload"_a.none() = nb::none(),
+               "options"_a.none() = nb::none(), "callbacks"_a.none() = nb::none(),
+               "defer_default_lut"_a = false);
 
-    // 2D Uniform
-    def_2d_uniform(module, "prepare_2d_uniform_capacities", false, cap_2d_work, wrap_flow_2d);
-    def_2d_uniform(module, "prepare_2d_uniform_resolve_flow", false, res_2d_work, wrap_flow_2d);
-    def_2d_uniform(module, "prepare_2d_uniform_case", true, case_2d_work,
-        [](prep::PreparedFlowCase2D&& v) { return nb::cast(std::make_unique<PreparedCase2D>("uniform", std::move(v))); });
-
-    // 2D Continuous
-    def_2d_continuous(module, "prepare_2d_continuous_capacities", cap_2d_work, wrap_flow_2d);
-    def_2d_continuous(module, "prepare_2d_continuous_resolve_flow", res_2d_work, wrap_flow_2d);
-    def_2d_continuous(module, "prepare_2d_continuous_case", case_2d_work,
-        [](prep::PreparedFlowCase2D&& v) { return nb::cast(std::make_unique<PreparedCase2D>("continuous", std::move(v))); });
-
-    // 2D Zoned & Stripe
-    def_2d_zoned(module, "prepare_2d_zoned_capacities",
-        [](const prep::ZonedFlowRequest2D& req, const prep::PreparationOptions& opt, const prep::PreparationCallbacks& sink) {
-            return prep::prepare_zoned_inlet_mass_capacities_2d(req.input, opt, sink);
-        }, wrap_zoned_flow_2d);
-    def_2d_zoned(module, "prepare_2d_zoned_resolve_flow",
-        [](const prep::ZonedFlowRequest2D& req, const prep::PreparationOptions& opt, const prep::PreparationCallbacks& sink) {
-            return prep::resolve_zoned_inlet_flow_2d(req, opt, sink);
-        }, wrap_zoned_flow_2d);
-    def_2d_zoned(module, "prepare_2d_zoned_case",
-        [](const prep::ZonedFlowRequest2D& req, const prep::PreparationOptions& opt, const prep::PreparationCallbacks& sink) {
-            return prep::prepare_zoned_flow_case_2d(req, opt, sink);
-        }, [](prep::PreparedZonedFlowCase2D&& v) { return nb::cast(std::make_unique<PreparedCase2D>("zoned", std::move(v))); });
-    def_2d_zoned(module, "prepare_2d_stripe_case",
-        [](const prep::ZonedFlowRequest2D& req, const prep::PreparationOptions& opt, const prep::PreparationCallbacks& sink) {
-            return prep::prepare_stripe_flow_case_2d(req, opt, sink);
-        }, [](prep::PreparedStripeFlowCase2D&& v) {
-            return nb::cast(std::make_unique<PreparedCase2D>("stripe", std::move(v.zoned), std::move(v.region_hydraulic_radii_m)));
-        });
-
-    // 2D Sigmoid
-    def_2d_sigmoid(module, "prepare_2d_sigmoid_capacities", prep::ZonedOperation::capacities);
-    def_2d_sigmoid(module, "prepare_2d_sigmoid_resolve_flow", prep::ZonedOperation::resolve);
-    def_2d_sigmoid(module, "prepare_2d_sigmoid_case", prep::ZonedOperation::prepare);
-
-    // 3D Continuous & Spatial
-    const auto attach_cont_3d = [](prep::CaseInput3D& in, nb::handle obj) { in.continuous = unpack_continuous_3d(obj); };
-    const auto attach_spat_3d = [](prep::CaseInput3D& in, nb::handle obj) { in.grid_cells = unpack_grid_cells_3d(obj); };
-
-    def_3d_entry(module, "prepare_3d_continuous_capacities", "controls", attach_cont_3d,
-        [](const prep::InletFlowRequest3D& req, const prep::PreparationOptions& opt, const prep::PreparationCallbacks& sink) {
-            return prep::prepare_inlet_mass_capacities_3d(req.input, opt, sink);
-        }, wrap_flow_3d);
-    def_3d_entry(module, "prepare_3d_continuous_resolve_flow", "controls", attach_cont_3d,
-        [](const prep::InletFlowRequest3D& req, const prep::PreparationOptions& opt, const prep::PreparationCallbacks& sink) {
-            return prep::resolve_inlet_flow_3d(req, opt, sink);
-        }, wrap_flow_3d);
-    def_3d_entry(module, "prepare_3d_continuous_case", "controls", attach_cont_3d,
-        [](const prep::InletFlowRequest3D& req, const prep::PreparationOptions& opt, const prep::PreparationCallbacks& sink) {
-            return prep::prepare_flow_case_3d(req, opt, sink);
-        }, [](prep::PreparedFlowCase3D&& v) { return nb::cast(std::make_unique<PreparedCase3D>(true, std::move(v))); });
-
-    def_3d_entry(module, "prepare_3d_spatial_capacities", "cells", attach_spat_3d,
-        [](const prep::InletFlowRequest3D& req, const prep::PreparationOptions& opt, const prep::PreparationCallbacks& sink) {
-            return prep::prepare_inlet_mass_capacities_3d(req.input, opt, sink, prep::CaseScope3D::spatial_v4);
-        }, wrap_flow_3d);
-    def_3d_entry(module, "prepare_3d_spatial_resolve_flow", "cells", attach_spat_3d,
-        [](const prep::InletFlowRequest3D& req, const prep::PreparationOptions& opt, const prep::PreparationCallbacks& sink) {
-            return prep::resolve_inlet_flow_3d(req, opt, sink, prep::CaseScope3D::spatial_v4);
-        }, wrap_flow_3d);
-    def_3d_entry(module, "prepare_3d_spatial_case", "cells", attach_spat_3d,
-        [](const prep::InletFlowRequest3D& req, const prep::PreparationOptions& opt, const prep::PreparationCallbacks& sink) {
-            return prep::prepare_flow_case_3d(req, opt, sink, prep::CaseScope3D::spatial_v4);
-        }, [](prep::PreparedFlowCase3D&& v) { return nb::cast(std::make_unique<PreparedCase3D>(false, std::move(v))); });
+    module.def("prepare_3d", &dispatch_prepare_3d,
+               "family"_a, "operation"_a, "input"_a,
+               "explicit_targets"_a.none() = nb::none(), "payload"_a.none() = nb::none(),
+               "options"_a.none() = nb::none(), "callbacks"_a.none() = nb::none());
 }
 
 }  // namespace tpmshx::bindings

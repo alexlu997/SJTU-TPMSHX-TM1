@@ -17,8 +17,15 @@ def supply_sigmoid_table(monkeypatch, table):
         if getattr(source, 'family', None) == 'sigmoid':
             arrays, flags = table.preparation_arrays()
             packed = tuple(np.require(a, dtype=np.float64, requirements=['C', 'A']).ravel() for a in arrays)
-            source.lut = (*packed, *flags)
-            source.model = (source.model[0], source.model[1], False)
+            source.lut = {
+                'cell_mm': packed[0],
+                'wall_mm': packed[1],
+                'porosity': packed[2],
+                'area_density': packed[3],
+                'porosity_fast': flags[0],
+                'area_fast': flags[1],
+            }
+            source.model = {**source.model, 'load_default_lut': False}
         return source, error
 
     monkeypatch.setattr(native_preparation, 'pack_input', pack)

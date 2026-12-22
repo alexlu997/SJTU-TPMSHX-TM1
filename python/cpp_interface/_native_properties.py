@@ -19,8 +19,7 @@ class StateError(ValueError):
         super().__init__(text); self.status, self.failure = status, failure
 def _module(): return extensions.load('preparation').module
 def _operation(name): return f"tpmshx_preparation_{name}_v{2 if name == 'co2_pt' else 1}"
-def _call(name, *arguments, geometry=None): return _call_fn(getattr(_module(), name), name, *arguments, geometry=geometry)
-def property_backend(): return tuple(_call('property_backend'))
+def property_backend(): return tuple(_call_fn(_module().property_backend, 'property_backend'))
 def _call_fn(native_fn, name, *arguments, geometry=None):
     status, text, failure_data, value = native_fn(*arguments)
     if not status: return value
@@ -68,20 +67,20 @@ def _floating_events(events, *, warn=None):
 def empirical(getter, temperature, pressure=101325.0):
     shape, buffers = _inputs((temperature, pressure) if getter == 2 else (temperature,))
     output = np.empty(1 if getter == 7 else buffers[0].size, dtype=np.float64)
-    events = _call('empirical', getter, buffers[0], buffers[1] if getter == 2 else None, output)
+    events = _call_fn(_module().empirical, 'empirical', getter, buffers[0], buffers[1] if getter == 2 else None, output)
     return _restore(output, events, () if getter == 7 else shape)
-def _derived(name, values, out_count):
+def _derived(name, fn, values, out_count):
     shape, buffers = _inputs(values)
     outputs = [np.empty(buffers[0].size, dtype=np.float64) for _ in range(out_count)]
-    events = _call(name, *buffers, *outputs)
+    events = _call_fn(fn, name, *buffers, *outputs)
     return _restore(outputs[0], events, shape) if out_count == 1 else tuple(_restore(o, e, shape) for o, e in zip(outputs, events))
-def reynolds(rho, speed, diameter_m, mu): return _derived('reynolds', (rho, speed, diameter_m, mu), 1)
-def prandtl(mu, cp, k): return _derived('prandtl', (mu, cp, k), 1)
-def surface_transfer(nu, k, diameter_m): return _derived('surface_transfer', (nu, k, diameter_m), 1)
-def inlet_re_pr(rho, mu, k, cp, speed, diameter_m): return _derived('inlet_re_pr', (rho, mu, k, cp, speed, diameter_m), 2)
-def inlet_transfer(nu, k, diameter_m, area_density, epsilon_side): return _derived('inlet_transfer', (nu, k, diameter_m, area_density, epsilon_side), 3)
-def volumetric_transfer(surface_coefficient, area_density): return _derived('volumetric_transfer', (surface_coefficient, area_density), 1)
-def pore_conductivity(epsilon, k): return _derived('pore_conductivity', (epsilon, k), 1)
+def reynolds(rho, speed, diameter_m, mu): return _derived('reynolds', _module().reynolds, (rho, speed, diameter_m, mu), 1)
+def prandtl(mu, cp, k): return _derived('prandtl', _module().prandtl, (mu, cp, k), 1)
+def surface_transfer(nu, k, diameter_m): return _derived('surface_transfer', _module().surface_transfer, (nu, k, diameter_m), 1)
+def inlet_re_pr(rho, mu, k, cp, speed, diameter_m): return _derived('inlet_re_pr', _module().inlet_re_pr, (rho, mu, k, cp, speed, diameter_m), 2)
+def inlet_transfer(nu, k, diameter_m, area_density, epsilon_side): return _derived('inlet_transfer', _module().inlet_transfer, (nu, k, diameter_m, area_density, epsilon_side), 3)
+def volumetric_transfer(surface_coefficient, area_density): return _derived('volumetric_transfer', _module().volumetric_transfer, (surface_coefficient, area_density), 1)
+def pore_conductivity(epsilon, k): return _derived('pore_conductivity', _module().pore_conductivity, (epsilon, k), 1)
 def reynolds_caller():
     native_fn = _module().reynolds
     def _bound_reynolds(rho, speed, diameter_m, mu):
@@ -90,14 +89,21 @@ def reynolds_caller():
         return _restore(output, _call_fn(native_fn, 'reynolds', *buffers, output), shape)
     return _bound_reynolds
 _UNPATCHED_REYNOLDS = reynolds
+_PAIRED_STATES = {
+    'water_pt': lambda m: m.water_pt,
+    'co2_validate_pt': lambda m: m.co2_validate_pt,
+}
 def paired_state(name, temperature, pressure):
     shape, buffers = _inputs((temperature, pressure))
-    _call(name, buffers[0], buffers[1])
+    resolver = _PAIRED_STATES.get(name)
+    if resolver is None:
+        raise ValueError(f'unsupported paired state validator: {name!r}')
+    _call_fn(resolver(_module()), name, buffers[0], buffers[1])
     return shape, buffers
 def cache_controls(cache_id):
-    info = lambda: _CacheInfo(*_call('read_cache_info', cache_id))
+    info = lambda: _CacheInfo(*_call_fn(_module().read_cache_info, 'read_cache_info', cache_id))
     def attach(fn):
-        fn.cache_info, fn.cache_clear = info, lambda: _call('clear_cache', cache_id)
+        fn.cache_info, fn.cache_clear = info, lambda: _call_fn(_module().clear_cache, 'clear_cache', cache_id)
         fn.cache_parameters = lambda: {'maxsize': info().maxsize, 'typed': False}
         return fn
     return attach
@@ -114,15 +120,18 @@ def raise_geometry_error(operation, reason, topology, cell, wall, text):
 def cached_geometry(topology, cell, wall, resolution):
     output, n = np.empty(5, dtype=np.float64), count(resolution, name='N')
     if n < 0 or n > _SIZE_T_MAX: raise ValueError('geometry resolution N must be a positive integer within size_t')
-    _call('cached_geometry', geometry_topology(topology), real_scalar(cell, allow_nonfinite=True),
-          real_scalar(wall, allow_nonfinite=True), n, output, geometry=(topology, cell, wall))
+    _call_fn(_module().cached_geometry, 'cached_geometry', geometry_topology(topology),
+             real_scalar(cell, allow_nonfinite=True), real_scalar(wall, allow_nonfinite=True),
+             n, output, geometry=(topology, cell, wall))
     return output
 def cached_co2(temperature, pressure):
     output = np.empty(5, dtype=np.float64)
-    _call('cached_co2', real_scalar(temperature, allow_nonfinite=True), real_scalar(pressure, allow_nonfinite=True), output)
+    _call_fn(_module().cached_co2, 'cached_co2', real_scalar(temperature, allow_nonfinite=True),
+             real_scalar(pressure, allow_nonfinite=True), output)
     return tuple(float(v) for v in output)
 def cached_sco2(key, temperature, pressure):
-    return float(_call('cached_sco2', key, real_scalar(temperature, allow_nonfinite=True), real_scalar(pressure, allow_nonfinite=True)))
+    return float(_call_fn(_module().cached_sco2, 'cached_sco2', key,
+                          real_scalar(temperature, allow_nonfinite=True), real_scalar(pressure, allow_nonfinite=True)))
 def _check_buffer_format(view):
     fmt = view.format.lstrip('@=<>!')
     if fmt == '?': raise TypeError('boolean values are not valid numeric inputs')
@@ -145,12 +154,13 @@ def co2_pt(keys, temperature, pressure):
     shape, buffers = _inputs((temperature, pressure))
     indices = np.ascontiguousarray(np.asarray(keys, dtype=np.uint32).reshape(-1))
     output = np.empty((len(keys),) + shape, dtype=np.float64)
-    _call('co2_pt', buffers[0], buffers[1], indices, output)
+    _call_fn(_module().co2_pt, 'co2_pt', buffers[0], buffers[1], indices, output)
     return tuple(output[i] for i in range(len(keys)))
 def sco2_validate(temperature, pressure):
     reject_boolean(temperature); reject_boolean(pressure)
-    _call('sco2_validate', np.ascontiguousarray(np.asarray(temperature, dtype=np.float64).reshape(-1)),
-          np.ascontiguousarray(np.asarray(pressure, dtype=np.float64).reshape(-1)))
+    _call_fn(_module().sco2_validate, 'sco2_validate',
+             np.ascontiguousarray(np.asarray(temperature, dtype=np.float64).reshape(-1)),
+             np.ascontiguousarray(np.asarray(pressure, dtype=np.float64).reshape(-1)))
 def sco2_scalar_pressure(pressure):
     try: sco2_validate(np.empty(0, dtype=np.float64), pressure)
     except StateError:
@@ -162,24 +172,24 @@ def sco2_pt(key, temperature, pressure):
     keys = (key,) if is_str else tuple(key)
     shape, buffers = _inputs((temperature, pressure))
     output = np.empty((len(keys),) + shape, dtype=np.float64)
-    _call('sco2_pt', 1 if is_str else 2, keys, buffers[0], buffers[1], output)
+    _call_fn(_module().sco2_pt, 'sco2_pt', 1 if is_str else 2, keys, buffers[0], buffers[1], output)
     if not keys and not buffers[0].size: output.reshape(-1, 0)
     return output[0] if is_str else output
 def sco2_hp(enthalpy, pressure, *, scalar=False):
     shape, buffers = _inputs((enthalpy, pressure))
-    if scalar: return float(_call('sco2_hp_scalar', float(buffers[0][0]), float(buffers[1][0])))
+    if scalar: return float(_call_fn(_module().sco2_hp_scalar, 'sco2_hp_scalar', float(buffers[0][0]), float(buffers[1][0])))
     output = np.empty(shape, dtype=np.float64)
-    _call('sco2_hp', buffers[0], buffers[1], output)
+    _call_fn(_module().sco2_hp, 'sco2_hp', buffers[0], buffers[1], output)
     return output
 def nu_inputs(route, re, *, pr=None, cell=None, diameter=None, re_floor=10.0):
     if route == 4: shape, bufs = _inputs((re, pr, cell, diameter)); args = (*bufs, None)
     elif route == 1: shape, bufs = _inputs((re, re_floor), ufunc_shapes=True); args = (bufs[0], None, None, None, bufs[1])
     else: shape, bufs = _inputs((re,)); args = (bufs[0], None, None, None, None)
     output, extrema = np.empty(args[0].size, dtype=np.float64), np.empty(4, dtype=np.float64)
-    return _restore(output, _call('nu_inputs', route, *args, output, extrema), shape), extrema
+    return _restore(output, _call_fn(_module().nu_inputs, 'nu_inputs', route, *args, output, extrema), shape), extrema
 def nusselt(route, topology, re, pr, cell=None, diameter=None, *, alpha=1.0):
     shape, buffers = _inputs((re, pr) if route == 2 else (re, pr, cell, diameter))
     cell_buf, diam_buf = (None, None) if route == 2 else (buffers[2], buffers[3])
     output = np.empty(buffers[0].size, dtype=np.float64)
-    return _restore(output, _call('nu', route, topology, buffers[0], buffers[1], cell_buf, diam_buf,
-                                  real_scalar(alpha, name='alpha', allow_nonfinite=True), output), shape)
+    return _restore(output, _call_fn(_module().nu, 'nu', route, topology, buffers[0], buffers[1], cell_buf, diam_buf,
+                                     real_scalar(alpha, name='alpha', allow_nonfinite=True), output), shape)
