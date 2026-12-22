@@ -28,7 +28,8 @@ Start with `src/tm1/compute.py` to trace the three-stage call order, or `src/tm1
 │   ├── applications/            # cli/, design/, optimization/, gui/, worker/, protocol/
 │   └── dev_tools/               # Environment lock checker & offscreen GUI smoke
 ├── native/                      # C++20 computational core & nanobind bindings
-│   ├── geometry/, preprocess/, solver/, postprocess/, numerics/
+│   ├── geometry/, preprocess/, postprocess/, numerics/
+│   ├── solver/                  # drivers/, flow/, thermal/, linalg/, quick_design/, stage/
 │   ├── include/tpmshx/          # Public C++ headers
 │   └── bindings/                # nanobind modules (_tm1_geometry/preparation/solver/result)
 ├── tests/                       # Python regression suite (tests/python/) & C++ unit tests (tests/cpp/)

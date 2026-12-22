@@ -29,13 +29,13 @@ add_subdirectory("${TPMSHX_ROOT}/native/geometry" geometry)
 
 include("${TPMSHX_ROOT}/engineering/native_build/cmake/models.cmake")
 
-include("${CMAKE_CURRENT_LIST_DIR}/superlu-lu-only.cmake")
+include("${CMAKE_CURRENT_LIST_DIR}/linalg/superlu-lu-only.cmake")
 
 # EOS-free finite-volume rows, sweeps and physical energy ledgers. Consumers
 # link this owner directly; do not obtain shared rows through the EOS driver.
-add_library(tpmshx_energy STATIC "${TPMSHX_ROOT}/native/solver/conservative_energy.cpp"
-    "${TPMSHX_ROOT}/native/solver/enthalpy_sweeps.cpp")
-target_include_directories(tpmshx_energy PUBLIC "${TPMSHX_ROOT}/native/include")
+add_library(tpmshx_energy STATIC "${TPMSHX_ROOT}/native/solver/thermal/conservative_energy.cpp"
+    "${TPMSHX_ROOT}/native/solver/thermal/enthalpy_sweeps.cpp")
+target_include_directories(tpmshx_energy PUBLIC "${TPMSHX_ROOT}/native/include" "${TPMSHX_ROOT}/native/solver")
 target_link_libraries(tpmshx_energy PUBLIC Threads::Threads)
 # IEEE-compliant compute options for numerical solver targets (enables SIMD/FMA
 # without fast-math; keeps NaN/Inf checks intact). Capture math stays strict below.
@@ -48,31 +48,31 @@ else()
 endif()
 target_compile_options(tpmshx_energy PRIVATE ${TPMSHX_SOLVER_FP_OPTIONS})
 set_property(SOURCE
-    "${TPMSHX_ROOT}/native/solver/conservative_energy.cpp"
-    "${TPMSHX_ROOT}/native/solver/enthalpy_sweeps.cpp"
-    "${TPMSHX_ROOT}/native/solver/temperature_driver.cpp"
-    "${TPMSHX_ROOT}/native/solver/mac_face_projection.cpp"
-    "${TPMSHX_ROOT}/native/solver/block_thermal_gmg.cpp"
-    "${TPMSHX_ROOT}/native/solver/model_h_system.cpp"
-    "${TPMSHX_ROOT}/native/solver/enthalpy_jacobian.cpp"
-    "${TPMSHX_ROOT}/native/solver/model_h_2d.cpp"
-    "${TPMSHX_ROOT}/native/solver/model_h_3d.cpp"
+    "${TPMSHX_ROOT}/native/solver/thermal/conservative_energy.cpp"
+    "${TPMSHX_ROOT}/native/solver/thermal/enthalpy_sweeps.cpp"
+    "${TPMSHX_ROOT}/native/solver/thermal/temperature_driver.cpp"
+    "${TPMSHX_ROOT}/native/solver/flow/mac_face_projection.cpp"
+    "${TPMSHX_ROOT}/native/solver/thermal/block_thermal_gmg.cpp"
+    "${TPMSHX_ROOT}/native/solver/thermal/model_h_system.cpp"
+    "${TPMSHX_ROOT}/native/solver/thermal/enthalpy_jacobian.cpp"
+    "${TPMSHX_ROOT}/native/solver/thermal/model_h_2d.cpp"
+    "${TPMSHX_ROOT}/native/solver/thermal/model_h_3d.cpp"
     "${TPMSHX_ROOT}/native/preprocess/preparation_flow.cpp"
-    "${TPMSHX_ROOT}/native/solver/stage_capture_2d.cpp"
-    "${TPMSHX_ROOT}/native/solver/stage_capture_3d.cpp"
+    "${TPMSHX_ROOT}/native/solver/stage/stage_capture_2d.cpp"
+    "${TPMSHX_ROOT}/native/solver/stage/stage_capture_3d.cpp"
     APPEND PROPERTY COMPILE_OPTIONS "${TPMSHX_ENERGY_ROW_FP_OPTION}")
 
-add_library(tpmshx_temperature STATIC "${TPMSHX_ROOT}/native/solver/temperature_driver.cpp")
+add_library(tpmshx_temperature STATIC "${TPMSHX_ROOT}/native/solver/thermal/temperature_driver.cpp")
 target_include_directories(tpmshx_temperature PUBLIC "${TPMSHX_ROOT}/native/include")
 target_link_libraries(tpmshx_temperature PUBLIC tpmshx_energy)
 target_include_directories(tpmshx_temperature SYSTEM PRIVATE "${TPMSHX_NATIVE_DEPS_ROOT}/src/Eigen-5.0.1")
 target_compile_definitions(tpmshx_temperature PRIVATE EIGEN_MPL2_ONLY)
 target_compile_options(tpmshx_temperature PRIVATE ${TPMSHX_SOLVER_FP_OPTIONS})
-add_library(tpmshx_quick_design STATIC "${TPMSHX_ROOT}/native/solver/quick_design_driver.cpp")
+add_library(tpmshx_quick_design STATIC "${TPMSHX_ROOT}/native/solver/quick_design/quick_design_driver.cpp")
 target_include_directories(tpmshx_quick_design PUBLIC "${TPMSHX_ROOT}/native/include")
 target_link_libraries(tpmshx_quick_design PUBLIC tpmshx_models tpmshx_temperature)
 # Isolated pure-C-pointer SIMD kernels (no Eigen/CoolProp/nanobind ABI exposure).
-add_library(tpmshx_simd_kernels STATIC "${TPMSHX_ROOT}/native/solver/simd_kernels.cpp")
+add_library(tpmshx_simd_kernels STATIC "${TPMSHX_ROOT}/native/solver/linalg/simd_kernels.cpp")
 target_include_directories(tpmshx_simd_kernels PUBLIC "${TPMSHX_ROOT}/native/solver")
 if(MSVC AND CMAKE_SYSTEM_PROCESSOR MATCHES "^(AMD64|x86_64|X64)$")
     target_compile_options(tpmshx_simd_kernels PRIVATE /arch:AVX2 /fp:precise)
@@ -81,35 +81,35 @@ else()
 endif()
 
 add_library(tpmshx_coupled_thermal STATIC
-    "${TPMSHX_ROOT}/native/solver/coupled_gmres.cpp"
-    "${TPMSHX_ROOT}/native/solver/block_thermal_gmg.cpp"
-    "${TPMSHX_ROOT}/native/solver/coupled_thermal_linear.cpp"
-    "${TPMSHX_ROOT}/native/solver/model_h_system.cpp")
+    "${TPMSHX_ROOT}/native/solver/thermal/coupled_gmres.cpp"
+    "${TPMSHX_ROOT}/native/solver/thermal/block_thermal_gmg.cpp"
+    "${TPMSHX_ROOT}/native/solver/thermal/coupled_thermal_linear.cpp"
+    "${TPMSHX_ROOT}/native/solver/thermal/model_h_system.cpp")
 target_include_directories(tpmshx_coupled_thermal PUBLIC "${TPMSHX_ROOT}/native/solver" "${TPMSHX_ROOT}/native/include")
 target_include_directories(tpmshx_coupled_thermal SYSTEM PRIVATE "${TPMSHX_NATIVE_DEPS_ROOT}/src/Eigen-5.0.1")
 target_compile_definitions(tpmshx_coupled_thermal PRIVATE EIGEN_MPL2_ONLY)
 target_link_libraries(tpmshx_coupled_thermal PUBLIC tpmshx_models tpmshx_energy tpmshx_simd_kernels)
 target_compile_options(tpmshx_coupled_thermal PRIVATE ${TPMSHX_SOLVER_FP_OPTIONS})
 
-add_library(tpmshx_enthalpy STATIC "${TPMSHX_ROOT}/native/solver/enthalpy_driver.cpp"
-    "${TPMSHX_ROOT}/native/solver/enthalpy_jacobian.cpp"
-    "${TPMSHX_ROOT}/native/solver/enthalpy_eos.cpp")
+add_library(tpmshx_enthalpy STATIC "${TPMSHX_ROOT}/native/solver/thermal/enthalpy_driver.cpp"
+    "${TPMSHX_ROOT}/native/solver/thermal/enthalpy_jacobian.cpp"
+    "${TPMSHX_ROOT}/native/solver/thermal/enthalpy_eos.cpp")
 target_include_directories(tpmshx_enthalpy PUBLIC "${TPMSHX_ROOT}/native/include")
 target_include_directories(tpmshx_enthalpy SYSTEM PRIVATE "${TPMSHX_NATIVE_DEPS_ROOT}/src/Eigen-5.0.1")
 target_compile_definitions(tpmshx_enthalpy PRIVATE EIGEN_MPL2_ONLY)
 target_link_libraries(tpmshx_enthalpy PUBLIC tpmshx_coupled_thermal)
 target_compile_options(tpmshx_enthalpy PRIVATE ${TPMSHX_SOLVER_FP_OPTIONS})
-add_library(tpmshx_model_h_2d STATIC "${TPMSHX_ROOT}/native/solver/model_h_2d.cpp")
+add_library(tpmshx_model_h_2d STATIC "${TPMSHX_ROOT}/native/solver/thermal/model_h_2d.cpp")
 target_link_libraries(tpmshx_model_h_2d PUBLIC tpmshx_coupled_thermal)
 target_include_directories(tpmshx_model_h_2d SYSTEM PRIVATE "${TPMSHX_NATIVE_DEPS_ROOT}/src/Eigen-5.0.1")
 target_compile_definitions(tpmshx_model_h_2d PRIVATE EIGEN_MPL2_ONLY)
 target_compile_options(tpmshx_model_h_2d PRIVATE ${TPMSHX_SOLVER_FP_OPTIONS})
-add_library(tpmshx_model_h_3d STATIC "${TPMSHX_ROOT}/native/solver/model_h_3d.cpp")
+add_library(tpmshx_model_h_3d STATIC "${TPMSHX_ROOT}/native/solver/thermal/model_h_3d.cpp")
 target_link_libraries(tpmshx_model_h_3d PUBLIC tpmshx_coupled_thermal)
 target_include_directories(tpmshx_model_h_3d SYSTEM PRIVATE "${TPMSHX_NATIVE_DEPS_ROOT}/src/Eigen-5.0.1")
 target_compile_definitions(tpmshx_model_h_3d PRIVATE EIGEN_MPL2_ONLY)
 target_compile_options(tpmshx_model_h_3d PRIVATE ${TPMSHX_SOLVER_FP_OPTIONS})
-add_library(tpmshx_mac_projection STATIC "${TPMSHX_ROOT}/native/solver/mac_face_projection.cpp")
+add_library(tpmshx_mac_projection STATIC "${TPMSHX_ROOT}/native/solver/flow/mac_face_projection.cpp")
 target_include_directories(tpmshx_mac_projection SYSTEM PRIVATE "${TPMSHX_NATIVE_DEPS_ROOT}/src/Eigen-5.0.1")
 target_compile_definitions(tpmshx_mac_projection PRIVATE EIGEN_MPL2_ONLY)
 target_link_libraries(tpmshx_mac_projection PUBLIC tpmshx_models tpmshx_energy tpmshx_simd_kernels SuperLU::LU Threads::Threads)
@@ -122,23 +122,23 @@ add_custom_target(tpmshx_state_build_identity
         -P "${CMAKE_CURRENT_SOURCE_DIR}/write_state_build_id.cmake"
     BYPRODUCTS "${CMAKE_CURRENT_BINARY_DIR}/native_state_build.hpp"
     VERBATIM)
-add_library(tpmshx_run_state STATIC "${TPMSHX_ROOT}/native/solver/full_run_state.cpp")
+add_library(tpmshx_run_state STATIC "${TPMSHX_ROOT}/native/solver/stage/full_run_state.cpp")
 add_dependencies(tpmshx_run_state tpmshx_state_build_identity)
-target_include_directories(tpmshx_run_state PUBLIC "${TPMSHX_ROOT}/native/include" "${TPMSHX_MODEL_INCLUDE_DIR}"
+target_include_directories(tpmshx_run_state PUBLIC "${TPMSHX_ROOT}/native/include" "${TPMSHX_ROOT}/native/solver" "${TPMSHX_MODEL_INCLUDE_DIR}"
     PRIVATE "${CMAKE_CURRENT_BINARY_DIR}")
-add_library(tpmshx_full_3d STATIC "${TPMSHX_ROOT}/native/solver/full_3d.cpp"
-    "${TPMSHX_ROOT}/native/solver/full_3d_properties.cpp"
-    "${TPMSHX_ROOT}/native/solver/full_3d_flow.cpp"
-    "${TPMSHX_ROOT}/native/solver/full_3d_warm_start.cpp"
-    "${TPMSHX_ROOT}/native/solver/full_3d_thermal.cpp"
-    "${TPMSHX_ROOT}/native/solver/true_h_preparation.cpp")
+add_library(tpmshx_full_3d STATIC "${TPMSHX_ROOT}/native/solver/drivers/full_3d.cpp"
+    "${TPMSHX_ROOT}/native/solver/drivers/full_3d_properties.cpp"
+    "${TPMSHX_ROOT}/native/solver/drivers/full_3d_flow.cpp"
+    "${TPMSHX_ROOT}/native/solver/drivers/full_3d_warm_start.cpp"
+    "${TPMSHX_ROOT}/native/solver/drivers/full_3d_thermal.cpp"
+    "${TPMSHX_ROOT}/native/solver/thermal/true_h_preparation.cpp")
 target_link_libraries(tpmshx_full_3d PUBLIC tpmshx_run_state tpmshx_simple tpmshx_mac_projection
     tpmshx_model_h_2d tpmshx_model_h_3d tpmshx_enthalpy tpmshx_pressure_reference)
 target_compile_options(tpmshx_full_3d PRIVATE ${TPMSHX_SOLVER_FP_OPTIONS})
 
-add_library(tpmshx_refinement_2d STATIC "${TPMSHX_ROOT}/native/solver/refinement_2d.cpp")
-target_include_directories(tpmshx_refinement_2d PUBLIC "${TPMSHX_ROOT}/native/include")
-add_library(tpmshx_full_2d STATIC "${TPMSHX_ROOT}/native/solver/full_2d.cpp")
+add_library(tpmshx_refinement_2d STATIC "${TPMSHX_ROOT}/native/solver/flow/refinement_2d.cpp")
+target_include_directories(tpmshx_refinement_2d PUBLIC "${TPMSHX_ROOT}/native/include" "${TPMSHX_ROOT}/native/solver")
+add_library(tpmshx_full_2d STATIC "${TPMSHX_ROOT}/native/solver/drivers/full_2d.cpp")
 target_link_libraries(tpmshx_full_2d PUBLIC tpmshx_run_state tpmshx_simple
     tpmshx_model_h_2d tpmshx_enthalpy tpmshx_pressure_reference tpmshx_models tpmshx_refinement_2d)
 target_compile_options(tpmshx_refinement_2d PRIVATE ${TPMSHX_SOLVER_FP_OPTIONS})
@@ -146,12 +146,12 @@ target_compile_options(tpmshx_full_2d PRIVATE ${TPMSHX_SOLVER_FP_OPTIONS})
 # Reuse the result arithmetic without a shared result-library dependency.
 add_library(tpmshx_capture_math STATIC
     "${TPMSHX_ROOT}/native/numerics/recorded_report.cpp"
-    "${TPMSHX_ROOT}/native/solver/execution_report.cpp"
+    "${TPMSHX_ROOT}/native/solver/stage/execution_report.cpp"
     "${TPMSHX_ROOT}/native/postprocess/result_core.cpp"
     "${TPMSHX_ROOT}/native/postprocess/result_arithmetic.cpp"
     "${TPMSHX_ROOT}/native/postprocess/result_metrics.cpp"
     "${TPMSHX_ROOT}/native/postprocess/result_balance.cpp")
-target_include_directories(tpmshx_capture_math PUBLIC "${TPMSHX_ROOT}/native/include" PRIVATE "${TPMSHX_MODEL_INCLUDE_DIR}")
+target_include_directories(tpmshx_capture_math PUBLIC "${TPMSHX_ROOT}/native/include" "${TPMSHX_ROOT}/native/solver" PRIVATE "${TPMSHX_MODEL_INCLUDE_DIR}")
 set_target_properties(tpmshx_capture_math PROPERTIES CXX_VISIBILITY_PRESET hidden
     C_VISIBILITY_PRESET hidden VISIBILITY_INLINES_HIDDEN YES)
 if(MSVC)
@@ -161,16 +161,16 @@ else()
         -fno-fast-math -ffp-contract=off -fno-builtin-pow)
 endif()
 add_library(tpmshx_solver_stage STATIC
-    "${TPMSHX_ROOT}/native/solver/stage_algorithms.cpp"
-    "${TPMSHX_ROOT}/native/solver/prepared_mesh.cpp"
-    "${TPMSHX_ROOT}/native/solver/full_2d_stage.cpp"
-    "${TPMSHX_ROOT}/native/solver/full_3d_stage.cpp"
-    "${TPMSHX_ROOT}/native/solver/stage_run.cpp"
-    "${TPMSHX_ROOT}/native/solver/stage_run_3d.cpp"
-    "${TPMSHX_ROOT}/native/solver/stage_capture_2d.cpp"
-    "${TPMSHX_ROOT}/native/solver/stage_capture_3d.cpp"
-    "${TPMSHX_ROOT}/native/solver/quick_design_solve.cpp"
-    "${TPMSHX_ROOT}/native/solver/quick_design_run.cpp"
+    "${TPMSHX_ROOT}/native/solver/stage/stage_algorithms.cpp"
+    "${TPMSHX_ROOT}/native/solver/stage/prepared_mesh.cpp"
+    "${TPMSHX_ROOT}/native/solver/drivers/full_2d_stage.cpp"
+    "${TPMSHX_ROOT}/native/solver/drivers/full_3d_stage.cpp"
+    "${TPMSHX_ROOT}/native/solver/stage/stage_run.cpp"
+    "${TPMSHX_ROOT}/native/solver/stage/stage_run_3d.cpp"
+    "${TPMSHX_ROOT}/native/solver/stage/stage_capture_2d.cpp"
+    "${TPMSHX_ROOT}/native/solver/stage/stage_capture_3d.cpp"
+    "${TPMSHX_ROOT}/native/solver/quick_design/quick_design_solve.cpp"
+    "${TPMSHX_ROOT}/native/solver/quick_design/quick_design_run.cpp"
     "${TPMSHX_ROOT}/native/preprocess/preparation_df_corrections.cpp"
     "${TPMSHX_ROOT}/native/preprocess/preparation_flow.cpp"
     "${TPMSHX_ROOT}/native/numerics/df_summary.cpp")
@@ -190,21 +190,21 @@ target_sources(_tm1_solver PRIVATE
     "${TPMSHX_ROOT}/native/bindings/solver_volume.cpp"
     "${TPMSHX_ROOT}/native/bindings/solver_volume_input.cpp"
     "${TPMSHX_ROOT}/native/bindings/solver_volume_capture.cpp")
-target_include_directories(_tm1_solver PRIVATE "${CMAKE_CURRENT_BINARY_DIR}")
+target_include_directories(_tm1_solver PRIVATE "${CMAKE_CURRENT_BINARY_DIR}" "${TPMSHX_ROOT}/native/solver")
 add_dependencies(_tm1_solver tpmshx_state_build_identity)
-add_library(tpmshx_pressure STATIC "${TPMSHX_ROOT}/native/solver/pressure_candidate.cpp"
-    "${TPMSHX_ROOT}/native/solver/classical_amg.cpp")
+add_library(tpmshx_pressure STATIC "${TPMSHX_ROOT}/native/solver/flow/pressure_candidate.cpp"
+    "${TPMSHX_ROOT}/native/solver/linalg/classical_amg.cpp")
 if(APPLE)
-    target_sources(tpmshx_pressure PRIVATE "${TPMSHX_ROOT}/native/solver/classical_amg_svd_lp64.cpp")
+    target_sources(tpmshx_pressure PRIVATE "${TPMSHX_ROOT}/native/solver/linalg/classical_amg_svd_lp64.cpp")
 endif()
-target_include_directories(tpmshx_pressure PUBLIC "${TPMSHX_ROOT}/native/include")
+target_include_directories(tpmshx_pressure PUBLIC "${TPMSHX_ROOT}/native/include" "${TPMSHX_ROOT}/native/solver")
 target_include_directories(tpmshx_pressure SYSTEM PRIVATE "${TPMSHX_NATIVE_DEPS_ROOT}/src/Eigen-5.0.1")
 target_compile_definitions(tpmshx_pressure PRIVATE EIGEN_MPL2_ONLY)
 target_link_libraries(tpmshx_pressure PUBLIC tpmshx_simd_kernels SuperLU::LU Threads::Threads)
 target_compile_options(tpmshx_pressure PRIVATE ${TPMSHX_SOLVER_FP_OPTIONS})
-add_library(tpmshx_simple STATIC "${TPMSHX_ROOT}/native/solver/simple_pressure.cpp"
-    "${TPMSHX_ROOT}/native/solver/simple_convergence.cpp" "${TPMSHX_ROOT}/native/solver/simple_2d.cpp"
-    "${TPMSHX_ROOT}/native/solver/simple_3d.cpp")
+add_library(tpmshx_simple STATIC "${TPMSHX_ROOT}/native/solver/flow/simple_pressure.cpp"
+    "${TPMSHX_ROOT}/native/solver/flow/simple_convergence.cpp" "${TPMSHX_ROOT}/native/solver/flow/simple_2d.cpp"
+    "${TPMSHX_ROOT}/native/solver/flow/simple_3d.cpp")
 target_link_libraries(tpmshx_simple PUBLIC tpmshx_pressure)
 target_include_directories(tpmshx_simple PRIVATE "${TPMSHX_MODEL_INCLUDE_DIR}")
 target_include_directories(tpmshx_simple SYSTEM PRIVATE "${TPMSHX_NATIVE_DEPS_ROOT}/src/Eigen-5.0.1")

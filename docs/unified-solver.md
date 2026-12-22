@@ -1,6 +1,6 @@
 # Unified steady single-phase solver design
 
-TM1 runs one unified C++ steady single-phase solver (`native/solver/`) across full 2D (`full_2d.cpp`), full 3D (`full_3d.cpp`), and Quick Design (`quick_design_driver.cpp`).
+TM1 runs one unified C++ steady single-phase solver (`native/solver/`) across full 2D (`drivers/full_2d.cpp`), full 3D (`drivers/full_3d.cpp`), and Quick Design (`quick_design/quick_design_driver.cpp`).
 
 ## Architecture
 

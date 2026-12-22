@@ -1,6 +1,6 @@
 #include "common/arrays.hpp"
 #include "common/result_call.hpp"
-#include "../solver/stage_capture_2d.hpp"
+#include "../solver/stage/stage_capture_2d.hpp"
 #include "tpmshx/port_check.hpp"
 #include <nanobind/stl/array.h>
 #include <nanobind/stl/vector.h>

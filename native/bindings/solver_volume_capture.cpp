@@ -1,5 +1,5 @@
 #include "solver_plane_arrays.hpp"
-#include "../solver/stage_capture_3d.hpp"
+#include "../solver/stage/stage_capture_3d.hpp"
 
 namespace tpmshx::bindings {
 namespace {
