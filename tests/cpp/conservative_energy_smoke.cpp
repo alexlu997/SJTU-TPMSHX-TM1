@@ -1,5 +1,5 @@
 #include "tpmshx/conservative_energy.hpp"
-#include "../../native/solver/temperature_faces.hpp"
+#include "../../native/solver/thermal/temperature_faces.hpp"
 
 #include <algorithm>
 #include <array>

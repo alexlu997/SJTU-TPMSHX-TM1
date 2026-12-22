@@ -1,7 +1,7 @@
 #pragma once
 
 #include "common/ndarray.hpp"
-#include "../solver/stage_capture_2d.hpp"
+#include "../solver/stage/stage_capture_2d.hpp"
 #include "tpmshx/result_core.hpp"
 #include "tpmshx/run_state.hpp"
 #include <nanobind/stl/array.h>

@@ -25,7 +25,7 @@ Shared support: data_types / physical_models / model_configs / file_io / run_con
 | --- | --- | --- |
 | `_tm1_geometry` | `native/geometry/`, `native/bindings/` | Interface 3: TPMS cell geometry, `chi/Kss`, LUT material fields, grids, ports, splines, sigmoid fields, zones. |
 | `_tm1_preparation` | `native/preprocess/` (`preparation_case_{common,zoned_2d,3d}.cpp`, `preparation_case.cpp`), `native/bindings/preparation_*.cpp` | Interface 4: fluid properties, Nu, D-F, unified 2D/3D (`prepare_2d`/`prepare_3d`) and Quick preparation, inlet queries, shared EOS/sigmoid caches. |
-| `_tm1_solver` | `native/solver/` (`full_3d_{properties,flow,warm_start,thermal}.cpp`, `block_thermal_gmg.cpp`, `coupled_gmres.cpp`, `model_h_system.cpp`, `enthalpy_{driver,jacobian}.cpp`, `simple_3d.cpp`), `native/bindings/solver_*.cpp` | Interface 2: SIMPLE flow, unified coupled Newton-GMRES + Block-GMG thermal solver, true-enthalpy EOS, Quick Design. |
+| `_tm1_solver` | `native/solver/{drivers,flow,thermal,linalg,quick_design,stage}/`, `native/bindings/solver_*.cpp` | Interface 2: SIMPLE flow, unified coupled Newton-GMRES + Block-GMG thermal solver, true-enthalpy EOS, Quick Design. |
 | `_tm1_result` | `native/postprocess/` (`result_stage_metrics.cpp`, `result_stage.cpp`, `result_{core,arithmetic,metrics,balance,checks}.cpp`), `native/bindings/result_*.cpp` | Interface 3: engineering metrics (`Q`, `dP`, `T_out`), physical balances, applicability checks, zone stats, qualification. |
 
 ## Repository layout

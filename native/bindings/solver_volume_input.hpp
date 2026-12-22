@@ -1,7 +1,7 @@
 #pragma once
 
 #include "common/ndarray.hpp"
-#include "../solver/saved_volume.hpp"
+#include "../solver/stage/saved_volume.hpp"
 #include <deque>
 #include <string>
 #include <vector>

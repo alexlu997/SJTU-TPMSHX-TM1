@@ -6,7 +6,7 @@
 #include <nanobind/stl/unique_ptr.h>
 #include <nanobind/stl/vector.h>
 #include "common/ndarray.hpp"
-#include "../solver/quick_design_stage.hpp"
+#include "../solver/quick_design/quick_design_stage.hpp"
 #include "native_state_build.hpp"
 #include <exception>
 #include <memory>

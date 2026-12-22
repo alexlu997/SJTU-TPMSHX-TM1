@@ -1,5 +1,5 @@
 #include "solver_plane_input.hpp"
-#include "../solver/stage_capture_2d.hpp"
+#include "../solver/stage/stage_capture_2d.hpp"
 #include <nanobind/stl/array.h>
 #include <nanobind/stl/optional.h>
 #include <nanobind/stl/string.h>

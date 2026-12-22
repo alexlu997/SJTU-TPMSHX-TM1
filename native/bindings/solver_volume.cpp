@@ -1,7 +1,7 @@
 #include "solver_volume_input.hpp"
 #include "solver_plane_arrays.hpp"
 #include "common/arrays.hpp"
-#include "../solver/stage_capture_3d.hpp"
+#include "../solver/stage/stage_capture_3d.hpp"
 #include <nanobind/stl/array.h>
 #include <nanobind/stl/optional.h>
 #include <nanobind/stl/string.h>

@@ -1,7 +1,7 @@
 #pragma once
 
 #include "common/ndarray.hpp"
-#include "../solver/saved_plane.hpp"
+#include "../solver/stage/saved_plane.hpp"
 #include <deque>
 
 namespace tpmshx::bindings {
