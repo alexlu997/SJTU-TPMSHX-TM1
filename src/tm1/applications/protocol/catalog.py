@@ -5,6 +5,7 @@ from .framing import ProtocolError
 
 _OPERATIONS = {
     'case.preflight': ('tm1.applications.worker.query.preflight', ('config',)),
+    'case.preview_grid': ('tm1.applications.worker.query.preview_grid', ('config',)),
     'case.resolve_inlet_flow': ('tm1.applications.worker.query.resolve_inlet_flow', ('config',)),
     'design.sensitivity_sweep': ('tm1.applications.design.sensitivity.sweep', ('topology', 'fixed', 'x_axis', 'y_axis', 'metric', 'steps')),
     'job.cancel': ('tm1.applications.worker.control.cancel', ('job_id',)),
@@ -17,6 +18,14 @@ _OPERATIONS = {
     'model.tpms_point': ('tm1.applications.worker.query.tpms_point', ('topology', 'L_cell_mm', 't_wall_mm', 'k_s_W_mK', 'u_mps', 'T_in_K', 'P_in_Pa', 'fluid', 'sco2_nu', 'co2_geometry', 'df_mode')),
     'optimization.load_design': ('tm1.applications.optimization.optimization_job.load_design', ('study_dir', 'design_index', 'current_config')),
     'protocol.hello': ('tm1.applications.worker.control.hello', ('client', 'protocols')),
+    'result.export_field_block': ('tm1.applications.worker.field_exchange.export_field_block', ('job_id',)),
+    'result.release_block': ('tm1.applications.worker.field_exchange.release_block', ('resource_id',)),
+}
+
+_STRICT_ALLOWED = {
+    'case.preview_grid': {'config'},
+    'result.export_field_block': {'job_id', 'expected_result_id'},
+    'result.release_block': {'resource_id'},
 }
 
 _ROUTES = {
@@ -68,6 +77,9 @@ class Catalog:
             for key in self._required.get(name, ()):
                 if key not in value:
                     raise ProtocolError(-32602, 'protocol.invalid_arguments', f'{part}.{key}: required', path=f'{part}.{key}')
+            if (allowed := _STRICT_ALLOWED.get(name)) is not None:
+                for key in sorted(set(value) - allowed):
+                    raise ProtocolError(-32602, 'protocol.invalid_arguments', f'{part}.{key}: unknown parameter', path=f'{part}.{key}')
         _check_finite(value, part)
 
     def handler(self, name):
