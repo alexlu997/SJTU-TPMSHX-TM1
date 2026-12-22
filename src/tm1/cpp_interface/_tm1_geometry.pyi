@@ -5,7 +5,7 @@ import numpy
 from numpy.typing import NDArray
 
 
-INTERFACE_VERSION: int = 4
+INTERFACE_VERSION: int = 5
 
 BUILD_ID: str
 
@@ -17,6 +17,8 @@ def index_create(code: int, n: int) -> tuple: ...
 def phi_grid(code: int, n: int, out: Annotated[NDArray[numpy.float64], dict(order='C', device='cpu')]) -> tuple: ...
 
 def signed_wall_grid(code: int, cell: float, box: Sequence[float], samples: Sequence[int], walls: Annotated[NDArray[numpy.float64], dict(order='C', device='cpu', writable=False)], delta: Annotated[NDArray[numpy.float64], dict(order='C', device='cpu', writable=False)], phi: Annotated[NDArray[numpy.float64], dict(order='C', device='cpu')], lower: Annotated[NDArray[numpy.float64], dict(order='C', device='cpu')], upper: Annotated[NDArray[numpy.float64], dict(order='C', device='cpu')]) -> tuple: ...
+
+def lattice_surface(code: int, cell: float, box: Sequence[float], samples: Sequence[int], walls: Annotated[NDArray[numpy.float64], dict(order='C', device='cpu', writable=False)], delta: Annotated[NDArray[numpy.float64], dict(order='C', device='cpu', writable=False)], phase: int, max_sample_points: int, max_vertices: int, max_triangles: int) -> tuple: ...
 
 def threshold_batch(code: int, ratios: Annotated[NDArray[numpy.float64], dict(order='C', device='cpu', writable=False)], out: Annotated[NDArray[numpy.float64], dict(order='C', device='cpu')]) -> tuple: ...
 

@@ -175,6 +175,7 @@
         "tpmshx_geometry_grid_suggest_v1",
         "tpmshx_geometry_hydraulic_radius_batch_v1",
         "tpmshx_geometry_index_create_v1",
+        "tpmshx_geometry_lattice_surface_v1",
         "tpmshx_geometry_lut_batch_v1",
         "tpmshx_geometry_material_batch_v1",
         "tpmshx_geometry_phi_grid_v1",
@@ -186,7 +187,7 @@
         "tpmshx_geometry_wall_thickness_v1",
         "tpmshx_geometry_zone_ids_v1"
       ],
-      "status": {"1": "stage.invalid_input", "2": "numeric.zero_division", "3": "internal.error"}
+      "status": {"1": "stage.invalid_input", "2": "numeric.zero_division", "3": "internal.error", "4": "numeric.overflow"}
     },
     "field": {
       "image": "geometry",

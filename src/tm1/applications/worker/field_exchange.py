@@ -18,7 +18,9 @@ from tm1.file_io.output_lock import hold_lock
 from tm1.file_io.result_io import load_result_field, load_result_header
 
 FORMAT = 'tm1.field-block/0'
-SESSION_CAP_BYTES = 64 * 1024 * 1024  # 64 MiB
+FIELD_BLOCK_CAP_BYTES = 64 * 1024 * 1024    # 64 MiB single field block
+SURFACE_MESH_CAP_BYTES = 128 * 1024 * 1024  # 128 MiB single surface mesh
+SESSION_CAP_BYTES = 128 * 1024 * 1024       # 128 MiB shared Worker exchange session cap
 MAX_SAFE_INT = (1 << 53) - 1
 REQUIRED_FIELDS = ('Ta', 'Tb', 'Ts')
 _HEX32_RE = re.compile(r'^[0-9a-f]{32}$')
@@ -62,23 +64,101 @@ class FieldExchange:
     def enabled(self) -> bool:
         return self.session_dir is not None and self.session_token is not None
 
-    def _reserve(self, nbytes: int) -> None:
-        if nbytes <= 0 or nbytes > self.cap_bytes:
+    def _reserve(self, nbytes: int, *, block_cap_bytes: int | None = None, oversize_code: str = 'block.too_large') -> None:
+        effective_cap = self.cap_bytes if block_cap_bytes is None else min(self.cap_bytes, int(block_cap_bytes))
+        if nbytes <= 0 or nbytes > effective_cap:
             raise ProtocolError(
-                -32000, 'block.too_large',
-                f'Field block requires {nbytes} bytes, exceeding cap {self.cap_bytes} bytes.',
-                required_bytes=nbytes, limit_bytes=self.cap_bytes,
+                -32000, oversize_code,
+                f'Exchange block requires {nbytes} bytes, exceeding cap {effective_cap} bytes.',
+                required_bytes=nbytes, limit_bytes=effective_cap,
             )
         with self._lock:
             self._retry_failed_unlinks_locked()
             if self._reserved_bytes + nbytes > self.cap_bytes:
                 raise ProtocolError(
                     -32000, 'block.busy',
-                    'Active field-block reservations leave insufficient session capacity.',
+                    'Active exchange reservations leave insufficient session capacity.',
                     required_bytes=nbytes, limit_bytes=self.cap_bytes,
                     reserved_bytes=self._reserved_bytes,
                 )
             self._reserved_bytes += nbytes
+
+    def publish_binary(
+        self,
+        write_stream,
+        total_bytes: int,
+        *,
+        block_cap_bytes: int | None = None,
+        job_id: str = '',
+        result_id: str = '',
+        oversize_code: str = 'block.too_large',
+    ) -> str:
+        """Atomically reserve, write, sync, link, and register one immutable binary exchange file."""
+        if not self.enabled or self.session_dir is None:
+            raise ProtocolError(-32000, 'block.unavailable', 'Field exchange session is not enabled.')
+        if total_bytes > MAX_SAFE_INT:
+            effective_cap = self.cap_bytes if block_cap_bytes is None else min(self.cap_bytes, int(block_cap_bytes))
+            raise ProtocolError(
+                -32000, oversize_code,
+                'Exchange block size exceeds safe integer limit.',
+                required_bytes=total_bytes, limit_bytes=effective_cap,
+            )
+        self._reserve(total_bytes, block_cap_bytes=block_cap_bytes, oversize_code=oversize_code)
+        reserved = True
+        resource_id = ''
+        tmp_path: Path | None = None
+        final_path: Path | None = None
+        tmp_created = False
+        linked = False
+        try:
+            resource_id = secrets.token_hex(16)
+            tmp_path = self.session_dir / f'.tmp-{resource_id}.bin'
+            final_path = self.session_dir / f'{resource_id}.bin'
+            try:
+                fd = os.open(tmp_path, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
+                tmp_created = True
+                with os.fdopen(fd, 'wb') as stream:
+                    written = write_stream(stream)
+                    stream.flush()
+                    os.fsync(stream.fileno())
+                if written != total_bytes or tmp_path.stat().st_size != total_bytes:
+                    raise OSError('Written exchange block length does not match descriptor.')
+                os.link(tmp_path, final_path)
+                linked = True
+                tmp_path.unlink()
+                tmp_created = False
+            except OSError as exc:
+                details = {'job_id': job_id} if job_id else {}
+                raise ProtocolError(-32000, 'block.io', 'Failed to publish exchange block.', **details) from exc
+
+            with self._lock:
+                self._blocks[resource_id] = _BlockEntry(
+                    paths=[final_path], byte_length=total_bytes, job_id=job_id, result_id=result_id,
+                )
+            reserved = False
+            return resource_id
+        finally:
+            if reserved:
+                owned: list[Path] = []
+                if tmp_created and tmp_path is not None:
+                    owned.append(tmp_path)
+                if linked and final_path is not None:
+                    owned.append(final_path)
+                stuck: list[Path] = []
+                for path in owned:
+                    try:
+                        if path.exists():
+                            path.unlink()
+                    except OSError:
+                        stuck.append(path)
+                if stuck:
+                    with self._lock:
+                        self._blocks[f'failed-{resource_id}'] = _BlockEntry(
+                            paths=stuck, byte_length=total_bytes, job_id=job_id,
+                            result_id=result_id, failed_unlink=True,
+                        )
+                else:
+                    self._unreserve(total_bytes)
 
     def _unreserve(self, nbytes: int) -> None:
         with self._lock:
@@ -189,17 +269,20 @@ class FieldExchange:
             raise ProtocolError(
                 -32000, 'block.too_large',
                 'Field block size exceeds safe integer limit.',
-                required_bytes=total_bytes, limit_bytes=self.cap_bytes,
+                required_bytes=total_bytes, limit_bytes=min(self.cap_bytes, FIELD_BLOCK_CAP_BYTES),
             )
 
-        self._reserve(total_bytes)
-        resource_id = secrets.token_hex(16)
-        tmp_path = self.session_dir / f'.tmp-{resource_id}.bin'
-        final_path = self.session_dir / f'{resource_id}.bin'
+        self._reserve(total_bytes, block_cap_bytes=FIELD_BLOCK_CAP_BYTES)
         reserved = True
+        resource_id = ''
+        tmp_path: Path | None = None
+        final_path: Path | None = None
         tmp_created = False
         linked = False
         try:
+            resource_id = secrets.token_hex(16)
+            tmp_path = self.session_dir / f'.tmp-{resource_id}.bin'
+            final_path = self.session_dir / f'{resource_id}.bin'
             loaded_fields: list[tuple[str, np.ndarray]] = []
             for name in REQUIRED_FIELDS:
                 try:
@@ -281,9 +364,9 @@ class FieldExchange:
         finally:
             if reserved:
                 owned: list[Path] = []
-                if tmp_created:
+                if tmp_created and tmp_path is not None:
                     owned.append(tmp_path)
-                if linked:
+                if linked and final_path is not None:
                     owned.append(final_path)
                 stuck: list[Path] = []
                 for path in owned:

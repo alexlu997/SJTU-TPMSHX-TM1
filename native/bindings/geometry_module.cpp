@@ -20,6 +20,7 @@
 #include "tpmshx/asym_geometry.hpp"
 #include "tpmshx/geometry.hpp"
 #include "tpmshx/grid.hpp"
+#include "tpmshx/lattice_surface.hpp"
 #include "tpmshx/zones.hpp"
 #include "../geometry/field_continuous.hpp"
 #include "../geometry/field_sigmoid.hpp"
@@ -55,6 +56,9 @@ template<Family family, class Work> nb::tuple call(Work&& work) {
             }
         } catch (const std::invalid_argument& error) {
             status = 1;
+            message = error.what();
+        } catch (const std::length_error& error) {
+            status = family == Family::geometry ? 4 : 3;
             message = error.what();
         } catch (const std::domain_error& error) {
             status = family == Family::geometry ? 2 : 3;
@@ -108,6 +112,26 @@ Topology topology(std::uint32_t code) {
     case 1: return Topology::gyroid;
     default: throw std::invalid_argument("TPMS geometry supports Diamond and Gyroid only");
     }
+}
+
+g::LatticePhase lattice_phase(std::uint32_t code) {
+    switch (code) {
+    case 0: return g::LatticePhase::fluid_a;
+    case 1: return g::LatticePhase::fluid_b;
+    case 2: return g::LatticePhase::solid;
+    default: throw std::invalid_argument("TPMS lattice phase must be A, B, or S");
+    }
+}
+
+template<class T>
+nb::ndarray<nb::numpy, T, nb::shape<-1, 3>, nb::c_contig> take_vec_n3(std::vector<T>&& values, std::size_t rows) {
+    std::size_t dims[2] = {rows, 3};
+    if (rows == 0) {
+        return nb::ndarray<nb::numpy, T, nb::shape<-1, 3>, nb::c_contig>(nullptr, 2, dims, nb::handle());
+    }
+    auto* owned = new std::vector<T>(std::move(values));
+    nb::capsule owner(owned, [](void* ptr) noexcept { delete static_cast<std::vector<T>*>(ptr); });
+    return nb::ndarray<nb::numpy, T, nb::shape<-1, 3>, nb::c_contig>(owned->data(), 2, dims, owner);
 }
 
 struct Index {
@@ -201,6 +225,45 @@ void bind_cells(nb::module_& module) {
         });
     }, "code"_a.noconvert(), "cell"_a, "box"_a, "samples"_a.noconvert(), "walls"_a.noconvert(), "delta"_a.noconvert(),
        "phi"_a.noconvert(), "lower"_a.noconvert(), "upper"_a.noconvert());
+    module.def("lattice_surface", [](std::uint32_t code, double cell, const std::array<double, 3>& box,
+                                     const std::array<std::size_t, 3>& samples, const Input& walls,
+                                     const Input& delta, std::uint32_t phase,
+                                     std::size_t max_sample_points, std::size_t max_vertices,
+                                     std::size_t max_triangles) {
+        std::optional<g::LatticeSurface> surface;
+        int status = 0;
+        std::string message;
+        const auto walls_view = view(walls);
+        const auto delta_view = view(delta);
+        {
+            nb::gil_scoped_release release;
+            try {
+                g::LatticeSurfaceLimits limits{max_sample_points, max_vertices, max_triangles};
+                surface.emplace(g::extract_lattice_surface(
+                    topology(code), cell, box, samples, walls_view, delta_view,
+                    lattice_phase(phase), limits, nullptr));
+            } catch (const std::invalid_argument& error) {
+                status = 1;
+                message = error.what();
+            } catch (const std::length_error& error) {
+                status = 4;
+                message = error.what();
+            } catch (const std::domain_error& error) {
+                status = 2;
+                message = error.what();
+            } catch (const std::exception& error) {
+                status = 3;
+                message = error.what();
+            }
+        }
+        if (status) return nb::make_tuple(status, message, nb::none());
+        auto positions = take_vec_n3<float>(std::move(surface->positions), surface->vertex_count);
+        auto normals = take_vec_n3<float>(std::move(surface->normals), surface->vertex_count);
+        auto indices = take_vec_n3<std::uint32_t>(std::move(surface->indices), surface->triangle_count);
+        return nb::make_tuple(0, message, nb::make_tuple(positions, normals, indices));
+    }, "code"_a.noconvert(), "cell"_a, "box"_a, "samples"_a.noconvert(), "walls"_a.noconvert(), "delta"_a.noconvert(),
+       "phase"_a.noconvert(), "max_sample_points"_a.noconvert(), "max_vertices"_a.noconvert(),
+       "max_triangles"_a.noconvert());
     module.def("threshold_batch", [](std::uint32_t code, const Input& ratios, const Output& out) {
         return call<Family::geometry>([&] {
             const auto calibration = g::calibration(topology(code));
@@ -507,7 +570,7 @@ void bind_fields(nb::module_& module) {
 }
 
 void bind_geometry(nb::module_& module) {
-    module.attr("INTERFACE_VERSION") = 4;
+    module.attr("INTERFACE_VERSION") = 5;
     module.attr("BUILD_ID") = TPMSHX_BINDING_BUILD_ID;
     bind_cells(module);
     bind_sides(module);

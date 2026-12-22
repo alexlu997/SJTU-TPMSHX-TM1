@@ -105,6 +105,34 @@ def signed_wall_grid(topology, cell_mm, box_mm, sample_counts, t_mm, delta):
           walls, offsets, phi, lower, upper)
     return {'phi': phi, 'lower': lower, 'upper': upper}
 
+
+_PHASE_CODES = {'A': 0, 'B': 1, 'S': 2}
+
+
+def lattice_surface(topology, cell_mm, box_mm, sample_counts, t_mm, delta, phase, *,
+                    max_sample_points=4_000_000, max_vertices=2_500_000, max_triangles=4_000_000):
+    code, box = geometry_topology(topology), _array(box_mm)
+    shape = tuple(_resolution(n) for n in sample_counts)
+    if box.shape != (3,) or len(shape) != 3 or min(shape) < 2:
+        raise ValueError('the box needs three lengths and at least two samples per axis')
+    if phase not in _PHASE_CODES:
+        raise ValueError("phase must be 'A', 'B', or 'S'")
+    walls, offsets = _array(t_mm), _array(delta)
+    for name, field in (('t_mm', walls), ('delta', offsets)):
+        if field.ndim and field.shape != shape:
+            raise ValueError(f'{name} must be scalar or have sample shape {shape}')
+    positions, normals, indices = _call(
+        'lattice_surface', _module().lattice_surface,
+        code, _scalar(cell_mm), tuple(box.tolist()), shape, walls, offsets,
+        _PHASE_CODES[phase], _resolution(max_sample_points),
+        _resolution(max_vertices), _resolution(max_triangles),
+    )
+    return {
+        'positions': np.ascontiguousarray(positions, dtype=np.float32),
+        'normals': np.ascontiguousarray(normals, dtype=np.float32),
+        'indices': np.ascontiguousarray(indices, dtype=np.uint32),
+    }
+
 def threshold(topology, wall_over_cell):
     code, values = geometry_topology(topology), _array(wall_over_cell)
     result = np.empty(values.shape, dtype=np.float64, order='C')

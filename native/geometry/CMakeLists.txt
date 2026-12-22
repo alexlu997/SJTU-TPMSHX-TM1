@@ -48,7 +48,8 @@ add_library(tpmshx_geometry STATIC
     "${TPMSHX_ROOT}/native/geometry/geometry.cpp"
     "${TPMSHX_ROOT}/native/geometry/asym_geometry.cpp"
     "${TPMSHX_ROOT}/native/geometry/zones.cpp"
-    "${TPMSHX_ROOT}/native/geometry/marching_cubes.cpp")
+    "${TPMSHX_ROOT}/native/geometry/marching_cubes.cpp"
+    "${TPMSHX_ROOT}/native/geometry/lattice_surface.cpp")
 target_include_directories(tpmshx_geometry PUBLIC "${TPMSHX_ROOT}/native/include"
     PRIVATE "${TPMSHX_MODEL_INCLUDE_DIR}")
 target_compile_features(tpmshx_geometry PUBLIC cxx_std_17)
