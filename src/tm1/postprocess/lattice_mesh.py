@@ -79,7 +79,13 @@ def compute_sample_shape(domain_m: Sequence[float], cell_m: float, detail: str) 
         s = non_boolean_float(span)
         if not math.isfinite(s) or s <= 0.0:
             raise ValueError('domain_m must contain finite positive lengths')
-        n = max(2, int(round(s * density / cell)) + 1)
+        ratio = s * density / cell
+        if not math.isfinite(ratio) or ratio > MAX_SAMPLE_POINTS:
+            raise MeshLimitError(
+                'Lattice sample count along an axis overflows the sample limit.',
+                limit_sample_points=MAX_SAMPLE_POINTS,
+            )
+        n = max(2, int(round(ratio)) + 1)
         shape.append(n)
     return (shape[0], shape[1], shape[2])
 
@@ -136,6 +142,11 @@ def trilinear_sample_cell_field(
     return out
 
 
+def _contraction_order(source_shape: tuple[int, int, int], target_shape: tuple[int, int, int]) -> tuple[int, int, int]:
+    """Contract shrinking axes before expanding axes so every intermediate fits max(src, dst)."""
+    return tuple(sorted((0, 1, 2), key=lambda d: (target_shape[d] / source_shape[d], d)))
+
+
 def trilinear_sample_grid(
     values: np.ndarray,
     centers_m: tuple[np.ndarray, np.ndarray, np.ndarray],
@@ -147,17 +158,38 @@ def trilinear_sample_grid(
         return arr
     if arr.ndim != 3:
         raise ValueError(f'expected scalar or 3D cell field, got shape {arr.shape}')
-    cx, cy, cz = (np.asarray(c, dtype=np.float64) for c in centers_m)
-    if arr.shape != (cx.size, cy.size, cz.size):
-        raise ValueError(f'field shape {arr.shape} disagrees with cell centers {(cx.size, cy.size, cz.size)}')
-    ax, ay, az = (np.asarray(a, dtype=np.float64) for a in axes_m)
-    ix0, ix1, wx = _axis_brackets(cx, ax)
-    iy0, iy1, wy = _axis_brackets(cy, ay)
-    iz0, iz1, wz = _axis_brackets(cz, az)
-    # Separable 1D contractions: O(N_grid) memory and speed.
-    t0 = arr[ix0, :, :] * (1.0 - wx)[:, None, None] + arr[ix1, :, :] * wx[:, None, None]
-    t1 = t0[:, iy0, :] * (1.0 - wy)[None, :, None] + t0[:, iy1, :] * wy[None, :, None]
-    return np.ascontiguousarray(t1[:, :, iz0] * (1.0 - wz)[None, None, :] + t1[:, :, iz1] * wz[None, None, :], dtype=np.float64)
+    centers = tuple(np.asarray(c, dtype=np.float64) for c in centers_m)
+    src_shape = (centers[0].size, centers[1].size, centers[2].size)
+    if arr.shape != src_shape:
+        raise ValueError(f'field shape {arr.shape} disagrees with cell centers {src_shape}')
+    axes = tuple(np.asarray(a, dtype=np.float64) for a in axes_m)
+    dst_shape = (axes[0].size, axes[1].size, axes[2].size)
+    brackets = tuple(_axis_brackets(c, a) for c, a in zip(centers, axes))
+    max_elements = max(arr.size, math.prod(dst_shape))
+
+    current = arr
+    for axis in _contraction_order(src_shape, dst_shape):
+        i0, i1, w = brackets[axis]
+        next_shape = list(current.shape)
+        next_shape[axis] = w.size
+        if math.prod(next_shape) > max_elements:
+            raise MeshLimitError(
+                'Intermediate trilinear sampling grid exceeded memory bound.',
+                intermediate_elements=math.prod(next_shape),
+                limit_elements=max_elements,
+            )
+        w_shape = [1, 1, 1]
+        w_shape[axis] = w.size
+        w_view = w.reshape(w_shape)
+        omw_view = (1.0 - w).reshape(w_shape)
+        left = np.take(current, i0, axis=axis)
+        left *= omw_view
+        right = np.take(current, i1, axis=axis)
+        right *= w_view
+        left += right
+        del right
+        current = left
+    return np.ascontiguousarray(current, dtype=np.float64)
 
 
 def _uniform_or_grid(
@@ -202,12 +234,13 @@ def extract_lattice_mesh_native(
     dom = tuple(non_boolean_float(v) for v in domain_m)
     if len(dom) != 3 or any(not math.isfinite(v) or v <= 0.0 for v in dom):
         raise ValueError('domain_m must contain three finite positive lengths')
-    shape = (
-        tuple(int(n) for n in sample_shape)
-        if sample_shape is not None
-        else compute_sample_shape(dom, cell_mm * 1e-3, detail)
-    )
-    if len(shape) != 3 or any(n < 2 for n in shape):
+    if sample_shape is not None:
+        if len(sample_shape) != 3 or any(isinstance(n, (bool, np.bool_)) or not isinstance(n, (int, np.integer)) for n in sample_shape):
+            raise ValueError('sample_shape must contain three integers >= 2')
+        shape = (int(sample_shape[0]), int(sample_shape[1]), int(sample_shape[2]))
+    else:
+        shape = compute_sample_shape(dom, cell_mm * 1e-3, detail)
+    if any(n < 2 for n in shape):
         raise ValueError('sample_shape must contain three integers >= 2')
     sample_count = math.prod(shape)
     if sample_count > max_sample_points:

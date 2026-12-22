@@ -2,8 +2,11 @@
 #include "marching_cubes.hpp"
 #include <algorithm>
 #include <cmath>
+#include <cstring>
 #include <limits>
+#include <map>
 #include <stdexcept>
+#include <tuple>
 #include <utility>
 
 namespace tpmshx::geometry {
@@ -89,6 +92,24 @@ Vec3d fallback_wall_normal(const std::vector<float>& field, const Shape& shape,
     return {0.0, 0.0, 1.0};
 }
 
+float perturb_near_zero(double value) {
+    // Keep exact sign (> 0 vs <= 0) while bounding edge denominators away from
+    // zero so walls and caps never collapse distinct cube edges onto grid nodes.
+    constexpr float eps = 1e-5f;
+    const float v = static_cast<float>(value);
+    if (v > 0.0f) return v < eps ? eps : v;
+    return v > -eps ? -eps : v;
+}
+
+std::uint32_t float_bits(float v) {
+    if (v == 0.0f) v = 0.0f;  // Canonicalize -0.0f to +0.0f.
+    std::uint32_t bits = 0;
+    std::memcpy(&bits, &v, sizeof(bits));
+    return bits;
+}
+
+using PosKey = std::tuple<std::uint32_t, std::uint32_t, std::uint32_t>;
+
 void append_wall_piece(
     const marching_cubes::Mesh& raw,
     const std::vector<float>& field,
@@ -104,26 +125,51 @@ void append_wall_piece(
     const double min_step = std::min({spacing[0], spacing[1], spacing[2]});
     const double area_eps2 = std::pow(1e-12 * min_step * min_step, 2.0);
 
-    std::vector<Vec3d> scaled(raw_v);
+    // Round to final float32 wire coordinates first and weld exact coincident
+    // positions within this wall so vertex normals and areas match wire output.
+    std::map<PosKey, std::uint32_t> pos_map;
+    std::vector<std::uint32_t> raw_to_welded(raw_v);
+    std::vector<std::array<float, 3>> welded_pos;
+    std::vector<std::array<float, 3>> welded_idx_pos;
+    welded_pos.reserve(raw_v);
+    welded_idx_pos.reserve(raw_v);
+
     for (std::size_t i = 0; i < raw_v; ++i) {
+        std::array<float, 3> p{};
         for (std::size_t d = 0; d < 3; ++d) {
             const double coord = static_cast<double>(raw.vertices[i][d]) * spacing[d];
-            scaled[i][d] = std::clamp(coord, 0.0, box_m[d]);
+            float fcoord = static_cast<float>(std::clamp(coord, 0.0, box_m[d]));
+            if (!std::isfinite(fcoord)) {
+                throw std::invalid_argument("lattice vertex coordinates overflow float32");
+            }
+            if (fcoord == 0.0f) fcoord = 0.0f;
+            p[d] = fcoord;
         }
+        const PosKey key{float_bits(p[0]), float_bits(p[1]), float_bits(p[2])};
+        auto [it, inserted] = pos_map.emplace(key, static_cast<std::uint32_t>(welded_pos.size()));
+        if (inserted) {
+            welded_pos.push_back(p);
+            welded_idx_pos.push_back(raw.vertices[i]);
+        }
+        raw_to_welded[i] = it->second;
     }
 
-    std::vector<Vec3d> accum(raw_v, {0.0, 0.0, 0.0});
-    std::vector<std::uint8_t> used(raw_v, 0);
-    std::vector<std::array<std::size_t, 3>> kept_faces;
+    const std::size_t wv = welded_pos.size();
+    std::vector<Vec3d> accum(wv, {0.0, 0.0, 0.0});
+    std::vector<std::uint8_t> used(wv, 0);
+    std::vector<std::array<std::uint32_t, 3>> kept_faces;
     kept_faces.reserve(raw.faces.size());
 
     for (const auto& f : raw.faces) {
-        const std::size_t i0 = static_cast<std::size_t>(f[0]);
-        const std::size_t i1 = static_cast<std::size_t>(flip ? f[2] : f[1]);
-        const std::size_t i2 = static_cast<std::size_t>(flip ? f[1] : f[2]);
+        const std::uint32_t i0 = raw_to_welded[static_cast<std::size_t>(f[0])];
+        const std::uint32_t i1 = raw_to_welded[static_cast<std::size_t>(flip ? f[2] : f[1])];
+        const std::uint32_t i2 = raw_to_welded[static_cast<std::size_t>(flip ? f[1] : f[2])];
         if (i0 == i1 || i1 == i2 || i2 == i0) continue;
-        const Vec3d e1{scaled[i1][0] - scaled[i0][0], scaled[i1][1] - scaled[i0][1], scaled[i1][2] - scaled[i0][2]};
-        const Vec3d e2{scaled[i2][0] - scaled[i0][0], scaled[i2][1] - scaled[i0][1], scaled[i2][2] - scaled[i0][2]};
+        const Vec3d p0{welded_pos[i0][0], welded_pos[i0][1], welded_pos[i0][2]};
+        const Vec3d p1{welded_pos[i1][0], welded_pos[i1][1], welded_pos[i1][2]};
+        const Vec3d p2{welded_pos[i2][0], welded_pos[i2][1], welded_pos[i2][2]};
+        const Vec3d e1{p1[0] - p0[0], p1[1] - p0[1], p1[2] - p0[2]};
+        const Vec3d e2{p2[0] - p0[0], p2[1] - p0[1], p2[2] - p0[2]};
         const Vec3d c = cross_product(e1, e2);
         const double norm2 = dot_product(c, c);
         if (!(norm2 > area_eps2) || !std::isfinite(norm2)) continue;
@@ -137,9 +183,9 @@ void append_wall_piece(
     }
     if (kept_faces.empty()) return;
 
-    std::vector<std::uint32_t> remap(raw_v, 0);
+    std::vector<std::uint32_t> remap(wv, 0);
     std::size_t new_v = 0;
-    for (std::size_t i = 0; i < raw_v; ++i) {
+    for (std::size_t i = 0; i < wv; ++i) {
         if (used[i]) ++new_v;
     }
     if (out.vertex_count + new_v > limits.max_vertices
@@ -154,18 +200,18 @@ void append_wall_piece(
     out.indices.reserve((out.triangle_count + kept_faces.size()) * 3);
 
     std::uint32_t next_id = base_vertex;
-    for (std::size_t i = 0; i < raw_v; ++i) {
+    for (std::size_t i = 0; i < wv; ++i) {
         if (!used[i]) continue;
         remap[i] = next_id++;
-        out.positions.push_back(static_cast<float>(scaled[i][0]));
-        out.positions.push_back(static_cast<float>(scaled[i][1]));
-        out.positions.push_back(static_cast<float>(scaled[i][2]));
+        out.positions.push_back(welded_pos[i][0]);
+        out.positions.push_back(welded_pos[i][1]);
+        out.positions.push_back(welded_pos[i][2]);
         const double len = std::sqrt(dot_product(accum[i], accum[i]));
         Vec3d n;
         if (len > 1e-30 && std::isfinite(len)) {
             n = {accum[i][0] / len, accum[i][1] / len, accum[i][2] / len};
         } else {
-            n = fallback_wall_normal(field, shape, spacing, raw.vertices[i], flip);
+            n = fallback_wall_normal(field, shape, spacing, welded_idx_pos[i], flip);
         }
         out.normals.push_back(static_cast<float>(n[0]));
         out.normals.push_back(static_cast<float>(n[1]));
@@ -192,7 +238,10 @@ void append_cap_piece(
     const std::size_t raw_v = raw.vertices.size();
     if (raw_v == 0 || raw.faces.empty()) return;
 
-    const double face_coord = side == 0 ? 0.0 : box_m[axis];
+    const float face_coord = static_cast<float>(side == 0 ? 0.0 : box_m[axis]);
+    if (!std::isfinite(face_coord)) {
+        throw std::invalid_argument("lattice cap coordinates overflow float32");
+    }
     Vec3d n_out{0.0, 0.0, 0.0};
     n_out[axis] = side == 0 ? -1.0 : 1.0;
 
@@ -202,29 +251,51 @@ void append_cap_piece(
     }
     const double area_eps = 1e-12 * trans_area;
 
-    std::vector<Vec3d> scaled(raw_v);
+    // Weld exact coincident float32 cap positions on this face while staying
+    // independent from wall vertices to preserve 90-degree crease normals.
+    std::map<PosKey, std::uint32_t> pos_map;
+    std::vector<std::uint32_t> raw_to_welded(raw_v);
+    std::vector<std::array<float, 3>> welded_pos;
+    welded_pos.reserve(raw_v);
+
     for (std::size_t i = 0; i < raw_v; ++i) {
+        std::array<float, 3> p{};
         for (std::size_t d = 0; d < 3; ++d) {
             if (d == axis) {
-                scaled[i][d] = face_coord;
+                p[d] = face_coord == 0.0f ? 0.0f : face_coord;
             } else {
                 const double coord = static_cast<double>(raw.vertices[i][d]) * spacing[d];
-                scaled[i][d] = std::clamp(coord, 0.0, box_m[d]);
+                float fcoord = static_cast<float>(std::clamp(coord, 0.0, box_m[d]));
+                if (!std::isfinite(fcoord)) {
+                    throw std::invalid_argument("lattice cap coordinates overflow float32");
+                }
+                if (fcoord == 0.0f) fcoord = 0.0f;
+                p[d] = fcoord;
             }
         }
+        const PosKey key{float_bits(p[0]), float_bits(p[1]), float_bits(p[2])};
+        auto [it, inserted] = pos_map.emplace(key, static_cast<std::uint32_t>(welded_pos.size()));
+        if (inserted) {
+            welded_pos.push_back(p);
+        }
+        raw_to_welded[i] = it->second;
     }
 
-    std::vector<std::uint8_t> used(raw_v, 0);
-    std::vector<std::array<std::size_t, 3>> kept_faces;
+    const std::size_t wv = welded_pos.size();
+    std::vector<std::uint8_t> used(wv, 0);
+    std::vector<std::array<std::uint32_t, 3>> kept_faces;
     kept_faces.reserve(raw.faces.size());
 
     for (const auto& f : raw.faces) {
-        std::size_t i0 = static_cast<std::size_t>(f[0]);
-        std::size_t i1 = static_cast<std::size_t>(flip ? f[2] : f[1]);
-        std::size_t i2 = static_cast<std::size_t>(flip ? f[1] : f[2]);
+        const std::uint32_t i0 = raw_to_welded[static_cast<std::size_t>(f[0])];
+        const std::uint32_t i1 = raw_to_welded[static_cast<std::size_t>(flip ? f[2] : f[1])];
+        const std::uint32_t i2 = raw_to_welded[static_cast<std::size_t>(flip ? f[1] : f[2])];
         if (i0 == i1 || i1 == i2 || i2 == i0) continue;
-        const Vec3d e1{scaled[i1][0] - scaled[i0][0], scaled[i1][1] - scaled[i0][1], scaled[i1][2] - scaled[i0][2]};
-        const Vec3d e2{scaled[i2][0] - scaled[i0][0], scaled[i2][1] - scaled[i0][1], scaled[i2][2] - scaled[i0][2]};
+        const Vec3d p0{welded_pos[i0][0], welded_pos[i0][1], welded_pos[i0][2]};
+        const Vec3d p1{welded_pos[i1][0], welded_pos[i1][1], welded_pos[i1][2]};
+        const Vec3d p2{welded_pos[i2][0], welded_pos[i2][1], welded_pos[i2][2]};
+        const Vec3d e1{p1[0] - p0[0], p1[1] - p0[1], p1[2] - p0[2]};
+        const Vec3d e2{p2[0] - p0[0], p2[1] - p0[1], p2[2] - p0[2]};
         const double signed_double_area = dot_product(cross_product(e1, e2), n_out);
         if (!(signed_double_area > area_eps) || !std::isfinite(signed_double_area)) continue;
         used[i0] = used[i1] = used[i2] = 1;
@@ -232,9 +303,9 @@ void append_cap_piece(
     }
     if (kept_faces.empty()) return;
 
-    std::vector<std::uint32_t> remap(raw_v, 0);
+    std::vector<std::uint32_t> remap(wv, 0);
     std::size_t new_v = 0;
-    for (std::size_t i = 0; i < raw_v; ++i) {
+    for (std::size_t i = 0; i < wv; ++i) {
         if (used[i]) ++new_v;
     }
     if (out.vertex_count + new_v > limits.max_vertices
@@ -252,12 +323,12 @@ void append_cap_piece(
     const float ny = static_cast<float>(n_out[1]);
     const float nz = static_cast<float>(n_out[2]);
     std::uint32_t next_id = base_vertex;
-    for (std::size_t i = 0; i < raw_v; ++i) {
+    for (std::size_t i = 0; i < wv; ++i) {
         if (!used[i]) continue;
         remap[i] = next_id++;
-        out.positions.push_back(static_cast<float>(scaled[i][0]));
-        out.positions.push_back(static_cast<float>(scaled[i][1]));
-        out.positions.push_back(static_cast<float>(scaled[i][2]));
+        out.positions.push_back(welded_pos[i][0]);
+        out.positions.push_back(welded_pos[i][1]);
+        out.positions.push_back(welded_pos[i][2]);
         out.normals.push_back(nx);
         out.normals.push_back(ny);
         out.normals.push_back(nz);
@@ -328,13 +399,13 @@ LatticeSurface extract_lattice_surface(
     if (phase != LatticePhase::fluid_b) {
         f_low.resize(count);
         for (std::size_t i = 0; i < count; ++i) {
-            f_low[i] = static_cast<float>(phi[i] - lower[i]);
+            f_low[i] = perturb_near_zero(phi[i] - lower[i]);
         }
     }
     if (phase != LatticePhase::fluid_a) {
         f_high.resize(count);
         for (std::size_t i = 0; i < count; ++i) {
-            f_high[i] = static_cast<float>(phi[i] - upper[i]);
+            f_high[i] = perturb_near_zero(phi[i] - upper[i]);
         }
     }
     // Release double-precision scratch buffers before running Marching Cubes.

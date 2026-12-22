@@ -13,6 +13,7 @@
 #include <atomic>
 #include <cmath>
 #include <cstdint>
+#include <cstring>
 #include <iostream>
 #include <map>
 #include <stdexcept>
@@ -359,16 +360,21 @@ void check_lattice_surface() {
             check(std::isfinite(nlen) && nlen >= 0.999 && nlen <= 1.001, "non-unit lattice normal");
         }
 
-        // Quantize positions to weld wall-to-cap seams and verify closed manifold half-edges.
-        const double inv_tol = 1e6;
-        using Key = std::tuple<long long, long long, long long>;
+        // Weld exact emitted float32 wire coordinates (no rounding tolerance) to verify closed manifold half-edges.
+        using Key = std::tuple<std::uint32_t, std::uint32_t, std::uint32_t>;
+        auto bits = [](float v) -> std::uint32_t {
+            if (v == 0.0f) v = 0.0f;
+            std::uint32_t out = 0;
+            std::memcpy(&out, &v, sizeof(out));
+            return out;
+        };
         std::map<Key, std::uint32_t> weld_map;
         std::vector<std::uint32_t> welded(surf.vertex_count);
         for (std::size_t v = 0; v < surf.vertex_count; ++v) {
             const Key key{
-                static_cast<long long>(std::llround(static_cast<double>(surf.positions[3 * v + 0]) * inv_tol)),
-                static_cast<long long>(std::llround(static_cast<double>(surf.positions[3 * v + 1]) * inv_tol)),
-                static_cast<long long>(std::llround(static_cast<double>(surf.positions[3 * v + 2]) * inv_tol)),
+                bits(surf.positions[3 * v + 0]),
+                bits(surf.positions[3 * v + 1]),
+                bits(surf.positions[3 * v + 2]),
             };
             auto [it, inserted] = weld_map.emplace(key, static_cast<std::uint32_t>(weld_map.size()));
             welded[v] = it->second;
@@ -399,23 +405,25 @@ void check_lattice_surface() {
                             + p0[2] * (p1[0] * p2[1] - p1[1] * p2[0])) / 6.0;
 
             for (std::size_t axis = 0; axis < 3; ++axis) {
-                if (std::fabs(p0[axis]) < 1e-7 && std::fabs(p1[axis]) < 1e-7 && std::fabs(p2[axis]) < 1e-7) {
+                const float fmax = static_cast<float>(box_m[axis]);
+                if (surf.positions[3 * a + axis] == 0.0f
+                    && surf.positions[3 * b + axis] == 0.0f
+                    && surf.positions[3 * c + axis] == 0.0f) {
                     check(cr[axis] < 0.0, "min-face cap triangle has inward winding");
                     cap_areas[axis * 2] += 0.5 * double_area;
-                } else if (std::fabs(p0[axis] - box_m[axis]) < 1e-7
-                           && std::fabs(p1[axis] - box_m[axis]) < 1e-7
-                           && std::fabs(p2[axis] - box_m[axis]) < 1e-7) {
+                } else if (surf.positions[3 * a + axis] == fmax
+                           && surf.positions[3 * b + axis] == fmax
+                           && surf.positions[3 * c + axis] == fmax) {
                     check(cr[axis] > 0.0, "max-face cap triangle has inward winding");
                     cap_areas[axis * 2 + 1] += 0.5 * double_area;
                 }
             }
 
             const std::uint32_t wa = welded[a], wb = welded[b], wc = welded[c];
-            if (wa != wb && wb != wc && wc != wa) {
-                ++half_edges[{wa, wb}];
-                ++half_edges[{wb, wc}];
-                ++half_edges[{wc, wa}];
-            }
+            check(wa != wb && wb != wc && wc != wa, "degenerate triangle after exact float32 welding");
+            ++half_edges[{wa, wb}];
+            ++half_edges[{wb, wc}];
+            ++half_edges[{wc, wa}];
         }
         for (const auto& [edge, count] : half_edges) {
             const auto rev = half_edges.find({edge.second, edge.first});
@@ -485,26 +493,30 @@ void check_lattice_surface() {
     verify_closed_surface(full_a, box_m, full_vol, full_caps);
     check(std::fabs(full_vol - box_vol) / box_vol < 1e-4, "full-box A volume disagrees");
 
-    // Exact-zero grid hit: for Gyroid at (0,0,0), phi == 0; choose delta == C so lower == 0 exactly on grid points.
-    const double exact_c = g::level_set_threshold(g::calibration(Topology::gyroid).level_set, 0.5 / 6.0);
-    const std::vector<double> exact_delta{exact_c};
-    double hit_vol_sum = 0.0;
-    std::array<double, 6> hit_face_sum{};
-    for (const auto phase : {g::LatticePhase::fluid_a, g::LatticePhase::fluid_b, g::LatticePhase::solid}) {
-        const auto surf = g::extract_lattice_surface(
-            Topology::gyroid, 6.0, box_mm, {13, 11, 9}, view(wall_one), view(exact_delta), phase);
-        check(surf.vertex_count > 0 && surf.triangle_count > 0, "expected non-empty exact-hit phase mesh");
-        double vol = 0.0;
-        std::array<double, 6> caps{};
-        verify_closed_surface(surf, box_m, vol, caps);
-        check(vol > 0.0, "exact-hit enclosed volume must be positive");
-        hit_vol_sum += vol;
-        for (std::size_t f = 0; f < 6; ++f) hit_face_sum[f] += caps[f];
-    }
-    check(std::fabs(hit_vol_sum - box_vol) / box_vol < 1e-4, "exact-hit A+B+S volume sum disagrees");
-    for (std::size_t f = 0; f < 6; ++f) {
-        check(std::fabs(hit_face_sum[f] - rect_areas[f]) / rect_areas[f] < 1e-4,
-              "exact-hit A+B+S boundary cap area sum disagrees");
+    // Exact and near-exact level hits for both topologies using the matching 0.4/6 wall ratio.
+    for (const auto topology : {Topology::gyroid, Topology::diamond}) {
+        const double exact_c = g::level_set_threshold(g::calibration(topology).level_set, 0.4 / 6.0);
+        for (const double offset : {0.0, 1e-7}) {
+            const std::vector<double> hit_delta{exact_c + offset};
+            double hit_vol_sum = 0.0;
+            std::array<double, 6> hit_face_sum{};
+            for (const auto phase : {g::LatticePhase::fluid_a, g::LatticePhase::fluid_b, g::LatticePhase::solid}) {
+                const auto surf = g::extract_lattice_surface(
+                    topology, 6.0, box_mm, {17, 13, 11}, view(wall_one), view(hit_delta), phase);
+                check(surf.vertex_count > 0 && surf.triangle_count > 0, "expected non-empty exact-hit phase mesh");
+                double vol = 0.0;
+                std::array<double, 6> caps{};
+                verify_closed_surface(surf, box_m, vol, caps);
+                check(vol > 0.0, "exact-hit enclosed volume must be positive");
+                hit_vol_sum += vol;
+                for (std::size_t f = 0; f < 6; ++f) hit_face_sum[f] += caps[f];
+            }
+            check(std::fabs(hit_vol_sum - box_vol) / box_vol < 1e-4, "exact-hit A+B+S volume sum disagrees");
+            for (std::size_t f = 0; f < 6; ++f) {
+                check(std::fabs(hit_face_sum[f] - rect_areas[f]) / rect_areas[f] < 1e-4,
+                      "exact-hit A+B+S boundary cap area sum disagrees");
+            }
+        }
     }
 
     // Pre-allocation sample limit & cancellation check.

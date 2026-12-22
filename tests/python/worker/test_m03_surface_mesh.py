@@ -368,5 +368,159 @@ def test_result_surface_mesh_rejects_2d_and_graded_l(tmp_path):
                     expected_result_id=str(res3d.result_id), phase='S', field='Ts', detail='low',
                 )
             assert exc_graded.value.data['code'] == 'geometry.graded_l_unsupported'
+
+        # M2: negative t_field_m on any source cell -> result.invalid (never masked by interpolation).
+        def _neg_t_loader(path, field_name):
+            sel = orig_design(path, field_name)
+            if field_name == 't_field_m':
+                vals = sel.values.copy()
+                vals[2, 2, 1] = -1e-6
+                return type(sel)(**{**sel.__dict__, 'values': vals})
+            return sel
+
+        with patch('tm1.applications.worker.surface_mesh.load_result_design_field', side_effect=_neg_t_loader):
+            with pytest.raises(ProtocolError) as exc_negt:
+                export_surface_mesh(
+                    exchange, cache, job_snapshot=snap3d,
+                    expected_result_id=str(res3d.result_id), phase='S', field='Ts', detail='low',
+                )
+            assert exc_negt.value.data['code'] == 'result.invalid'
+
+        # M2: missing delta_levelset -> result.invalid.
+        orig_header = load_result_header
+        def _no_delta_header(path, **kwargs):
+            hdr = orig_header(path, **kwargs)
+            meta = dict(hdr.metadata)
+            params = {k: v for k, v in meta['parameters'].items() if k != 'delta_levelset'}
+            meta['parameters'] = params
+            return type(hdr)(**{**hdr.__dict__, 'metadata': meta})
+
+        with patch('tm1.applications.worker.surface_mesh.load_result_header', side_effect=_no_delta_header):
+            with pytest.raises(ProtocolError) as exc_nodelta:
+                export_surface_mesh(
+                    exchange, cache, job_snapshot=snap3d,
+                    expected_result_id=str(res3d.result_id), phase='S', field='Ts', detail='low',
+                )
+            assert exc_nodelta.value.data['code'] == 'result.invalid'
+
+        # M3: finite float64 Ts that overflows float32 -> result.invalid with zero stranded quota/files.
+        orig_field = load_result_field
+        def _overflow_ts(path, field_name):
+            sel = orig_field(path, field_name)
+            vals = np.full_like(sel.values, 1e45)
+            return type(sel)(**{**sel.__dict__, 'values': vals})
+
+        with patch('tm1.applications.worker.surface_mesh.load_result_field', side_effect=_overflow_ts):
+            with pytest.raises(ProtocolError) as exc_f32:
+                export_surface_mesh(
+                    exchange, cache, job_snapshot=snap3d,
+                    expected_result_id=str(res3d.result_id), phase='S', field='Ts', detail='low',
+                )
+            assert exc_f32.value.data['code'] == 'result.invalid'
+        assert exchange._reserved_bytes == 0
+        assert [p.name for p in exchange.session_dir.iterdir() if p.suffix == '.bin'] == []
     finally:
         exchange.close()
+
+
+def test_review_regressions_h1_m1_m3_m4_m5_l1_l3(tmp_path):
+    from collections import Counter
+    import math
+    from tm1.physical_models.tpms_geometry import _C_from_tL
+    from tm1.postprocess.lattice_mesh import _contraction_order
+
+    # H1: contraction order bounds peak intermediate size <= max(src, dst) for (2, 1000, 1000) -> (313, 73, 73).
+    src, dst = (2, 1000, 1000), (313, 73, 73)
+    cur = list(src)
+    peak = math.prod(cur)
+    for ax in _contraction_order(src, dst):
+        cur[ax] = dst[ax]
+        peak = max(peak, math.prod(cur))
+    assert peak <= max(math.prod(src), math.prod(dst))
+
+    # H1: all 8 up/down sampling axis combinations match point trilinear sampler exactly.
+    rng = np.random.default_rng(7)
+    for dst_shape in (
+        (3, 3, 3), (7, 3, 3), (3, 7, 3), (3, 3, 7),
+        (7, 7, 3), (7, 3, 7), (3, 7, 7), (7, 7, 7),
+    ):
+        centers = tuple(np.linspace(0.001, 0.009, 5) for _ in range(3))
+        values = rng.uniform(0.3, 0.7, (5, 5, 5))
+        axes = tuple(np.linspace(0.0, 0.01, n) for n in dst_shape)
+        got = trilinear_sample_grid(values, centers, axes)
+        pts = np.stack(np.meshgrid(*axes, indexing='ij'), axis=-1).reshape(-1, 3)
+        ref = trilinear_sample_cell_field(values, centers, pts).reshape(dst_shape)
+        np.testing.assert_allclose(got, ref, rtol=1e-13, atol=1e-13)
+
+    # M1: exact and near-exact level hits have 0 unpaired edges and 0 zero-area float32 triangles.
+    for topo in ('Gyroid', 'Diamond'):
+        c_val = float(_C_from_tL(topo, 0.4 / 6.0))
+        for offset in (0.0, 1e-7):
+            mesh = extract_lattice_mesh_native(
+                topology=topo, domain_m=(0.012, 0.009, 0.007), L_mm=6.0, t_mm=0.4,
+                phase='S', detail='medium', delta=c_val + offset,
+            )
+            pos = mesh.positions
+            idx = mesh.indices
+            _, inv = np.unique(pos, axis=0, return_inverse=True)
+            wf = inv[idx]
+            edges = Counter()
+            for a, b, c in wf:
+                for u, v in ((int(a), int(b)), (int(b), int(c)), (int(c), int(a))):
+                    edges[(min(u, v), max(u, v))] += 1
+            assert sum(1 for cnt in edges.values() if cnt != 2) == 0
+            p64 = pos.astype(np.float64)
+            areas = 0.5 * np.linalg.norm(np.cross(p64[idx[:, 1]] - p64[idx[:, 0]], p64[idx[:, 2]] - p64[idx[:, 0]]), axis=1)
+            assert int(np.sum(areas <= 0.0)) == 0
+
+    # M4: empty meshes never accumulate in GeometryCache even when limit_bytes == 0.
+    empty_cache = GeometryCache(limit_bytes=0)
+    exchange = FieldExchange(tmp_path / 'exchange')
+    try:
+        air3d = _load_case('air_3d.json')
+        for delta_val in range(10, 20):
+            cfg = json.loads(json.dumps(air3d))
+            cfg['geometry']['delta_levelset'] = float(delta_val)
+            d = export_lattice_mesh(exchange, empty_cache, config=cfg, phase='B', detail='low')
+            assert d['vertex_count'] == 0 and d['resource_id'] is None
+        assert len(empty_cache._entries) == 0 and empty_cache.size_bytes == 0
+
+        # M3: huge float32-overflowing config rejected with zero files & zero quota.
+        huge = json.loads(json.dumps(air3d))
+        huge['solver'] = {'Nx': 4, 'Ny': 4, 'Nz': 2}
+        huge['geometry'].update(L_dom_m=1e40, H_dom_m=1e40, Lz_m=1e40, L_cell_mm=1e43, t_wall_mm=1e42)
+        with pytest.raises(ProtocolError) as exc_huge:
+            export_lattice_mesh(exchange, empty_cache, config=huge, phase='S', detail='low')
+        assert exc_huge.value.data['code'] == 'geometry.invalid'
+        assert exchange._reserved_bytes == 0
+
+        # L1: secrets.token_hex failure leaks 0 reserved bytes.
+        with patch('tm1.applications.worker.field_exchange.secrets.token_hex', side_effect=OSError('rng fail')):
+            with pytest.raises(OSError):
+                exchange.publish_binary(lambda s: 0, 16)
+        assert exchange._reserved_bytes == 0
+    finally:
+        exchange.close()
+
+    # L3: non-integral explicit sample_shape rejected.
+    with pytest.raises(ValueError):
+        extract_lattice_mesh_native(
+            topology='Gyroid', domain_m=(0.01, 0.01, 0.01), L_mm=5.0, t_mm=0.5,
+            phase='S', sample_shape=(10.5, 10, 10),
+        )
+
+    # M5: malformed configs & sample ratio overflow return structured RPC errors (never internal.error).
+    exchange_root = tmp_path / 'rpc_exchange'
+    env = {**os.environ, 'TM1_FIELD_EXCHANGE_ROOT': str(exchange_root)}
+    with worker(tmp_path / 'rpc_store', env=env) as client:
+        client.call('protocol.hello', HELLO)
+        for bad_cfg, expected_code in (
+            ({'solver': 5}, 'geometry.invalid'),
+            ({'geometry': {'bad': 1}}, 'geometry.invalid'),
+            ({'solver': {'Nx': 4, 'Ny': 4, 'Nz': 2}, 'geometry': {'L_dom_m': 1e308, 'H_dom_m': 0.01, 'Lz_m': 0.005, 'L_cell_mm': 5.0, 't_wall_mm': 0.5}}, 'geometry.invalid'),
+            ({'solver': {'Nx': 4, 'Ny': 4, 'Nz': 2}, 'geometry': {'L_dom_m': 1e30, 'H_dom_m': 0.01, 'Lz_m': 0.005, 'L_cell_mm': 1e-300, 't_wall_mm': 1e-301}}, 'mesh.too_large'),
+        ):
+            ident = client.send('geometry.export_lattice_mesh', {'config': bad_cfg, 'phase': 'S', 'detail': 'low'})
+            reply = client.response(ident)
+            assert reply['error']['code'] == -32000
+            assert reply['error']['data']['code'] == expected_code

@@ -105,7 +105,20 @@ def _queries(catalog, args, queries, events, exchange=None, mesh_cache=None):
             message = dict(jsonrpc='2.0', id=identifier, result=result)
         except Exception as exc:
             message = _exception_reply(identifier, exc)
-        events.put(('reply', _reply_frame(identifier, message)))
+        try:
+            frame = encode(message)
+        except (TypeError, ValueError) as exc:
+            if (exchange is not None and isinstance(message, dict) and 'result' in message
+                    and isinstance(message['result'], dict)):
+                rid = message['result'].get('resource_id')
+                if isinstance(rid, str):
+                    try:
+                        exchange.release(rid)
+                    except Exception:
+                        pass
+            frame = encode(ProtocolError(-32603, 'internal.error', str(exc),
+                                         exception=type(exc).__name__, notes=[]).reply(identifier))
+        events.put(('reply', frame))
         if method == 'protocol.hello':
             try:
                 warm_geometry()

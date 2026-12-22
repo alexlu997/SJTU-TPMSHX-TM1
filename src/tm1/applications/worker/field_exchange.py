@@ -104,13 +104,16 @@ class FieldExchange:
                 required_bytes=total_bytes, limit_bytes=effective_cap,
             )
         self._reserve(total_bytes, block_cap_bytes=block_cap_bytes, oversize_code=oversize_code)
-        resource_id = secrets.token_hex(16)
-        tmp_path = self.session_dir / f'.tmp-{resource_id}.bin'
-        final_path = self.session_dir / f'{resource_id}.bin'
         reserved = True
+        resource_id = ''
+        tmp_path: Path | None = None
+        final_path: Path | None = None
         tmp_created = False
         linked = False
         try:
+            resource_id = secrets.token_hex(16)
+            tmp_path = self.session_dir / f'.tmp-{resource_id}.bin'
+            final_path = self.session_dir / f'{resource_id}.bin'
             try:
                 fd = os.open(tmp_path, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
                 tmp_created = True
@@ -137,9 +140,9 @@ class FieldExchange:
         finally:
             if reserved:
                 owned: list[Path] = []
-                if tmp_created:
+                if tmp_created and tmp_path is not None:
                     owned.append(tmp_path)
-                if linked:
+                if linked and final_path is not None:
                     owned.append(final_path)
                 stuck: list[Path] = []
                 for path in owned:
@@ -270,13 +273,16 @@ class FieldExchange:
             )
 
         self._reserve(total_bytes, block_cap_bytes=FIELD_BLOCK_CAP_BYTES)
-        resource_id = secrets.token_hex(16)
-        tmp_path = self.session_dir / f'.tmp-{resource_id}.bin'
-        final_path = self.session_dir / f'{resource_id}.bin'
         reserved = True
+        resource_id = ''
+        tmp_path: Path | None = None
+        final_path: Path | None = None
         tmp_created = False
         linked = False
         try:
+            resource_id = secrets.token_hex(16)
+            tmp_path = self.session_dir / f'.tmp-{resource_id}.bin'
+            final_path = self.session_dir / f'{resource_id}.bin'
             loaded_fields: list[tuple[str, np.ndarray]] = []
             for name in REQUIRED_FIELDS:
                 try:
@@ -358,9 +364,9 @@ class FieldExchange:
         finally:
             if reserved:
                 owned: list[Path] = []
-                if tmp_created:
+                if tmp_created and tmp_path is not None:
                     owned.append(tmp_path)
-                if linked:
+                if linked and final_path is not None:
                     owned.append(final_path)
                 stuck: list[Path] = []
                 for path in owned:

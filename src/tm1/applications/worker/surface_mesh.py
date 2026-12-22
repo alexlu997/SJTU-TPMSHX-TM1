@@ -33,6 +33,7 @@ from tm1.postprocess.lattice_mesh import (
 FORMAT = 'tm1.surface-mesh/0'
 VALID_FIELDS = ('Ta', 'Tb', 'Ts')
 GEOMETRY_CACHE_CAP_BYTES = 128 * 1024 * 1024  # 128 MiB
+_F32_MAX = float(np.finfo(np.float32).max)
 
 
 def _array_digest(value: float | np.ndarray) -> bytes:
@@ -68,7 +69,7 @@ class GeometryCache:
 
     def put(self, key: Any, mesh: LatticeMesh) -> None:
         size = mesh.nbytes
-        if size > self.limit_bytes:
+        if size <= 0 or size > self.limit_bytes:
             return
         with self._lock:
             if key in self._entries:
@@ -173,7 +174,12 @@ def _extract_cached(
         raise ProtocolError(-32000, 'geometry.graded_l_unsupported',
                             'The lattice phase rule for graded L is undefined.')
 
-    sample_shape = compute_sample_shape(domain_m, cell_scalar * 1e-3, detail)
+    try:
+        sample_shape = compute_sample_shape(domain_m, cell_scalar * 1e-3, detail)
+    except MeshLimitError as exc:
+        raise ProtocolError(-32000, 'mesh.too_large', str(exc), **exc.details) from exc
+    except ValueError as exc:
+        raise ProtocolError(-32000, 'geometry.invalid', str(exc)) from exc
     sample_count = math.prod(sample_shape)
     if sample_count > MAX_SAMPLE_POINTS:
         raise ProtocolError(
@@ -219,6 +225,12 @@ def _extract_cached(
     except ValueError as exc:
         raise ProtocolError(-32000, 'geometry.invalid', str(exc)) from exc
 
+    if mesh.vertex_count > 0:
+        if (not np.isfinite(mesh.positions).all()
+                or not np.isfinite(mesh.normals).all()
+                or mesh.bounds_m is None
+                or not all(math.isfinite(v) for pt in mesh.bounds_m for v in pt)):
+            raise ProtocolError(-32000, 'geometry.invalid', 'Extracted mesh contains non-finite float32 geometry.')
     if cache is not None:
         cache.put(cache_key, mesh)
     return mesh
@@ -271,7 +283,7 @@ def export_lattice_mesh(exchange, cache: GeometryCache | None, *, config: Any, p
 
     try:
         cfg = ComputeConfig(**_decode_canonical_settings(ComputeConfig, config, prepared_grid=False))
-    except ValueError as exc:
+    except (TypeError, ValueError, KeyError, AttributeError) as exc:
         raise ProtocolError(-32000, 'geometry.invalid', str(exc), field='config') from exc
 
     nz = cfg.solver.Nz
@@ -292,8 +304,10 @@ def export_lattice_mesh(exchange, cache: GeometryCache | None, *, config: Any, p
         delta = non_boolean_float(geom.delta_levelset)
     except (TypeError, ValueError) as exc:
         raise ProtocolError(-32000, 'geometry.invalid', str(exc)) from exc
-    if any(not math.isfinite(v) or v <= 0.0 for v in (*domain_m, L_mm, t_mm)) or not math.isfinite(delta):
-        raise ProtocolError(-32000, 'geometry.invalid', 'Geometry dimensions must be finite positive numbers.')
+    if (any(not math.isfinite(v) or v <= 0.0 for v in (*domain_m, L_mm, t_mm))
+            or not math.isfinite(delta)
+            or any(v > _F32_MAX for v in domain_m)):
+        raise ProtocolError(-32000, 'geometry.invalid', 'Geometry dimensions must be finite positive float32-representable numbers.')
     if 2.0 * t_mm >= L_mm:
         raise ProtocolError(-32000, 'geometry.invalid', 'Wall thickness must satisfy 2*t < L.')
 
@@ -415,17 +429,19 @@ def export_surface_mesh(
     topology = str(params.get('tpms_type', ''))
     if topology not in TOPOLOGIES:
         raise ProtocolError(-32000, 'result.invalid', f'Unsupported saved TPMS topology: {topology!r}.', job_id=job_id)
+    if 'delta_levelset' not in params or params.get('delta_levelset') is None:
+        raise ProtocolError(-32000, 'result.invalid', 'Saved result is missing delta_levelset.', job_id=job_id)
     try:
-        delta = non_boolean_float(params.get('delta_levelset', 0.0))
+        delta = non_boolean_float(params['delta_levelset'])
     except (TypeError, ValueError) as exc:
         raise ProtocolError(-32000, 'result.invalid', 'Invalid saved delta_levelset.', job_id=job_id) from exc
-    if not math.isfinite(delta):
-        raise ProtocolError(-32000, 'result.invalid', 'Saved delta_levelset must be finite.', job_id=job_id)
+    if not math.isfinite(delta) or any(v > _F32_MAX for v in domain_m):
+        raise ProtocolError(-32000, 'result.invalid', 'Saved delta_levelset and domain extents must be finite.', job_id=job_id)
 
     def _check_selection(sel, expected_unit: str, label: str) -> np.ndarray:
         if str(sel.source_result_id) != result_id:
             raise ProtocolError(-32000, 'result.identity_mismatch', f'{label} identity disagrees with header.', job_id=job_id)
-        if sel.unit != expected_unit or sel.association != 'cell' or list(sel.axes) != axis_order or list(sel.shape) != cell_shape:
+        if sel.name != label or sel.unit != expected_unit or sel.association != 'cell' or list(sel.axes) != axis_order or list(sel.shape) != cell_shape:
             raise ProtocolError(-32000, 'result.invalid', f'{label} layout disagrees with header.', job_id=job_id)
         if (sel.grid.get('length_unit') != 'm'
                 or list(sel.grid.get('axis_order', ())) != axis_order
@@ -447,6 +463,11 @@ def export_surface_mesh(
 
     L_mm = _check_selection(L_sel, 'm', 'L_field_m') * 1e3
     t_mm = _check_selection(t_sel, 'm', 't_field_m') * 1e3
+    if not (np.isfinite(L_mm).all() and np.isfinite(t_mm).all()
+            and bool(np.all(L_mm > 0.0)) and bool(np.all(t_mm > 0.0))
+            and bool(np.all(2.0 * t_mm < L_mm))):
+        raise ProtocolError(-32000, 'result.invalid',
+                            'Saved L_field_m and t_field_m must satisfy 0 < 2*t < L on every cell.', job_id=job_id)
 
     try:
         field_sel = load_result_field(result_path, field)
@@ -471,8 +492,8 @@ def export_surface_mesh(
 
     if mesh.vertex_count > 0:
         sampled = trilinear_sample_cell_field(field_values, centers_m, mesh.positions)
-        if not np.isfinite(sampled).all():
-            raise ProtocolError(-32000, 'result.invalid', f'Sampled {field} values contain non-finite entries.', job_id=job_id, field=field)
+        if not np.isfinite(sampled).all() or float(np.max(np.abs(sampled))) > _F32_MAX:
+            raise ProtocolError(-32000, 'result.invalid', f'Sampled {field} values contain non-finite float32 entries.', job_id=job_id, field=field)
         scalars_f32 = np.ascontiguousarray(sampled, dtype='<f4')
     else:
         scalars_f32 = None
