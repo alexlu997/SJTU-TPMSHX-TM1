@@ -94,6 +94,13 @@ def preflight(config):
     return {name: [dict(code=None, message=text, details={}) for text in getattr(report, name)]
             for name in ('errors', 'warnings', 'info')}
 
+def preview_grid(config):
+    from tm1.preprocess.grid_preview import preview_grid_config
+    try:
+        return preview_grid_config(config)
+    except ValueError as exc:
+        raise ProtocolError(-32000, 'input.invalid', str(exc), field='config') from exc
+
 def warm_geometry():
     from tm1.data_types.compute_config import GeometryConfig
     from tm1.physical_models.df_surrogate.predict import predict_K_cF

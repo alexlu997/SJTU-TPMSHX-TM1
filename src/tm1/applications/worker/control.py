@@ -15,7 +15,7 @@ from tm1.applications.protocol.catalog import Catalog
 from tm1.applications.protocol.envelope import FROM_CHILD, private_notifications, request
 from tm1.applications.protocol.framing import ProtocolError, decode_json, encode, error_reply, read_frames
 
-def hello(catalog, args, client, protocols):
+def hello(catalog, args, client, protocols, *, exchange=None):
     from tm1.cpp_interface import extensions
     from tm1.run_control.module_ports import RunControl, resolve_control
 
@@ -30,7 +30,8 @@ def hello(catalog, args, client, protocols):
     preparation = extension('preparation')
     libraries = [extension('geometry'), solver, preparation, extension('result')]
     return dict(protocol=VERSION, package_version=__version__, operations=catalog.operations,
-                routes=catalog.routes, native_libraries=libraries)
+                routes=catalog.routes, native_libraries=libraries,
+                field_exchange_session=exchange.session_token if exchange is not None else None)
 
 def _read(reader, catalog, events):
     status, final_frame = 1, None
@@ -78,14 +79,22 @@ def _reply_frame(identifier, message):
         return encode(ProtocolError(-32603, 'internal.error', str(exc),
                                     exception=type(exc).__name__, notes=[]).reply(identifier))
 
-def _queries(catalog, args, queries, events):
+def _queries(catalog, args, queries, events, exchange=None):
     from .query import warm_geometry
     while item := queries.get():
         identifier, method, params = item
         try:
             handler = catalog.handler(method)
             if method == 'protocol.hello':
-                result = handler(catalog, args, **params)
+                result = handler(catalog, args, exchange=exchange, **params)
+            elif method == 'result.export_field_block':
+                if exchange is None:
+                    raise ProtocolError(-32000, 'block.unavailable', 'Field exchange session is not enabled.')
+                result = exchange.export_job(**params)
+            elif method == 'result.release_block':
+                if exchange is None:
+                    raise ProtocolError(-32000, 'block.unavailable', 'Field exchange session is not enabled.')
+                result = exchange.release(**params)
             else:
                 result = handler(**params)
             message = dict(jsonrpc='2.0', id=identifier, result=result)
@@ -185,8 +194,10 @@ def _wait_child(job_id, child, incoming):
 class Service:
     def __init__(self, args, catalog, incoming, writer):
         from tm1.run_control.module_ports import RunControl, resolve_control
+        from .field_exchange import FieldExchange
         from .job_store import JobStore
         self.store = JobStore(args.job_store)
+        self.exchange = FieldExchange()
         self.catalog = catalog
         self.incoming = incoming
         self.writer = writer
@@ -377,7 +388,9 @@ def serve(reader, writer, args):
     events, queries = Queue(), Queue()
     service = Service(args, catalog, events, writer)
     Thread(target=_read, args=(reader, catalog, events), name='client-reader', daemon=True).start()
-    Thread(target=_queries, args=(catalog, args, queries, events), name='query', daemon=True).start()
+    query_thread = Thread(target=_queries, args=(catalog, args, queries, events, service.exchange),
+                          name='query', daemon=True)
+    query_thread.start()
     try:
         while not service.closing or service.children or service.store.recovering:
             service.tick()
@@ -403,6 +416,23 @@ def serve(reader, writer, args):
                 service.client(value)
             elif not service.closing:
                 identifier, method, params = value
+                if method == 'result.export_field_block':
+                    try:
+                        job_id = params['job_id']
+                        expected = params.get('expected_result_id')
+                        if not isinstance(job_id, str) or not job_id:
+                            raise ProtocolError(-32602, 'protocol.invalid_arguments',
+                                                'params.job_id: nonempty string required', path='params.job_id')
+                        if expected is not None and (not isinstance(expected, str) or not expected):
+                            raise ProtocolError(-32602, 'protocol.invalid_arguments',
+                                                'params.expected_result_id: nonempty string required',
+                                                path='params.expected_result_id')
+                        snapshot = service.store.get(job_id).snapshot()
+                    except Exception as error:
+                        service.client(_reply_frame(identifier, _exception_reply(identifier, error)))
+                        continue
+                    queries.put((identifier, method, dict(job_snapshot=snapshot, expected_result_id=expected)))
+                    continue
                 if not method.startswith('job.'):
                     queries.put(value)
                     continue
@@ -415,3 +445,5 @@ def serve(reader, writer, args):
         return service.final_status
     finally:
         queries.put(None)
+        query_thread.join(timeout=10)
+        service.exchange.close()

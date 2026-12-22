@@ -1,10 +1,14 @@
 import asyncio
+from collections import deque
 from contextlib import suppress
 from uuid import uuid4
 
 from tm1.applications.protocol import VERSION
-from tm1.applications.protocol.envelope import reply
+from tm1.applications.protocol.catalog import Catalog
+from tm1.applications.protocol.envelope import notification, reply
 from tm1.applications.protocol.framing import FrameDecoder, ProtocolError, encode
+
+_CLIENT_NOTIFICATIONS = {'job.event'}
 
 class WorkerError(Exception):
 
@@ -13,19 +17,22 @@ class WorkerError(Exception):
         self.diagnostic = diagnostic
 
 class WorkerClient:
-    def __init__(self, process):
+    def __init__(self, process, *, on_event=None, max_events=256):
         self.process = process
         self.pending = {}
         self.failure = None
+        self.on_event = on_event
+        self.events = deque(maxlen=max_events)
+        self._catalog = Catalog()
         self.reader = asyncio.create_task(self._receive())
 
     @classmethod
-    async def start(cls, command, *, cwd, env, log):
+    async def start(cls, command, *, cwd, env, log, on_event=None, max_events=256):
         with log.open('ab') as stderr:
             process = await asyncio.create_subprocess_exec(
                 *command, cwd=cwd, env=env, stdin=asyncio.subprocess.PIPE,
                 stdout=asyncio.subprocess.PIPE, stderr=stderr)
-        return cls(process)
+        return cls(process, on_event=on_event, max_events=max_events)
 
     async def hello(self):
         return await self.call('protocol.hello', {'client': 'mcp', 'protocols': [VERSION]}, timeout=60)
@@ -58,6 +65,12 @@ class WorkerClient:
         try:
             while chunk := await self.process.stdout.read(65536):
                 for message in decoder.feed(chunk):
+                    if isinstance(message, dict) and 'id' not in message and 'method' in message:
+                        method, params = notification(message, _CLIENT_NOTIFICATIONS, self._catalog)
+                        self.events.append((method, params))
+                        if self.on_event is not None:
+                            self.on_event(method, params)
+                        continue
                     identifier, failed, value = reply(message)
                     waiting = self.pending.get(identifier)
                     if waiting is None or waiting.done():
