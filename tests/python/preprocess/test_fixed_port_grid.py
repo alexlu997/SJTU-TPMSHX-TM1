@@ -35,10 +35,11 @@ def test_only_explicit_input_selects_the_grid():
     for refine in (False, True):
         cfg.flags.port_wall_refine = refine
         assert cfg.to_dict()['flags'] == dict(port_wall_refine=refine, variable_rho_cp=True, temp_unit='K')
-        assert len(packed()) == 13 and packed()[3] is refine
+        base = packed()
+        assert 'fixed_port_x_cells' not in base and base['port_wall_refine'] is refine
     cfg.flags.port_wall_refine = False
     cfg.flags.fixed_port_x_cells = (2, 3, 5, 3, 2)
-    assert packed()[13] == cfg.flags.fixed_port_x_cells
+    assert packed()['fixed_port_x_cells'] == cfg.flags.fixed_port_x_cells
     assert ComputeConfig.from_dict(json.loads(json.dumps(cfg.to_dict()))) == cfg
     cfg.flags.port_wall_refine = True
     with pytest.raises(ValueError, match='port_wall_refine'):

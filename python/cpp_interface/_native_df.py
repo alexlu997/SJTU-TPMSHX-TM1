@@ -20,8 +20,8 @@ def _raise_status(status, message, cause=0):
     if cause: raise {1: ZeroDivisionError, 3: ValueError, 4: TypeError}[cause](text)
     if text == "Weights sum to zero, can't be normalized": raise ZeroDivisionError(text)
     raise RuntimeError(text)
-def _call(name, *arguments):
-    status, message, result = getattr(_module(), f'df_{name}')(*arguments)
+def _call(fn, *arguments):
+    status, message, result = fn(*arguments)
     _raise_status(status, message)
     return result
 def _pressure_failure(status, message, failure):
@@ -41,7 +41,7 @@ def _matching_fields(a, b, msg, *, ndim=None):
 def fixed(topology, lengths, walls):
     lengths, _, l_flat, t_flat = _matching_fields(lengths, walls, 'fixed DF fields must have matching extents')
     k, f = np.empty(lengths.shape, dtype=np.float64), np.empty(lengths.shape, dtype=np.float64)
-    _call('fixed', TOPOLOGY_CODES[topology], l_flat, t_flat, k, f)
+    _call(_module().df_fixed, TOPOLOGY_CODES[topology], l_flat, t_flat, k, f)
     return k, f
 def _pack_pressure_args(topology, length, wall, *values, compressible=False, strict=False):
     reject_boolean(length); reject_boolean(wall)
@@ -60,10 +60,12 @@ def _finish_pressure_call(native_fn, arguments, packed, *, compressible=False, s
     return (result, outlet_squared, no_pos) if compressible else result
 def pressure(topology, length, wall, *values, compressible=False, strict=False):
     args, packed = _pack_pressure_args(topology, length, wall, *values, compressible=compressible, strict=strict)
-    fn = getattr(_module(), 'df_compressible' if compressible else 'df_incompressible')
+    m = _module()
+    fn = m.df_compressible if compressible else m.df_incompressible
     return _finish_pressure_call(fn, args, packed, compressible=compressible, strict=strict)
 def pressure_caller(*, compressible=False):
-    native_fn = getattr(_module(), 'df_compressible' if compressible else 'df_incompressible')
+    m = _module()
+    native_fn = m.df_compressible if compressible else m.df_incompressible
     def _bound_pressure(topology, length, wall, *values, strict=False):
         args, packed = _pack_pressure_args(topology, length, wall, *values, compressible=compressible, strict=strict)
         return _finish_pressure_call(native_fn, args, packed, compressible=compressible, strict=strict)
@@ -77,7 +79,7 @@ def pressure_gradient(rho, mu, u, permeability, inertial):
 def gyroid_air_hx_sf(lengths, walls):
     lengths, _, l_flat, t_flat = _matching_fields(lengths, walls, 'Gyroid air HX scale fields must have matching extents')
     output = np.empty(lengths.shape, dtype=np.float64)
-    _call('gyroid_air_hx_sf', l_flat, t_flat, output)
+    _call(_module().df_gyroid_air_hx_sf, l_flat, t_flat, output)
     return output[()] if lengths.shape == () else output
 def experiment_scope(topology, fluids, geometry_mode, cell, wall, symmetric, domain):
     code = geometry_topology(topology)
@@ -98,10 +100,10 @@ def selection(topology, fluid, lengths, walls, velocity=None, *, transfer=False,
         raise ValueError('HX trend extrapolation is limited to Gyroid air/water')
     if fluid not in ('air', 'water', 'sco2'): raise ValueError(f'no approved experiment calibration for fluid {fluid!r}')
     args = [TOPOLOGY_CODES[topology], ('air', 'water', 'sco2').index(fluid), bool(transfer), _array(lengths), _array(walls)]
-    try: raw = _call('correction_select', *args, None, False, hx_design)
+    try: raw = _call(_module().df_correction_select, *args, None, False, hx_design)
     except ValueError as failure:
         if not str(failure).endswith(' HX experiment calibration requires inlet velocity') or velocity is None: raise
-        try: raw = _call('correction_select', *args, _array(velocity), True, hx_design)
+        try: raw = _call(_module().df_correction_select, *args, _array(velocity), True, hx_design)
         except ValueError as invalid:
             if str(invalid) != 'HX velocity outside application window': raise
             from tm1.model_configs.model_parameters import load_preparation_df_parameters
@@ -116,21 +118,21 @@ def scales(topology, selected, lengths, walls, velocity=None):
     else: shape = np.broadcast(np.asarray(lengths, dtype=float), np.asarray(walls, dtype=float)).shape
     l_flat, t_flat = (_array(np.broadcast_to(v, shape)) for v in (lengths, walls))
     k, f = np.empty(shape, dtype=np.float64), np.empty(shape, dtype=np.float64)
-    _call('correction_scales', TOPOLOGY_CODES[topology], tuple(selected), l_flat, t_flat, k, f)
+    _call(_module().df_correction_scales, TOPOLOGY_CODES[topology], tuple(selected), l_flat, t_flat, k, f)
     return k, f[()] if not selected.branch and shape == () else f
 def apply_scale(base, scale, *, prepared=False):
     reject_boolean(base); reject_boolean(scale)
     base, scale = np.broadcast_arrays(np.asarray(base, dtype=float), np.asarray(scale, dtype=float))
     output = np.empty(base.shape, dtype=np.float64)
-    _call('apply_scale', _array(base), _array(scale), bool(prepared), output)
+    _call(_module().df_apply_scale, _array(base), _array(scale), bool(prepared), output)
     return output
 def summary(value):
     reject_boolean(value)
     value = np.asarray(value, dtype=float)
-    lo, hi, is_scalar = _call('summarize', _array(value), bool(value.ndim == 0 or value.size == 1))
+    lo, hi, is_scalar = _call(_module().df_summarize, _array(value), bool(value.ndim == 0 or value.size == 1))
     return lo if is_scalar else {'min': lo, 'max': hi}
 def co2_factors():
-    k, f = _call('co2_factors')
+    k, f = _call(_module().df_co2_factors)
     return float(k), float(f)
 def _pack_quick_side_selection_args(topology, fluid, cell_mm, wall_mm):
     return (geometry_topology(topology), _fluid_code(fluid),
@@ -159,13 +161,13 @@ def project_rows(lengths, walls, target_count, direction, widths=None, source_gr
     dx, dy = (_array([] if w is None else w) for w in (dx0, dy0))
     n_target = count(target_count, name='target_count')
     lr, tr, indices = np.empty(n_target, dtype=np.float64), np.empty(n_target, dtype=np.float64), np.empty(n_target, dtype=np.int64)
-    _call('project_rows', *l0.shape, _array(l0), _array(t0), _column_major(l0), _column_major(t0),
+    _call(_module().df_project_rows, *l0.shape, _array(l0), _array(t0), _column_major(l0), _column_major(t0),
           count(direction, name='direction'), n_target, dx, dy, _array([] if widths is None else widths), lr, tr, indices)
     return lr, tr, indices
 def row_means(permeability, inertial):
     p, i, k_flat, f_flat = _matching_fields(permeability, inertial, 'DF row means require matching two-dimensional fields', ndim=2)
     kr, fr = np.empty(p.shape[1], dtype=np.float64), np.empty(p.shape[1], dtype=np.float64)
-    _call('row_means', *p.shape, k_flat, f_flat, _column_major(p), _column_major(i), kr, fr)
+    _call(_module().df_row_means, *p.shape, k_flat, f_flat, _column_major(p), _column_major(i), kr, fr)
     return kr, fr
 _UNPATCHED_PRESSURE = pressure
 _UNPATCHED_QUICK_SIDE_SELECTION = quick_side_selection

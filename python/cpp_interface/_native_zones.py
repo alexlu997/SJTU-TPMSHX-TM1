@@ -9,7 +9,8 @@ def assign(kind, nx, ny, rows, *, axis=1, domain=1., dx=None, dy=None):
         raise ValueError('zone bounds must have four values per row')
     bounds = [tuple(geometry._scalar(value) for value in row) for row in rows]
     output = np.empty((nx, ny), dtype=np.int32)
-    geometry._call('zone_ids', count(kind, name='kind'), nx, ny, count(axis, name='axis'),
-                   geometry._scalar(domain), bounds, None if dx is None else geometry._array(dx),
+    geometry._call('zone_ids', geometry._module().zone_ids, count(kind, name='kind'), nx, ny,
+                   count(axis, name='axis'), geometry._scalar(domain), bounds,
+                   None if dx is None else geometry._array(dx),
                    None if dy is None else geometry._array(dy), output)
     return output

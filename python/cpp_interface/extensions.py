@@ -10,16 +10,21 @@ import platform
 import sys
 import threading
 from types import ModuleType
+from typing import TYPE_CHECKING, Generic, Literal, TypeVar, overload
 
 from tm1.run_control.provenance import PUBLISHED_LIBRARY_DIR
 
-_VERSIONS = {'result': 3, 'geometry': 3, 'preparation': 3, 'solver': 2}
+if TYPE_CHECKING:
+    from . import _tm1_geometry, _tm1_preparation, _tm1_result, _tm1_solver
+
+_ModT = TypeVar('_ModT', bound=ModuleType)
+_VERSIONS = {'result': 3, 'geometry': 3, 'preparation': 4, 'solver': 2}
 _LOCK = threading.Lock()
 _Identity = tuple[int, int, int, int]
 
 @dataclass
-class Loaded:
-    module: ModuleType
+class Loaded(Generic[_ModT]):
+    module: _ModT
     path: Path
     sha256: str
     published: dict | None
@@ -69,7 +74,18 @@ def _record(stage: str, path: Path, digest: str) -> dict | None:
         return None
     return record if isinstance(record, dict) and record.get('sha256') == digest else None
 
-def load(stage: str, path: str | Path | None = None) -> Loaded:
+@overload
+def load(stage: Literal['geometry'], path: str | Path | None = None) -> Loaded[_tm1_geometry]: ...
+@overload
+def load(stage: Literal['preparation'], path: str | Path | None = None) -> Loaded[_tm1_preparation]: ...
+@overload
+def load(stage: Literal['result'], path: str | Path | None = None) -> Loaded[_tm1_result]: ...
+@overload
+def load(stage: Literal['solver'], path: str | Path | None = None) -> Loaded[_tm1_solver]: ...
+@overload
+def load(stage: str, path: str | Path | None = None) -> Loaded[ModuleType]: ...
+
+def load(stage: str, path: str | Path | None = None) -> Loaded[ModuleType]:
     version = _VERSIONS[stage]
     with _LOCK:
         if stage in _changed:
