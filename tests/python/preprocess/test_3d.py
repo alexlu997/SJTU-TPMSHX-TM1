@@ -14,7 +14,9 @@ case = prepare_case(config, case_id='3d')
 assert case.design_fields['eps_arr'].shape == (6, 5, 4)
 assert case.design_fields['K_m2'].shape == (6, 5, 4)
 assert case.parameters['prepared']['openings']['A']['inlet'].shape == (5, 4)
-np.testing.assert_allclose(case.grid['z_edges'][-1], .03)
+for axis, n, length in zip('xyz', (6, 5, 4), (config.geometry.L_dom_m, config.geometry.H_dom_m, .03)):
+    np.testing.assert_array_equal(case.grid['d' + axis], np.full(n, length / n))
+    np.testing.assert_allclose(case.grid[axis + '_edges'][-1], length)
 for prefix in ('tm1.solvers', 'tm1.pipelines', 'numba', 'PySide6'):
     assert not any(name == prefix or name.startswith(prefix + '.') for name in sys.modules), prefix
 '''], capture_output=True, text=True, timeout=120)

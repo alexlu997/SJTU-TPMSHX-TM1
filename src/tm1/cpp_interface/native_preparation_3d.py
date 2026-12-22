@@ -68,7 +68,6 @@ def pack_input(config, targets, inlet_speed, max_cells):
             errors['count' + str(axis)] = problem
             counts.append(2)
     bounded_max = min(max(max_cells, 0), _SIZE_T_MAX)
-    refine = bool(config.flags.port_wall_refine)
     topology = TOPOLOGY_CODES.get(geometry.tpms, 0)
     cell_length = _real(geometry.L_cell_mm, 'geometry.L_cell_mm')
     wall_thickness = _real(geometry.t_wall_mm, 'geometry.t_wall_mm')
@@ -94,7 +93,6 @@ def pack_input(config, targets, inlet_speed, max_cells):
         'lengths': lengths,
         'counts': tuple(counts),
         'max_cells': bounded_max,
-        'port_wall_refine': refine,
         'topology': topology,
         'L_cell_mm': cell_length,
         't_wall_mm': wall_thickness,

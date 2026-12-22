@@ -235,27 +235,14 @@ void physical_grid_3d(PreparedCase3D& output,Records& records) {
     const g::Values lengths(input.lengths.begin(),input.lengths.end());
     const std::vector<g::Port> ports{output.input.sides[0].port,output.input.sides[1].port};
     if (input.fixed_port_x_cells) {
-        if (input.port_wall_refine)
-            throw std::invalid_argument("fixed_port_x_cells excludes port_wall_refine");
         for (std::uint32_t stage=17;stage<=19;++stage) host_3d(records,stage);
         host_3d(records,14);
         output.widths=g::fixed_port_grid(lengths,input.counts,ports,*input.fixed_port_x_cells,input.max_cells);
         return;
     }
     for (std::size_t axis=0;axis<3;++axis) {
-        if (!input.port_wall_refine) {
-            host_3d(records,17+static_cast<std::uint32_t>(axis));
-            output.widths[axis]=g::uniform(input.counts[axis],lengths[axis]);
-        } else {
-            const auto knots=unique(g::port_edges(lengths,ports,axis));
-            g::Values outer{0.};outer.insert(outer.end(),knots.begin(),knots.end());outer.push_back(lengths[axis]);
-            const auto keep=g::aligned_filter(lengths[axis],knots);
-            g::Values bulk{0.,lengths[axis]};
-            for (std::size_t i=0;i<knots.size();++i) if (keep[i]) bulk.push_back(knots[i]);
-            std::size_t minimum=0;
-            host_3d(records,17+static_cast<std::uint32_t>(axis));
-            output.widths[axis]=g::port_wall_axis(3,input.counts[axis],outer,unique(std::move(bulk)),minimum,axis);
-        }
+        host_3d(records,17+static_cast<std::uint32_t>(axis));
+        output.widths[axis]=g::uniform(input.counts[axis],lengths[axis]);
     }
     const auto cells=count(count(output.widths[0].size(),output.widths[1].size()),output.widths[2].size());
     host_3d(records,14);

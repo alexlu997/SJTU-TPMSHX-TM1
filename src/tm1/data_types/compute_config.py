@@ -46,6 +46,13 @@ def validate_simple_velocity_relaxation(value):
         raise ValueError('simple_velocity_relaxation must be in (0, 1]')
 
 
+def reject_removed_grid_options(settings, *, prefix=''):
+    retired = [prefix + key for key in ('port_wall_refine', 'wall_refine_3d') if key in settings]
+    if retired:
+        raise ValueError("Wall refinement was removed. Remove these obsolete fields from the source configuration "
+                         f"and prepare the case again: {', '.join(retired)}.")
+
+
 def reject_retired_research_options(config):
     outer = sorted(k for k in config if k in ('outer_anderson', 'outer_anderson_m', 'outer_anderson_trust', 'outer_anderson_patience'))
     if outer:
@@ -237,7 +244,6 @@ class ExtrapPolicy:
 
 @dataclass(slots=True)
 class FeatureFlags:
-    port_wall_refine: bool = False
     variable_rho_cp: bool = True
     temp_unit: Literal['K', 'C'] = 'K'
     fixed_port_x_cells: tuple[int, ...] | None = None
@@ -247,9 +253,9 @@ class FeatureFlags:
     graded_lt_sensitivity_study: bool = False
 
 
-def validate_fixed_port_grid(cells, *, nx, is_3d, port_wall_refine):
-    if not is_3d or port_wall_refine:
-        raise ValueError('fixed_port_x_cells requires 3D without port_wall_refine')
+def validate_fixed_port_grid(cells, *, nx, is_3d):
+    if not is_3d:
+        raise ValueError('fixed_port_x_cells requires 3D')
     if not isinstance(cells, (list, tuple)) or len(cells) != 5 or any(type(n) is not int or n < 2 for n in cells) or sum(cells) != nx:
         raise ValueError('fixed_port_x_cells requires five integers >= 2 that sum to Nx')
 
@@ -478,7 +484,7 @@ def _validate_static_settings(values, is_3d, *, _native_preparation=False, port_
         raise ValueError('ComputeConfig.solver.require_enthalpy_update_on_temperature must be boolean')
     for name, v in (
         ('zones.enabled', zones.enabled), ('extrap.allow', extrap.allow),
-        ('flags.port_wall_refine', flags.port_wall_refine), ('flags.variable_rho_cp', flags.variable_rho_cp),
+        ('flags.variable_rho_cp', flags.variable_rho_cp),
         ('flags.per_cell_hx_transfer', flags.per_cell_hx_transfer), ('flags.graded_t_study', flags.graded_t_study),
         ('flags.graded_l_study', flags.graded_l_study), ('flags.graded_lt_sensitivity_study', flags.graded_lt_sensitivity_study),
     ):
@@ -491,7 +497,7 @@ def _validate_static_settings(values, is_3d, *, _native_preparation=False, port_
         if v is None and name not in ('max_iter_simple', 'max_outer_ltne'):
             raise ValueError(f'ComputeConfig.solver.{name}={v!r} must be an integer')
     if flags.fixed_port_x_cells is not None:
-        validate_fixed_port_grid(flags.fixed_port_x_cells, nx=solver.Nx, is_3d=is_3d(), port_wall_refine=flags.port_wall_refine)
+        validate_fixed_port_grid(flags.fixed_port_x_cells, nx=solver.Nx, is_3d=is_3d())
     zones.validate()
     if zones.enabled and zones.axis in ('x', 'y', 'grid'):
         src = zones.grid if zones.axis == 'grid' else zones.config
@@ -665,14 +671,9 @@ def _decode_canonical_settings(cls, data, *, prepared_grid):
         warnings.warn(f"solver config keys {dropped} are retired and were ignored; F2 uses mom_tol, mass_local_tol and mass_global_tol. Full-compute and multi-condition solve budgets use 'solver'.", stacklevel=3)
     fl_d = dict(data.get('flags', {}) or {})
     reject_retired_research_options(fl_d)
+    reject_removed_grid_options(fl_d, prefix='flags.')
     if isinstance(fl_d.get('fixed_port_x_cells'), list):
         fl_d['fixed_port_x_cells'] = tuple(fl_d['fixed_port_x_cells'])
-    if 'wall_refine_3d' in fl_d:
-        retired = fl_d.pop('wall_refine_3d')
-        if type(retired) is not bool:
-            raise ValueError('flags.wall_refine_3d must be boolean')
-        if retired and not prepared_grid:
-            raise ValueError('wall_refine_3d is retired. Select port_wall_refine with total grid counts.')
     return dict(
         fluid_A=FluidConfig(**(data.get('fluid_A') or {})),
         fluid_B=FluidConfig(**(data.get('fluid_B') or {})),

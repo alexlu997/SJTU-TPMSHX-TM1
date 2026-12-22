@@ -146,9 +146,6 @@ def resume_multi_condition_optimization(checkpoint_file, *, output_dir, control=
     _require(source.name == 'optimization.json', 'select optimization.json to continue a search')
     dest = _outside_saved_search(source.parent, output_dir, 'the recovery directory must be outside the saved search')
     record, frozen = json.loads(source.read_text(encoding='utf-8')), _fixed_input(source.with_name('optimization-input.json'))
-    for saved in (record, frozen):
-        for row in saved['conditions']:
-            if row['config']['flags'].get('wall_refine_3d') is False: del row['config']['flags']['wall_refine_3d']
     return _run_multi_condition_optimization(_saved_conditions(frozen), output_dir=dest, control=control, workers=workers, on_update=on_update,
         pause_check=pause_check, on_output_created=on_output_created, resume_from=(source.parent, record, frozen), **_frozen_run_kwargs(frozen))
 

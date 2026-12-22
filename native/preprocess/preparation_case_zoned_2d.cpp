@@ -395,7 +395,7 @@ PreparedZonedCase2D finish_zoned_case(const ZonedInput2D& request,SpatialPrefix 
     if (retained) prepared.grid=std::move(retained->prepared.grid);
     else {
         if (callbacks.validate_grid) callbacks.validate_grid(callbacks.context);
-        prepared.grid=physical_grid(input.grid,inlets,true);record_grid(input,prepared.grid,records);
+        prepared.grid=physical_grid(input.grid,inlets);
     }
     if (request.sigmoid) sigmoid_fields(output,request,prepared.grid,true,records,cache,retained);
     else zoned_fields(output,request,prepared.grid,true,cache,records,retained);
@@ -479,7 +479,7 @@ SpatialPrefix spatial_inlet_prefix(const ZonedInput2D& request,
     check_co2_chi(input,options);
     prepared.uniform_geometry=cache.material(input,options);
     if (callbacks.validate_grid) callbacks.validate_grid(callbacks.context);
-    prepared.grid=physical_grid(input.grid,inlets,true);record_grid(input,prepared.grid,records);
+    prepared.grid=physical_grid(input.grid,inlets);
     if (input.offset_scope) require_spatial_air(input);
     if (callbacks.validate_host_input) callbacks.validate_host_input(callbacks.context,4,2);
     spatial_regions(prefix.output,request);

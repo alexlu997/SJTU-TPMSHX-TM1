@@ -164,7 +164,7 @@ def _run_verification_3d(designs, cases, args, control, *, artifact_dir=None):
         if verify_df_mode is not None:
             raise ValueError(f"cannot run 3D verification with df_mode={verify_df_mode!r} after Quick Design screening used effective df_mode={screening_effective!r}; screening and 3D verification must use the same drag basis")
         verify_df_mode = screening_effective
-    defaults = dict(top_k=DEFAULT_TOP_K, port_template='full_open', port_wall_refine='auto', coarse_grid=None,
+    defaults = dict(top_k=DEFAULT_TOP_K, port_template='full_open', coarse_grid=None,
                     fine_grid=None, coarse_max_cells=None, fine_max_cells=None, fine_check=True, max_fine_checks=None,
                     fine_metric_tol=FINE_METRIC_TOL, fine_dp_metric_tol=FINE_DP_METRIC_TOL, allow_low_re_corners=False,
                     max_low_re_heat_share=DEFAULT_MAX_LOW_RE_HEAT_SHARE, allow_df_speed_admission=False, allow_calibration_transfer=None)

@@ -29,9 +29,7 @@ from .report import cid
 from .sizing import Design, K_STEEL, RHO_S
 from .verify_3d import (
     DEFAULT_TOP_K,
-    _build_port_bcs,
     _design_lengths,
-    _ports_for_grid,
     _validate_df_mode_and_ports,
     _validate_grid_tuple,
     _validate_positive_int,
@@ -128,7 +126,6 @@ def resize_candidate_coarse_3d(
     *,
     port_template: str | Mapping[str, Any] = 'full_open',
     coarse_grid: tuple[int, int, int] | None = DEFAULT_COARSE_SCREEN_GRID,
-    port_wall_refine: bool | str = False,
     resize_iterations: int = 2,
     fixed_height: float | None = None,
     max_span_m: float | None = None,
@@ -158,26 +155,21 @@ def resize_candidate_coarse_3d(
     for step in range(n_iter + 1):
         control.check_cancelled()
         lengths = _design_lengths(current)
-        ports = _ports_for_grid(*_build_port_bcs(current.arrangement, *lengths, template))
         d_h = float(tpms_geometry(current.topo, current.l, current.t, k_s)['D_h'])
         grid_plan = select_verification_grids(
             *lengths,
             d_h,
-            ports,
             port_template_kind=template['kind'],
-            port_wall_refine=port_wall_refine,
             coarse_grid=checked_grid,
             require_fine=False,
         )
         grid = grid_plan['coarse_grid']
-        use_pwr = bool(grid_plan['port_wall_refine'])
         conditions = [
             evaluate_3d_condition(
                 current,
                 case,
                 grid=grid,
                 port_template=template,
-                port_wall_refine=use_pwr,
                 k_s=k_s,
                 df_mode=df_mode,
                 allow_low_re_corners=allow_low_re_corners,
@@ -246,7 +238,6 @@ def multi_fidelity_design(
     top_k: int = DEFAULT_TOP_K,
     coarse_grid: tuple[int, int, int] | None = DEFAULT_COARSE_SCREEN_GRID,
     fine_grid: tuple[int, int, int] | None = None,
-    port_wall_refine: bool | str = False,
     resize_iterations: int = 2,
     fine_check: bool = True,
     max_fine_checks: int | None = None,
@@ -307,7 +298,6 @@ def multi_fidelity_design(
             cases,
             port_template=template,
             coarse_grid=coarse_grid,
-            port_wall_refine=port_wall_refine,
             resize_iterations=resize_iterations,
             fixed_height=height,
             max_span_m=max_span_m,
@@ -335,7 +325,6 @@ def multi_fidelity_design(
             cases,
             top_k=len(resized_designs),
             port_template=template,
-            port_wall_refine=port_wall_refine,
             coarse_grid=coarse_grid,
             fine_grid=fine_grid,
             fine_check=True,

@@ -97,7 +97,6 @@ def mass_window(win):
     win.chk_zones.setChecked(False)
     win.optimization.conditions = None
     win.le_Nx.setText('8'); win.le_Ny.setText('6'); win.le_Nz.setText('3')
-    win.combo_grid.setCurrentIndex(win.combo_grid.findData(False))
     win.combo_df_mode.setCurrentIndex(win.combo_df_mode.findData('cfd_smooth'))
     for side in 'AB':
         getattr(win, 'combo_inlet_mode' + side).setCurrentIndex(0)

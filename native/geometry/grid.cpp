@@ -1,20 +1,15 @@
 #include "tpmshx/grid.hpp"
 #include "tpmshx/ports.hpp"
 #include "tpmshx/finite_volume.hpp"
-#include "../numerics/contiguous_sum.hpp"
 #include <algorithm>
 #include <cmath>
 #include <limits>
-#include <sstream>
 #include <string>
 #include <stdexcept>
 #include <utility>
 
 namespace tpmshx::grid {
 namespace {
-double numpy_sum(const Values& values) {
-    return 0.+tpmshx::detail::contiguous_sum({values.data(),values.size()});
-}
 Values cumulative(const Values& values) {
     Values edges(values.size()+1,0.);
     for (std::size_t i=0;i<values.size();++i) edges[i+1]=edges[i]+values[i];
@@ -168,35 +163,6 @@ Values fixed_port_x(const Values& lengths,const std::vector<Port>& ports,
     }
     return widths;
 }
-
-Values graded_axis(double length,std::size_t count,std::size_t axis) {
-    // Scale the Shanghai wall profile with the domain. Keep the layer fractions fixed.
-    constexpr double span=.042;
-    constexpr std::size_t depth=18;
-    const auto n=axis==2?std::max(depth,count):count;
-    std::size_t minimum=0;
-    auto widths=port_wall_axis(3,n,{0.,span},{0.,span},minimum,axis);
-    if (count==depth/2) {
-        for (std::size_t i=0;i<count;++i) widths[i]=widths[2*i]+widths[2*i+1];
-        widths.resize(count);
-    } else if (count<n) {
-        // Interpolate the 18-cell z edges at equal steps in cell index.
-        const auto edges=cumulative(widths);
-        const double step=static_cast<double>(n)/count;
-        double previous=0.;
-        for (std::size_t i=1;i<count;++i) {
-            const double index=i*step;
-            const auto j=static_cast<std::size_t>(index);
-            const double next=edges[j]+(index-j)*(edges[j+1]-edges[j]);
-            widths[i-1]=next-previous;
-            previous=next;
-        }
-        widths.resize(count);
-        widths.back()=edges.back()-previous;
-    }
-    for (auto& h:widths) h*=length/span;
-    return widths;
-}
 }  // namespace
 
 std::array<Values,3> fixed_port_grid(const Values& lengths,const std::array<std::size_t,3>& counts,
@@ -209,86 +175,14 @@ std::array<Values,3> fixed_port_grid(const Values& lengths,const std::array<std:
         if (!n || n>max_cells) throw std::invalid_argument("Invalid fixed grid count or exceeded 3D cell cap");
         max_cells/=n;
     }
-    if (counts[2]<9) throw std::invalid_argument("The fixed port grid needs at least 9 z cells");
     return {fixed_port_x(lengths,ports,counts[0],x_cells),
-            graded_axis(lengths[1],counts[1],1),graded_axis(lengths[2],counts[2],2)};
+            uniform(counts[1],lengths[1]),uniform(counts[2],lengths[2])};
 }
 
-Values wall(double width,std::size_t bulk,std::size_t layers,double first,double growth) {
-    Values refined;refined.reserve(layers);
-    for (std::size_t i=0;i<layers;++i) refined.push_back(first*std::pow(growth,static_cast<double>(i)));
-    const double total=2.*numpy_sum(refined);
-    const double bulk_width=width-total;
-    if (bulk_width<=0.) {
-        std::ostringstream message;message.setf(std::ios::fixed);message.precision(3);
-        message<<"build_wall_refined_1d: refinement "<<total*1000.
-               <<"mm exceeds domain width "<<width*1000.
-               <<"mm. Reduce n_refine or first_cell.";
-        throw std::invalid_argument(message.str());
-    }
-    Values result=refined;
-    result.insert(result.end(),bulk,bulk_width/static_cast<double>(bulk));
-    result.insert(result.end(),refined.rbegin(),refined.rend());return result;
-}
-
-WallSpec wall_spec(std::size_t dimensions,std::size_t knots) {
-    if (dimensions!=2 && dimensions!=3) throw std::invalid_argument("port-wall dimensions are invalid");
-    const std::size_t layers=knots?4:(dimensions==2?8:4);
-    return {layers,2*(layers+1)*(knots+1),knots?.2e-3:(dimensions==2?.02e-3:.02e-3*(1.+1.8)),
-            knots || dimensions==2?1.8:std::pow(1.8,2.)};
-}
 Values cumulative_widths(ArrayView<const double> widths) {
     Values edges(widths.size+1,0.);
     for (std::size_t i=0;i<widths.size;++i) edges[i+1]=edges[i]+widths[i];
     return edges;
-}
-
-Values port_edges(const Values& lengths,const std::vector<Port>& ports,std::size_t axis) {
-    if (axis>=lengths.size()) throw std::invalid_argument("port axis is outside the domain");
-    Values output;
-    for (const auto& port:ports) if (port.active && static_cast<int>(axis)!=port.direction/2) {
-        std::size_t cross=0;
-        for (std::size_t i=0;i<axis;++i) cross+=static_cast<int>(i)!=port.direction/2;
-        for (std::size_t end=0;end<2;++end) {
-            const std::string label=std::string(end?"out":"in")+(cross?"_z":"");
-            const auto center_width=window(port.ends[end],cross!=0,lengths[axis],label.c_str());
-            const auto range=edges(center_width.first,center_width.second);
-            for (auto edge:{range.first,range.second})
-                if (lengths[axis]*.001<edge && edge<lengths[axis]*.999)
-                    output.push_back(edge);
-        }
-    }
-    return output;
-}
-Values port_wall_axis(std::size_t dimensions,std::size_t count,const Values& bounds,
-                      const Values& bulk_bounds,std::size_t& minimum,std::size_t axis) {
-    if (bounds.size()<2 || (dimensions!=2 && dimensions!=3)) throw std::invalid_argument("port-wall dimensions are invalid");
-    const auto segments=bounds.size()-1;
-    const auto spec=wall_spec(dimensions,bounds.size()-2);
-    const auto layers=spec.layers;minimum=spec.minimum;
-    if (count<minimum) {
-        const char name=static_cast<char>('x'+axis);std::ostringstream knots;
-        for (std::size_t i=1;i+1<bounds.size();++i) {
-            if (i>1) knots<<", ";knots<<bounds[i]*1000.;
-        }
-        throw std::invalid_argument("Port/wall grid needs at least "+std::to_string(minimum)+" cells on "+name+
-            " axis; got "+std::to_string(count)+". Interior port edges: "+(bounds.size()>2?knots.str():"none")+
-            " mm ("+std::to_string(segments)+" segments). Increase N"+name+" to at least "+std::to_string(minimum)+
-            " or check the inlet/outlet position and width on this axis.");
-    }
-    const auto bulk=aligned(count-2*layers*segments,bulk_bounds).widths;
-    const auto cumulative_edges=cumulative(bulk);double position=0.;Values output;
-    for (std::size_t i=0;i<segments;++i) {
-        const double lo=bounds[i]-1e-12,hi=bounds[i+1]-1e-12;
-        std::size_t n=0;
-        for (std::size_t j=0;j<bulk.size();++j) n+=cumulative_edges[j]>=lo && cumulative_edges[j]<hi;
-        const auto local=wall(bounds[i+1]-bounds[i],n,layers,spec.first,spec.growth);
-        for (std::size_t j=0;j+1<local.size();++j) {
-            output.push_back(local[j]);position+=local[j];
-        }
-        const double last=bounds[i+1]-position;output.push_back(last);position+=last;
-    }
-    return output;
 }
 
 Values breaks_2d(const Values& lengths,const std::vector<Port>& ports,std::size_t axis) {

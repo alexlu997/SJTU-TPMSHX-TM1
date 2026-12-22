@@ -380,10 +380,10 @@ class SingleRun(QObject):
     def _preflight_3d(self, compute_cfg):
         s = compute_cfg.solver; est = s.Nx * s.Ny * s.Nz
         if est > 100_000 and QMessageBox.question(
-            self.window, "Large 3D Grid",
-            f"Estimated cells: ~{est:,}  (≈ {est * 50 * 8 / 1e9:.1f} GB working memory)\n\n"
-            f"User grid {s.Nx}x{s.Ny}x{s.Nz}. This can take many minutes.\n\n"
-            "Mesh requirements depend on the selected scheme and port positions; review Grid preflight before reducing counts.\n\nProceed anyway?",
+            self.window, "三维网格较大",
+            f"网格：{s.Nx} × {s.Ny} × {s.Nz}，共 {est:,} 个单元。\n"
+            f"预计工作内存约 {est * 50 * 8 / 1e9:.1f} GB，计算可能需要较长时间。\n\n"
+            "减少网格数量前，请核对端口覆盖范围和流向分辨率。\n\n是否继续计算？",
             QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.No, QMessageBox.StandardButton.No,
         ) == QMessageBox.StandardButton.No:
             return False, 0, ""
@@ -424,13 +424,13 @@ class SingleRun(QObject):
             f"<h4 style='margin:8px 0 4px 0; color:{col};'>{hd}</h4><ul style='margin:0;'>"
             + "".join(f"<li style='margin:4px 0; color:{col};'>{_h.escape(s)}</li>" for s in items) + "</ul>"
             for items, col, hd in (
-                (errors, t["err"], f"{len(errors)} error{'s' if len(errors) != 1 else ''}"),
-                (warnings, t["search_hl"], f"{len(warnings)} warning{'s' if len(warnings) != 1 else ''}"),
-                (info, t["sub_fg"], "Info"),
+                (errors, t["err"], f"{len(errors)} 项错误"),
+                (warnings, t["search_hl"], f"{len(warnings)} 项警告"),
+                (info, t["sub_fg"], "网格信息"),
             ) if items
         ]
-        msg = QMessageBox(self.window); msg.setWindowTitle("Grid preflight"); msg.setTextFormat(Qt.TextFormat.RichText)
-        msg.setText(f"<h3 style='margin:0 0 8px 0;'>Grid preflight</h3><p style='margin:0 0 8px 0; color:{t['sub_fg']};'>Reviewed wall-refine fit, inlet/outlet coverage, and Richardson budget.</p>" + "".join(blocks))
+        msg = QMessageBox(self.window); msg.setWindowTitle("网格检查"); msg.setTextFormat(Qt.TextFormat.RichText)
+        msg.setText(f"<h3 style='margin:0 0 8px 0;'>网格检查</h3><p style='margin:0 0 8px 0; color:{t['sub_fg']};'>已检查网格数量、进出口覆盖范围和 Richardson 复核预算。</p>" + "".join(blocks))
         if errors:
             msg.setIcon(QMessageBox.Icon.Critical); msg.setStandardButtons(QMessageBox.StandardButton.Ok); msg.exec(); return False
         msg.setIcon(QMessageBox.Icon.Warning); msg.setStandardButtons(QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.No)

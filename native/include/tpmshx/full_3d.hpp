@@ -65,7 +65,7 @@ struct Full3DControl {
     double outer_temperature_tolerance = model_coefficients::outer_tol_K, thermal_relaxation = .7;
     bool pressure_shooting = true, variable_rho_cp = true;
     bool conservative = true, strict_mass_balance = true, force_cell_centered = true;
-    bool refined_port_energy = false, red_black_energy = false;
+    bool red_black_energy = false;
     bool sco2_local_pressure_a = false, coarse_bootstrap = false;
     std::size_t coarse_iterations = bootstrap_recursive_iterations;
     // Full execution resolves the current options; no environment lookup is

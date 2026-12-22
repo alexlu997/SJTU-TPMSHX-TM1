@@ -56,7 +56,7 @@ def _parameters(config, uniform, context):
         L_cell_m=float(geometry.L_cell_mm) * 1e-3, t_wall_m=float(geometry.t_wall_mm) * 1e-3,
         k_s=geometry.k_s_W_mK, tpms_type=geometry.tpms, eps=uniform['epsilon'], D_h=uniform['D_h'],
         delta_levelset=float(geometry.delta_levelset),
-        port_wall_refine=config.flags.port_wall_refine, variable_rho_cp=bool(config.flags.variable_rho_cp),
+        variable_rho_cp=bool(config.flags.variable_rho_cp),
         max_iter_simple=solver.max_iter_simple, simple_velocity_relaxation=solver.simple_velocity_relaxation,
         max_outer_ltne=solver.max_outer_ltne, outer_tol_K=solver.outer_tol_K,
         enthalpy_algorithm=solver.enthalpy_algorithm, enthalpy_temperature_tol_K=solver.enthalpy_temperature_tol_K,

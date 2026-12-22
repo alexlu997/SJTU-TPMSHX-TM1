@@ -66,7 +66,6 @@ def pack_input(config, targets, inlet_speed, spatial_rows):
         'H_dom_m': _real(geom.H_dom_m, 'geometry.H_dom_m'),
         'Nx': count(config.solver.Nx, name='solver.Nx'),
         'Ny': count(config.solver.Ny, name='solver.Ny'),
-        'port_wall_refine': bool(config.flags.port_wall_refine),
         'topology': topology,
         'L_cell_mm': _real(geom.L_cell_mm, 'geometry.L_cell_mm'),
         't_wall_mm': _real(geom.t_wall_mm, 'geometry.t_wall_mm'),

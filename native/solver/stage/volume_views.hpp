@@ -38,7 +38,7 @@ struct VolumeControl {
     size_t max_outer, initial_simple_iterations, warm_simple_iterations, thermal_iterations;
     double outer_temperature_tolerance, thermal_relaxation;
     uint32_t pressure_shooting, variable_rho_cp, conservative, strict_mass_balance, force_cell_centered;
-    uint32_t refined_port_energy, red_black_energy, sco2_local_pressure_a, coarse_bootstrap;
+    uint32_t red_black_energy, sco2_local_pressure_a, coarse_bootstrap;
     size_t coarse_iterations;
     uint32_t envelope_mode, has_initial_solid_temperature;
     double initial_solid_temperature;

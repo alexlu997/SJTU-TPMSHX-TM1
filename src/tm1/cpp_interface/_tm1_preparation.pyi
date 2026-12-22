@@ -1,4 +1,4 @@
-INTERFACE_VERSION: int = 4
+INTERFACE_VERSION: int = 5
 
 BUILD_ID: str
 

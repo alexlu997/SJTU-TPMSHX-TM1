@@ -174,7 +174,7 @@ struct Controls3D {
         c.outer_temperature_tolerance = number(r.outer_tol_K, tpmshx::model_coefficients::outer_tol_K);
         c.pressure_shooting = choice(r.pressure_shooting, 1); c.variable_rho_cp = choice(r.variable_rho_cp, 1);
         c.conservative = choice(r.conservative, 1); c.strict_mass_balance = choice(r.strict_mass_balance, 1);
-        c.force_cell_centered = choice(r.force_cell_centered, 1); c.refined_port_energy = choice(r.refined_port_energy, 0);
+        c.force_cell_centered = choice(r.force_cell_centered, 1);
         const auto cells = boundary::product(boundary::product(input.shape[0], input.shape[1]), input.shape[2]);
         const bool true_h = input.solve_b && (input.sides[0].fluid >= 2 || input.sides[1].fluid >= 2);
         const bool uses_coupled_model_h = !true_h;

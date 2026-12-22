@@ -41,13 +41,9 @@ _GRID_DISPATCH = {
     'fractions': lambda m: m.grid_fractions,
     'overlap': lambda m: m.grid_overlap,
     'partial': lambda m: m.grid_partial,
-    'port_edges': lambda m: m.grid_port_edges,
-    'port_wall_axis': lambda m: m.grid_port_wall_axis,
     'rectangles': lambda m: m.grid_rectangles,
     'sigmoid_centres': lambda m: m.grid_sigmoid_centres,
     'suggest': lambda m: m.grid_suggest,
-    'wall': lambda m: m.grid_wall,
-    'wall_spec': lambda m: m.grid_wall_spec,
 }
 
 def _call(name, *arguments):
@@ -72,32 +68,13 @@ def aligned(count, bounds):
     _call('aligned', count, _scalars(bounds), result)
     return result
 
-def wall(length, bulk, layers, first, growth):
-    bulk, layers = _count(bulk), _count(layers)
-    result = np.empty(bulk + 2 * layers, dtype=np.float64)
-    _call('wall', _scalar(length), bulk, layers, _scalar(first), _scalar(growth), result)
-    return result
-
-def port_edges(lengths, ports, axis):
-    return _call('port_edges', _scalars(lengths), [_port(port) for port in ports], _count(axis))
-
 def breaks_2d(lengths, ports, axis):
     return _call('breaks_2d', _scalars(lengths), [_port(port) for port in ports], _count(axis))
-
-def wall_spec(dimensions, knots):
-    return _call('wall_spec', _count(dimensions), _count(knots))
 
 def fixed_port_grid(lengths, counts, ports, x_cells, max_cells):
     widths = _call('fixed_port', _scalars(lengths), tuple(map(_count, counts)), [_port(p) for p in ports],
                    tuple(map(_count, x_cells)), _count(max_cells))
     return tuple(np.asarray(axis, dtype=np.float64) for axis in widths)
-
-def port_wall_axis(dimensions, axis, count, bounds, bulk_bounds):
-    count = _count(count)
-    result = np.empty(count, dtype=np.float64)
-    _call('port_wall_axis', _count(dimensions), _count(axis), count, _scalars(bounds), _scalars(bulk_bounds),
-          result)
-    return result
 
 def suggest(lengths, diameter, budget, minimum):
     floor = [_count(value) for value in minimum]

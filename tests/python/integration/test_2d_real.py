@@ -31,10 +31,10 @@ def test_prepared_only_b20_air_baseline(monkeypatch):
         [reference[key] for key in ('Q_total', 'dP_A', 'dP_B', 'T_out_A_K', 'T_out_B_K')],
         AIR_BASELINE_METRICS, rtol=1e-10, atol=1e-10)
     assert result.run_status['converged'] is True
-    assert result.fields['Ta'].shape == (36, 56)
-    assert result.boundary_fluxes['mass_A'][0].shape == (37, 56)
+    assert result.fields['Ta'].shape == (20, 40)
+    assert result.boundary_fluxes['mass_A'][0].shape == (21, 40)
     assert result.boundary_fluxes['model_h']['A']['h_faces_W_per_m']
-    assert result.pressure_evidence['A']['inlet_gauge_Pa'].shape == (56,)
+    assert result.pressure_evidence['A']['inlet_gauge_Pa'].shape == (40,)
     assert progress
     assert iterations and all(isinstance(label, str) for label in iterations)
     assert {side for side, _, _ in residuals} == {'A', 'B'}

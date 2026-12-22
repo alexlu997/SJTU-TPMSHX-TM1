@@ -4,6 +4,8 @@ import json
 import subprocess
 import sys
 
+import pytest
+
 from tm1.api import (
     API_VERSION,
     SCHEMA_VERSION,
@@ -68,6 +70,16 @@ def test_validate_config_accepts_valid_and_reports_invalid():
     assert res['errors']
 
 
+def test_validate_config_reports_removed_wall_refinement():
+    for name in ('port_wall_refine', 'wall_refine_3d'):
+        config = _sample_3d_config()
+        config['flags'] = {name: False}
+        result = validate_config(config)
+        assert result['valid'] is False
+        error, = result['errors']
+        assert error.startswith('ValueError:') and f'flags.{name}' in error
+
+
 def test_simulate_returns_strict_json_payload():
     out = simulate(_sample_3d_config())
     assert out['api_version'] == API_VERSION
@@ -112,6 +124,8 @@ def test_design_multi_fidelity_api_custom_ports():
         'resize_iterations': 1,
         'fine_check': False,
     }
+    with pytest.raises(ValueError, match='port_wall_refine'):
+        design_multi_fidelity(dict(req, port_wall_refine=False))
     out = design_multi_fidelity(req)
     assert out['api_version'] == API_VERSION
     assert out['l0_feasible_shortlist'] == 1

@@ -222,37 +222,14 @@ g::Port native_port(const PortInput2D& input) {
     return {input.direction,true,{{{input.inlet_center_m,input.inlet_width_m,{},{}},
         {input.outlet_center_m,input.outlet_width_m,{},{}}}}};
 }
-PhysicalGrid2D physical_grid(const GridInput2D& input,const std::array<InletInput2D,2>& sides,bool zoned) {
+PhysicalGrid2D physical_grid(const GridInput2D& input,const std::array<InletInput2D,2>& sides) {
     const g::Values lengths{input.length_m,input.height_m};
     const std::vector<g::Port> ports{native_port(sides[0].port),native_port(sides[1].port)};
-    const std::array<g::Values,2> breaks{unique(g::breaks_2d(lengths,ports,0)),unique(g::breaks_2d(lengths,ports,1))};
     PhysicalGrid2D output;
-    output.x_breaks=breaks[0];output.y_breaks=breaks[1];
-    std::array<std::vector<double>,2> widths;
-    if (input.port_wall_refine) {
-        for (std::size_t axis=0;axis<2;++axis) {
-            const auto knots=unique(g::port_edges(lengths,ports,axis));
-            g::Values outer{0.};outer.insert(outer.end(),knots.begin(),knots.end());outer.push_back(lengths[axis]);
-            std::size_t minimum=0;
-            widths[axis]=g::port_wall_axis(2,axis?input.requested_ny:input.requested_nx,outer,
-                                          bounds(lengths[axis],knots),minimum,axis);
-        }
-    } else {
-        bool refined=false;
-        if (!zoned && breaks[0].empty() && breaks[1].empty()) {
-            try {
-                widths[0]=g::wall(lengths[0],input.requested_nx,8,.02e-3,1.8);
-                widths[1]=g::wall(lengths[1],input.requested_ny,8,.02e-3,1.8);
-                refined=true;
-            } catch (const std::invalid_argument&) {
-                // Keep the existing short-domain selection of the aligned grid.
-            }
-        }
-        if (!refined) for (std::size_t axis=0;axis<2;++axis)
-            widths[axis]=g::aligned(axis?input.requested_ny:input.requested_nx,
-                                    bounds(lengths[axis],breaks[axis])).widths;
-    }
-    output.dx=std::move(widths[0]);output.dy=std::move(widths[1]);
+    output.x_breaks=unique(g::breaks_2d(lengths,ports,0));
+    output.y_breaks=unique(g::breaks_2d(lengths,ports,1));
+    output.dx=g::aligned(input.requested_nx,bounds(input.length_m,output.x_breaks)).widths;
+    output.dy=g::aligned(input.requested_ny,bounds(input.height_m,output.y_breaks)).widths;
     output.nx=output.dx.size();output.ny=output.dy.size();
     count(output.nx,output.ny);
     output.x_edges=g::cumulative_widths({output.dx.data(),output.dx.size()});
@@ -284,12 +261,6 @@ void prepare_ports(const PhysicalGrid2D& grid,PreparedSide2D& side) {
     openings=g::port_fractions(side.cross_widths,edges[4],edges[5]);
     side.outlet_geometry=std::move(openings[0]);side.outlet_profile=std::move(openings[1]);
     side.outlet_u_fraction=g::port_overlap(side.cross_widths,edges[4],edges[5],true);
-}
-
-void record_grid(const CaseInput2D& input,const PhysicalGrid2D& grid,Records& records) {
-    if (grid.nx!=input.grid.requested_nx || grid.ny!=input.grid.requested_ny)
-        records.emit({PreparationEventKind::log,logger,"[run_calculation] Wall-refined grid: "+
-            std::to_string(grid.nx)+"×"+std::to_string(grid.ny)+" cells (4-wall BL resolved)"});
 }
 
 LocalGeometry2D local_geometry(const CaseInput2D& input,const PhysicalGrid2D& grid,
@@ -368,7 +339,6 @@ PreparedCase2D prepare_case(const CaseInput2D& input,const PreparationOptions& o
         property(2,inlets[i],"unbound","unbound",records);
     if (!inlet_geometry && callbacks.validate_grid) callbacks.validate_grid(callbacks.context);
     output.grid=inlet_geometry?inlet_geometry->grid:physical_grid(input.grid,inlets);
-    if (!inlet_geometry) record_grid(input,output.grid,records);
     std::optional<LocalGeometry2D> local;
     std::vector<DfPair> local_drag;
     if (input.continuous) {
@@ -481,7 +451,6 @@ InletGeometry2D prepare_inlet_geometry(const CaseInput2D& input,
     InletGeometry2D output{};output.material=material_geometry(input,options);
     if (callbacks.validate_grid) callbacks.validate_grid(callbacks.context);
     output.grid=physical_grid(input.grid,inlets);
-    record_grid(input,output.grid,records);
     for (std::size_t i=0;i<2;++i) {output.sides[i].inlet=inlets[i];prepare_ports(output.grid,output.sides[i]);}
     if (input.continuous) output.local=local_geometry(input,output.grid,options,records);
     prepare_capacities(input,output.grid,output.sides,output.material.geometry.epsilon,

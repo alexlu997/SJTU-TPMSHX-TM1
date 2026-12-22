@@ -289,7 +289,7 @@ def has_completed_fine_grid(report: Mapping[str, Any] | None, row: Mapping[str, 
 def preset_from_loaded_parametric_design(window, cfg: Any) -> dict[str, Any]:
     if not getattr(cfg, "is_3d", False): raise ValueError("参数优化设计仅支持载入三维 (3D) 算例")
     snapshot, fixed_cells = cfg.to_dict(), (list(cfg.flags.fixed_port_x_cells) if cfg.flags.fixed_port_x_cells is not None else None)
-    combos = {"combo_dim": 1, "combo_zone_axis": 0, "combo_tpms": window.combo_tpms.findText(cfg.geometry.tpms), "combo_grid": 2 if fixed_cells is not None else window.combo_grid.findData(bool(cfg.flags.port_wall_refine)), "combo_df_mode": window.combo_df_mode.findData(cfg.df_mode), "combo_sco2_nu_mode": window.combo_sco2_nu_mode.findData(cfg.sco2_nu.mode)}
+    combos = {"combo_dim": 1, "combo_zone_axis": 0, "combo_tpms": window.combo_tpms.findText(cfg.geometry.tpms), "combo_grid": int(fixed_cells is not None), "combo_df_mode": window.combo_df_mode.findData(cfg.df_mode), "combo_sco2_nu_mode": window.combo_sco2_nu_mode.findData(cfg.sco2_nu.mode)}
     if any(combos[k] < 0 for k in ("combo_tpms", "combo_df_mode", "combo_sco2_nu_mode", "combo_grid")): raise ValueError("当前界面缺少与载入算例匹配的选项")
     for side in "AB":
         fl, cb_fl = getattr(cfg, f"fluid_{side}"), getattr(window, f"combo_fluid{side}")

@@ -80,12 +80,11 @@ CONFIG_FIELDS = (
         ('geometry.tpms', 'combo_tpms'), ('df_mode', 'combo_df_mode'),
         ('fluid_A.type', 'combo_fluidA'), ('fluid_B.type', 'combo_fluidB'),
         ('bc_A.dir', 'combo_dirA'), ('bc_B.dir', 'combo_dirB'),
-        ('flags.port_wall_refine', 'combo_grid'), ('flags.temp_unit', '_temp_unit'),
+        ('flags.fixed_port_x_cells', 'combo_grid'), ('flags.temp_unit', '_temp_unit'),
         ('extrap.allow', 'chk_allow_extrap'), ('sco2_nu.mode', 'combo_sco2_nu_mode'),
         ('zones.enabled', 'chk_zones'), ('zones.axis', 'combo_zone_axis'),
         ('zones.grid', 'zone_table'), ('zones.config', 'zone_table'),
     )),
-    FieldSpec('flags.fixed_port_x_cells', 'combo_grid', disposition='derived'),
     *(FieldSpec(f'sco2_nu.{n}', '_sco2_nu_parameters') for n in ('alpha_D', 'alpha_G', 'parameter_version', 'source', 'applicability')),
     *(FieldSpec(f'zones.{n}', f'_{n}', disposition='derived') for n in ('pareto_x_decision', 'pareto_y_trans_inlet', 'pareto_y_trans_outlet')),
     FieldSpec('flags.variable_rho_cp', disposition='derived'),
@@ -228,10 +227,9 @@ def _read_zone_input(window, geometry: GeometryConfig) -> ZoneInputConfig:
 def _read_feature_flags(window) -> 'FeatureFlags':
     unit = _bound_input(window, 'flags.temp_unit', 'K')
     unit = unit if unit in ('K', 'C') else 'K'
-    mesh = _bound_input(window, 'flags.port_wall_refine')
-    sel = mesh.currentData() if mesh is not None else False
-    if isinstance(sel, (tuple, list)): return FeatureFlags(fixed_port_x_cells=tuple(sel), temp_unit=unit)
-    return FeatureFlags(port_wall_refine=bool(sel), variable_rho_cp=True, temp_unit=unit)
+    mesh = _bound_input(window, 'flags.fixed_port_x_cells')
+    cells = mesh.currentData() if mesh is not None else None
+    return FeatureFlags(fixed_port_x_cells=tuple(cells) if cells is not None else None, temp_unit=unit)
 
 def _read_extrap_policy(window) -> 'ExtrapPolicy':
     chk = _bound_input(window, 'extrap.allow')

@@ -338,7 +338,6 @@ def _check_baseline_case(reference, case, flow_a, flow_b):
         from tm1.data_types.portable_data import mutable_data
         prev, curr = (mutable_data(v['run_settings']) for v in (params, case.parameters))
         for s in (prev, curr):
-            if s['flags'].get('wall_refine_3d') is False: del s['flags']['wall_refine_3d']
             for side in ('A', 'B'): s['fluid_' + side].pop('u_mps')
         _require(prev == curr and params['_environment'] == case.parameters['_environment'], 'baseline and candidate fixed 2D inputs differ')
         fixed_keys = ()
@@ -500,12 +499,10 @@ def evaluate_compact_condition_batch(
         collect_water_subcooling_margin=collect_water_subcooling_margin, **recovery,
     )
 
-def _check_saved_condition(case, config, flow_a, flow_b, case_id, *, saved_config=None):
+def _check_saved_condition(case, config, flow_a, flow_b, case_id):
     from tm1.data_types.portable_data import mutable_data
     _require(case.case_id == case_id, 'saved condition and prepared-case identity differ')
     resolved = mutable_data(case.config_snapshot)
-    retired = resolved['flags'].pop('wall_refine_3d', False)
-    _require(type(retired) is bool and retired is (False if saved_config is None else saved_config['flags'].get('wall_refine_3d', False)), 'saved condition grid setting differs from its prepared input')
     requested = config.to_dict()
     for side, target in (('A', flow_a), ('B', flow_b)):
         requested['fluid_' + side].update(u_mps=resolved['fluid_' + side]['u_mps'], mass_flow_kg_s=None)
@@ -648,7 +645,6 @@ def _evaluate_condition_batch(
         case = None
         if resume_from is not None:
             row['stage'] = 'read_case'
-            saved_input = next(x for x in source_inputs if x['condition_id'] == cid)
             prev = next(x for x in source_record['conditions'] if x['condition_id'] == cid)
             row.pop('resume_checkpoint', None)
             ckpt = source_root / (prev.get('checkpoint_file') or f"{prev['directory']}/run/checkpoint.h5")
@@ -658,10 +654,7 @@ def _evaluate_condition_batch(
                 row['resume_checkpoint'], row['recovery_mode'] = str(ckpt), 'checkpoint'
             elif prev['case_file'] is not None:
                 case, row['recovery_mode'] = load_case(source_root / prev['case_file']), 'prepared_restart'
-            if case is not None: _check_saved_condition(case, config, fa, fb, row['case_id'], saved_config=saved_input['config'])
-            elif saved_input['config']['flags'].get('wall_refine_3d') is True:
-                row['stage'] = 'prepare'
-                raise ValueError('wall_refine_3d is retired; this condition needs a saved grid or archived source version')
+            if case is not None: _check_saved_condition(case, config, fa, fb, row['case_id'])
         if case is None:
             row['stage'] = 'prepare'
             case = prepare_fixed_mass_flow_case(config, mass_flow_A_kg_s=fa, mass_flow_B_kg_s=fb, case_id=row['case_id'])
@@ -780,9 +773,6 @@ def _evaluate_condition_batch(
     primary_error = None
     try:
         saved_inputs = [dict(condition_id=n, config=cfg.to_dict(), mass_flow_A_kg_s=a, mass_flow_B_kg_s=b) for n, cfg, a, b in inputs]
-        if resume_from is not None:
-            for row, prev in zip(saved_inputs, source_inputs):
-                if prev['config']['flags'].get('wall_refine_3d') is True: row['config']['flags']['wall_refine_3d'] = True
         _write_json(root / 'batch-input.json', saved_inputs)
         record['baseline_files'] = None
         if baseline is not None:
@@ -800,7 +790,7 @@ def _evaluate_condition_batch(
         control = replace(control, native_library=str(retain_runtime(library, root / 'runtime' / library.name)))
         record['native_file'] = 'runtime/' + library.name; publish()
         if resume_from is not None:
-            for (name, cfg, a, b), row, prev, saved_input in zip(inputs, history, source_record['conditions'], source_inputs):
+            for (name, cfg, a, b), row, prev in zip(inputs, history, source_record['conditions']):
                 if keep_failed and prev['status'] == 'failed':
                     row.update(prev, recovery_mode='failed_copy')
                     if not retained and (src_dir := source_root / prev['directory']).is_dir(): shutil.copytree(src_dir, root / row['directory'], copy_function=copy_saved_file)
@@ -809,7 +799,7 @@ def _evaluate_condition_batch(
                 row['stage'] = 'reuse'
                 try:
                     case = load_case(source_root / prev['case_file'])
-                    _check_saved_condition(case, cfg, a, b, row['case_id'], saved_config=saved_input['config'])
+                    _check_saved_condition(case, cfg, a, b, row['case_id'])
                     field, perf = load_result(source_root / prev['result_file']), load_metrics(source_root / prev['metrics_file'])
                     _validate_condition_field(field, case, cfg); check_baseline(name, case, a, b, row)
                     _condition_metrics([(name, field, perf)], (name,), 'saved', include_low_re_margin=include_low_re_margin, **metric_policy)

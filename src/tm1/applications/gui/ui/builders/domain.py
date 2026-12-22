@@ -84,9 +84,10 @@ def build_domain_sections(window, lay):
     window._lbl_Nz = g_grid.itemAtPosition(2, 0).widget()
     window._3d_only_widgets += [window.le_Nz, window._lbl_Nz]
     window.combo_grid = _make_combo(
-        [("常规网格", False), ("端口与壁面加密", True)], combo_qss,
-        tooltip="端口与壁面加密在开口边缘和壁面集中布置网格，Nx/Ny/Nz 包含全部加密单元。\n上海水—空气预设使用端口加密；修改几何后需重新检查网格精度。",
+        ["常规网格"], combo_qss,
+        tooltip="二维网格对齐端口边缘，三维网格均匀划分。导入固定端口分段时，仅沿 X 方向分段。",
     )
+    window.combo_grid.setEnabled(False)
     f.add_row(g_grid, 3, "网格方案", window.combo_grid)
 
     g_policy, _ = _add_band(window, lay, "correlation_policy", "关联式适用范围")

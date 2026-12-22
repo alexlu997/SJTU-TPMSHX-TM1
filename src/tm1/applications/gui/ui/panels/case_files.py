@@ -58,7 +58,8 @@ class CaseFiles:
 
     def _set_study_grid(self, cells):
         grid = self.window.combo_grid
-        if grid.count() == 3: grid.removeItem(2)
+        if grid.count() == 2: grid.removeItem(1)
+        grid.setEnabled(cells is not None)
         if cells is not None: grid.addItem("固定端口分段 " + "/".join(map(str, cells)), list(cells))
 
     def set_shanghai_grid(self, *, is_3d):
@@ -67,7 +68,7 @@ class CaseFiles:
         for axis, count in zip("xyz", SHANGHAI_GRID_3D if is_3d else SHANGHAI_GRID_2D):
             getattr(w, "le_N" + axis).setText(str(count))
         self._set_study_grid(None)
-        w.combo_grid.setCurrentIndex(w.combo_grid.findData(True)); w._user_edited_grid = True
+        w._user_edited_grid = True
 
     def use_current_sco2_nu_parameters(self):
         from tm1.physical_models.nu_correlations import sco2_effective_nu_config
@@ -116,9 +117,7 @@ class CaseFiles:
             for name, value in preset.items():
                 if name in ("line_edits", "combos", "checks"): merged[name].update(value)
                 else: merged[name] = value
-            if "chk_port_wall_refine" in preset.get("checks", {}) and "combo_grid" not in preset.get("combos", {}):
-                merged["combos"]["combo_grid"] = int(preset["checks"]["chk_port_wall_refine"])
-            if merged["combos"].get("combo_grid") != 2 and "fixed_port_x_cells" not in preset:
+            if "combo_grid" in preset.get("combos", {}) and "fixed_port_x_cells" not in preset:
                 merged.pop("fixed_port_x_cells", None)
             preset = merged
 
@@ -149,7 +148,7 @@ class CaseFiles:
         self._set_study_grid(preset.get("fixed_port_x_cells"))
 
         combos = dict(preset.get("combos") or {})
-        for k, dv in (("combo_df_mode", 0), ("combo_sco2_nu_mode", 0), ("combo_inlet_modeA", 0), ("combo_inlet_modeB", 0), ("combo_grid", int((preset.get("checks") or {}).get("chk_port_wall_refine", False)))):
+        for k, dv in (("combo_df_mode", 0), ("combo_sco2_nu_mode", 0), ("combo_inlet_modeA", 0), ("combo_inlet_modeB", 0), ("combo_grid", 0)):
             combos.setdefault(k, dv)
         for name in self.PRESET_COMBOS:
             if name in combos and (c := getattr(w, name, None)) is not None:
@@ -185,7 +184,6 @@ class CaseFiles:
             f"流体 {s} 的二维入口采用开口内均匀速度" for s in ("A", "B")
             if checks.get(f"chk_uniform_inlet{s}_2d") is False or (f"chk_uniform_inlet{s}_2d" not in checks and combos.get("combo_dim") == 0 and f"le_pipe{s}_in_w" in edits)
         ]
-        if checks.get("chk_wall_refine_3d") is True: updates.append("三维网格不再额外增加六壁面细化层")
         if checks.get("chk_var_rhocp") is False: updates.append("启用局部密度热输运")
         return "" if not updates else "已按当前求解设置载入：\n" + "\n".join(updates) + "\n这些设置与原文件不同，重新计算的结果可能变化；原文件和已保存结果未修改。"
 
@@ -207,6 +205,8 @@ class CaseFiles:
         if temp_unit not in ("K", "C"): raise ValueError("Unsupported temperature unit.")
         combos = preset.get("combos", {})
         if not isinstance(combos, dict): raise ValueError("Invalid combos.")
+        if combos.get("combo_grid") == 1 and "fixed_port_x_cells" not in preset:
+            raise ValueError("壁面网格加密已移除。combo_grid=1 仅用于固定端口网格，必须提供 fixed_port_x_cells。")
 
         def _preset_fluid(side):
             from tm1.applications.gui.ui.shell.window_config import _parse_fluid_label
@@ -243,7 +243,7 @@ class CaseFiles:
 
         for section, allowed in (
             ("line_edits", self.SESSION_LINE_EDITS), ("combos", self.PRESET_COMBOS + ("combo_shape",)),
-            ("checks", self.PRESET_CHECKS + tuple(self.FIXED_SOLVER_CHECKS) + ("chk_port_wall_refine", "chk_wall_refine_3d")),
+            ("checks", self.PRESET_CHECKS + tuple(self.FIXED_SOLVER_CHECKS)),
         ):
             values = preset.get(section, {})
             if not isinstance(values, dict): raise ValueError(f"Invalid {section}.")
@@ -255,7 +255,10 @@ class CaseFiles:
                     if opt not in values: required.discard(opt)
             for side in "AB":
                 if (opt := ("combo_inlet_mode" if section == "combos" else "le_mass_flow") + side) not in values: required.discard(opt)
-            if section == "checks": required |= set(values) & (set(self.FIXED_SOLVER_CHECKS) | {"chk_port_wall_refine", "chk_wall_refine_3d"})
+            if section == "checks":
+                for name in ("chk_port_wall_refine", "chk_wall_refine_3d"):
+                    if name in values: raise ValueError(f"壁面网格加密已移除，请删除旧字段：{name}。")
+                required |= set(values) & set(self.FIXED_SOLVER_CHECKS)
             if complete and set(values) != required: raise ValueError(f"Incomplete or unsupported {section}: {sorted(set(values) ^ required)}")
             for name, value in values.items():
                 if name not in allowed: continue
@@ -280,17 +283,17 @@ class CaseFiles:
                     widget = getattr(w, name, None)
                     if name in ("combo_dirA", "combo_dirB"):
                         count = 6 if combos.get("combo_dim", w.combo_dim.currentIndex() if hasattr(w, "combo_dim") else 0) == 1 else 4
-                    elif name == "combo_grid": count = 3 if "fixed_port_x_cells" in preset else 2
+                    elif name == "combo_grid": count = 2
                     else: count = widget.count() if widget else 0
                     if type(value) is not int or (widget is not None and not 0 <= value < count): raise ValueError(f"Unsupported selection: {name}")
                 elif section == "checks" and type(value) is not bool:
                     raise ValueError(f"Invalid checkbox: {name}")
 
         if "fixed_port_x_cells" in preset:
-            if combos.get("combo_grid") != 2: raise ValueError("固定端口分段必须选择对应的网格方案。")
+            if combos.get("combo_grid") != 1: raise ValueError("固定端口分段必须选择对应的网格方案。")
             validate_fixed_port_grid(
                 preset["fixed_port_x_cells"], nx=int(preset.get("line_edits", {}).get("le_Nx", 0)),
-                is_3d=combos.get("combo_dim") == 1, port_wall_refine=preset.get("checks", {}).get("chk_port_wall_refine", False),
+                is_3d=combos.get("combo_dim") == 1,
             )
         if (continuous := preset.get("continuous_field")) is not None:
             ZoneInputConfig(enabled=True, axis="continuous", config=continuous).validate()
@@ -337,7 +340,7 @@ class CaseFiles:
                 if (obj := getattr(w, n, None)) is not None:
                     try: payload[sec][n] = getter(obj)
                     except Exception: pass
-        if payload["combos"].get("combo_grid") == 2: payload["fixed_port_x_cells"] = list(w.combo_grid.currentData())
+        if payload["combos"].get("combo_grid") == 1: payload["fixed_port_x_cells"] = list(w.combo_grid.currentData())
         payload["checks"].update(self.FIXED_SOLVER_CHECKS)
         if hasattr(w, "zone_table"):
             table, decision = w.zone_table, getattr(w, "_pareto_x_decision", None)

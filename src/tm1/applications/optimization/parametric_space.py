@@ -14,7 +14,7 @@ from tm1.data_types.compute_config import ComputeConfig, PartialBCConfig, valida
 from tm1.data_types.numeric_inputs import reject_boolean
 from tm1.model_configs.model_parameters import load_model_parameters, load_preparation_df_parameters
 from tm1.physical_models import co2_correlations, fluid_props, tpms_geometry
-from tm1.physical_models.grid import build_fixed_port_grid, build_port_wall_grid
+from tm1.physical_models.grid import build_fixed_port_grid
 from tm1.postprocess.verification_policy import (
     PARAMETRIC_MAX_LOW_RE_HEAT_SHARE, collect_per_side_drag_sources, validate_parametric_research_policy,
 )
@@ -304,8 +304,6 @@ class ParametricSpace:
     def upper(self) -> np.ndarray: return np.asarray([p[1] for p in self.bounds], dtype=np.float64)
     @property
     def coarse_grid(self) -> tuple[int, int, int]: return (int(self.base_config.solver.Nx), int(self.base_config.solver.Ny), int(self.base_config.solver.Nz))
-    @property
-    def port_wall_refine(self) -> bool: return bool(self.base_config.flags.port_wall_refine)
 
     def layer1_prescreen_policy(self) -> dict[str, Any]:
         return {
@@ -352,11 +350,8 @@ class ParametricSpace:
     def _coarse_grid_widths(self, lengths: tuple[float, float, float], ports: tuple[dict[str, Any], dict[str, Any]]) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
         counts, cells = self.coarse_grid, self.base_config.flags.fixed_port_x_cells
         if cells is not None:
-            validate_fixed_port_grid(cells, nx=counts[0], is_3d=True, port_wall_refine=self.port_wall_refine)
+            validate_fixed_port_grid(cells, nx=counts[0], is_3d=True)
             return build_fixed_port_grid(lengths, counts, ports, cells)
-        if self.port_wall_refine:
-            w = build_port_wall_grid(lengths, counts, ports)
-            return w[0], w[1], w[2]
         return tuple(np.full(n, length / n, dtype=np.float64) for n, length in zip(counts, lengths))
 
     def build_condition_configs(self, x: Sequence[float] | np.ndarray) -> list[ConditionInput]:
@@ -815,7 +810,7 @@ class ParametricSpace:
                         needs_exact |= feasible & (min_seg <= 0.001 + 1e-4)
 
         has_partial_port = self.port_template['kind'] in ('partial_template', 'shanghai_staggered')
-        if (fixed_cells is not None and partial_sides != 1) or (fixed_cells is None and (self.port_wall_refine or has_partial_port)):
+        if (fixed_cells is not None and partial_sides != 1) or (fixed_cells is None and has_partial_port):
             needs_exact |= feasible
 
         volume = l_dom * h_dom * lz
@@ -1061,7 +1056,7 @@ class ParametricSpace:
             'format': PARAMETRIC_SPACE_FORMAT, 'dim': self.dim, 'variables': list(self.variables),
             'bounds': [[float(lo), float(hi)] for lo, hi in self.bounds], 'arrangement': self.arrangement,
             'port_template': deepcopy(self.port_template), 'objective_mode': self.objective_mode,
-            'coarse_grid': list(self.coarse_grid), 'port_wall_refine': self.port_wall_refine,
+            'coarse_grid': list(self.coarse_grid),
             'df_mode': self.base_config.df_mode, 'topology': self.base_config.geometry.tpms, 'delta_levelset': 0.0,
             'allow_df_speed_admission': self.allow_df_speed_admission, 'allow_low_re_corners': self.allow_low_re_corners,
             'max_low_re_heat_share': self.max_low_re_heat_share, 'allow_calibration_transfer': self.allow_calibration_transfer,

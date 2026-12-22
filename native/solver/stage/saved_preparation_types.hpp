@@ -3,7 +3,7 @@
 #include "tpmshx/preparation_types.hpp"
 #include "tpmshx/preparation_df_types.hpp"
 
-#define TPMSHX_PREPARATION_CASE_ABI_VERSION 1u
+#define TPMSHX_PREPARATION_CASE_ABI_VERSION 2u
 
 struct tpmshx_grid_port_v1 {
     std::int32_t direction;
@@ -37,7 +37,7 @@ struct tpmshx_preparation_case_input_2d_v1 {
     std::size_t struct_size;
     double length_m, height_m;
     std::size_t requested_nx, requested_ny;
-    std::uint32_t port_wall_refine, topology;
+    std::uint32_t topology;
     double cell_length_mm, wall_thickness_mm, solid_conductivity_W_mK, delta_levelset;
     tpmshx_preparation_inlet_2d_v1 sides[2];
     std::uint32_t have_physical_depth, geometry_mode, df_mode;

@@ -35,7 +35,6 @@ struct InletInput2D {
 struct GridInput2D {
     double length_m,height_m;
     std::size_t requested_nx,requested_ny;
-    bool port_wall_refine=false;
 };
 struct UniformGeometryInput {
     Topology topology;
@@ -65,7 +64,6 @@ struct GridInput3D {
     std::array<double,3> lengths;
     std::array<std::size_t,3> counts;
     std::size_t max_cells=2000000;
-    bool port_wall_refine=false;
     std::optional<grid::PortSegments> fixed_port_x_cells{};
 };
 struct InletInput3D {

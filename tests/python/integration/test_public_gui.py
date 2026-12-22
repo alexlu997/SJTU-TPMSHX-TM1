@@ -32,7 +32,7 @@ def apply_config(window, config):
     window.case_files.apply_user_preset(dict(
         temp_unit='K', line_edits=edits, sco2_nu_parameters=asdict(config.sco2_nu),
         combos={'combo_shape': 0, 'combo_dim': int(config.is_3d),
-                'combo_grid': int(config.flags.port_wall_refine),
+                'combo_grid': 0,
                 'combo_tpms': window.combo_tpms.findText(config.geometry.tpms),
                 'combo_fluidA': ('air', 'water', 'sco2', 'co2').index(config.fluid_A.type),
                 'combo_fluidB': ('air', 'water', 'sco2', 'co2').index(config.fluid_B.type),
@@ -63,7 +63,7 @@ def test_shanghai_recommended_grid_and_manual_preset_roundtrip(win):
         win.case_files.load_named_preset(name)
         cfg = config_from_window(win)
         assert (cfg.solver.Nx, cfg.solver.Ny, cfg.solver.Nz) == counts
-        assert cfg.flags.port_wall_refine
+        assert cfg.flags.fixed_port_x_cells is None
     win.le_Nx.setText('100')
     completed = []
     win.compute_tpms(on_ready=lambda: completed.append(True))
@@ -72,10 +72,10 @@ def test_shanghai_recommended_grid_and_manual_preset_roundtrip(win):
     saved = win.case_files.capture_current_preset('manual grid')
     win.case_files.load_named_preset('Shanghai (2D Gyroid)')
     win.case_files.apply_user_preset(saved)
-    assert win.le_Nx.text() == '100' and win.combo_grid.currentData() is True
+    assert win.le_Nx.text() == '100' and win.combo_grid.currentIndex() == 0
     saved['combos'].pop('combo_grid')
     win.case_files.apply_user_preset(saved)
-    assert win.combo_grid.currentData() is False  # files without port refinement keep their mesh
+    assert win.combo_grid.currentIndex() == 0
 
 @pytest.mark.parametrize('shape', [1, 2], ids=['hexagon', 'octagon'])
 @pytest.mark.parametrize('dimension', [2, 3])
@@ -105,7 +105,7 @@ def test_real_gui_compute_drafts_units_and_export(win, monkeypatch, tmp_path, di
     dialogs = []
     original_exec = QMessageBox.exec
     def accept_grid_warning(dialog):
-        assert 'Grid preflight' in dialog.text(), dialog.text()
+        assert '网格检查' in dialog.text(), dialog.text()
         assert dialog.icon() == QMessageBox.Icon.Warning, dialog.text()
         dialogs.append(dialog.text())
         QTimer.singleShot(0, lambda: dialog.button(QMessageBox.StandardButton.Yes).click())
@@ -155,7 +155,8 @@ def test_real_gui_compute_drafts_units_and_export(win, monkeypatch, tmp_path, di
     assert (win.cache.get_result().T_out_A_K, win.cache.get_result().T_out_B_K) == (result.T_out_A_K, result.T_out_B_K)
     assert float(items[3].value) == pytest.approx(result.T_out_A_K - 273.15, abs=.051)
     assert result.fields['dir_A'] == config.bc_A.dir
-    assert win.cache.read_field('Ta').shape[0] != 99
+    requested = (config.solver.Nx, config.solver.Ny, config.solver.Nz)[:dimension]
+    assert win.cache.read_field('Ta').shape == requested
     np.testing.assert_allclose(
         [result.Q_W, result.dP_A_Pa, result.dP_B_Pa, result.T_out_A_K, result.T_out_B_K],
         AIR_PUBLIC_METRICS[dimension],
@@ -190,12 +191,9 @@ def test_real_gui_compute_drafts_units_and_export(win, monkeypatch, tmp_path, di
     monkeypatch.setattr(QDialog, 'exec', inspect_diagnostics)
     from PySide6.QtWidgets import QLabel, QPushButton
     assert win.btn_run_info.isVisible()
-    win.btn_run_info.click()
+    win.appearance.show_settings_popover()
     QApplication.processEvents()
-    pop = win._run_info_popover
-    pop_texts = [lbl.text() for lbl in pop.findChildren(QLabel)]
-    assert '维度' in pop_texts
-    assert f'{dimension}D' in pop_texts
+    pop = win.appearance._settings_popover
     diag_btn = next(
         b for b in pop.findChildren(QPushButton)
         if any(lbl.text() == '诊断详情…' for lbl in b.findChildren(QLabel))

@@ -568,10 +568,9 @@ void assign_resolved_speeds(const std::array<std::optional<double>, 2>& targets,
 CaseScope flow_scope(const CaseInput2D& input);
 std::array<InletInput2D, 2> validate(const CaseInput2D& input, CaseScope scope, bool static_only = false);
 g::Port native_port(const PortInput2D& input);
-PhysicalGrid2D physical_grid(const GridInput2D& input, const std::array<InletInput2D, 2>& sides, bool zoned = false);
+PhysicalGrid2D physical_grid(const GridInput2D& input, const std::array<InletInput2D, 2>& sides);
 void nominal_grid_steps(const CaseInput2D& input, Records& records);
 void prepare_ports(const PhysicalGrid2D& grid, PreparedSide2D& side);
-void record_grid(const CaseInput2D& input, const PhysicalGrid2D& grid, Records& records);
 LocalGeometry2D local_geometry(const CaseInput2D& input, const PhysicalGrid2D& grid, const PreparationOptions& options, Records& records);
 void prepare_thermal_sides(PreparedCase2D& output, const CaseInput2D& input);
 PreparedCase2D prepare_case(const CaseInput2D& input, const PreparationOptions& options, const PreparationCallbacks& callbacks, CaseScope scope, const InletGeometry2D* inlet_geometry = nullptr);

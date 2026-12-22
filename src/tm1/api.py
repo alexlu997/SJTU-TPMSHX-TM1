@@ -22,7 +22,7 @@ from tm1.applications.design.multi_fidelity import (
     multi_fidelity_design,
 )
 from tm1.applications.result_adapter import compute_result
-from tm1.data_types.compute_config import ComputeConfig
+from tm1.data_types.compute_config import ComputeConfig, reject_removed_grid_options
 from tm1.run_control.module_ports import RunControl
 
 API_VERSION = '1.0'
@@ -165,6 +165,7 @@ def design_multi_fidelity(
     """Run L0 (1D analytic) -> L1 (3D coarse custom-port re-sizing) -> L2 (3D fine verify)."""
     if not isinstance(request, Mapping):
         raise TypeError('request must be a mapping')
+    reject_removed_grid_options(request)
     cases = _parse_design_cases(request.get('cases'))
     raw_cell = request.get('cell')
     cell = None
@@ -184,7 +185,6 @@ def design_multi_fidelity(
         top_k=int(request.get('top_k', 3)),
         coarse_grid=coarse,
         fine_grid=fine,
-        port_wall_refine=request.get('port_wall_refine', False),
         resize_iterations=int(request.get('resize_iterations', 2)),
         fine_check=bool(request.get('fine_check', True)),
         max_fine_checks=None if request.get('max_fine_checks') is None else int(request['max_fine_checks']),
@@ -332,7 +332,6 @@ def json_schemas() -> dict[str, Any]:
             'top_k': {'type': 'integer', 'minimum': 1, 'default': 3},
             'coarse_grid': {'type': 'array', 'items': {'type': 'integer', 'minimum': 2}, 'minItems': 3, 'maxItems': 3},
             'fine_grid': {'type': ['array', 'null'], 'items': {'type': 'integer', 'minimum': 2}, 'minItems': 3, 'maxItems': 3},
-            'port_wall_refine': {'type': ['boolean', 'string'], 'default': False},
             'resize_iterations': {'type': 'integer', 'minimum': 0, 'default': 2},
             'fine_check': {'type': 'boolean', 'default': True},
             'df_mode': {'type': 'string', 'enum': ['cfd_smooth', 'experimental'], 'default': 'cfd_smooth'},

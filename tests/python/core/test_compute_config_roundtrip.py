@@ -51,7 +51,7 @@ def test_explicit_study_grid_preset_preserves_counts_and_clears_on_replacement(w
     assert not _compare_config_snapshots(win, original_cfg.to_dict())
     counts = [2, 12, 24, 12, 2]
     study = files.capture_current_preset('study')
-    study['combos']['combo_grid'] = 2
+    study['combos']['combo_grid'] = 1
     study['line_edits'].update(le_Nx='52', le_Ny='24', le_Nz='9')
     with pytest.raises(ValueError, match='combo_grid'):
         files.apply_user_preset(study)
@@ -60,23 +60,32 @@ def test_explicit_study_grid_preset_preserves_counts_and_clears_on_replacement(w
     files.apply_user_preset(study)
     active = config_from_window(win, strict=True)
     assert active.flags.fixed_port_x_cells == tuple(counts)
-    assert not active.flags.port_wall_refine
     assert not _compare_config_snapshots(win, active.to_dict())
     assert _compare_config_snapshots(win, original_cfg.to_dict())
     saved = json.loads(json.dumps(files.capture_current_preset('saved')))
     assert saved['fixed_port_x_cells'] == counts
+    with pytest.raises(ValueError, match='combo_grid'):
+        files.apply_user_preset({'combos': {'combo_grid': 1}}, partial=True)
     with pytest.raises(ValueError, match='fixed_port_x_cells'):
         files.apply_user_preset(dict(saved, fixed_port_x_cells=[2, 12, 25, 12, 2]))
     assert config_from_window(win, strict=True) == active
 
     files.apply_user_preset(original)
-    assert win.combo_grid.count() == 2
+    assert win.combo_grid.count() == 1 and not win.combo_grid.isEnabled()
     assert config_from_window(win, strict=True) == original_cfg
     files.apply_user_preset(saved)
     assert config_from_window(win, strict=True) == active
     files.apply_user_preset({'combos': {'combo_grid': 0}}, partial=True)
     assert 'fixed_port_x_cells' not in files.capture_current_preset('regular')
     assert config_from_window(win, strict=True).flags.fixed_port_x_cells is None
+
+@pytest.mark.parametrize('name', ['chk_port_wall_refine', 'chk_wall_refine_3d'])
+def test_removed_grid_checks_cannot_change_the_current_case(win, name):
+    files = win.case_files
+    before = files.capture_current_preset('before')
+    with pytest.raises(ValueError, match=name):
+        files.apply_user_preset({'checks': {name: False}, 'line_edits': {'le_Nx': '101'}}, partial=True)
+    assert files.capture_current_preset('before') == before
 
 def test_validation_membership_and_order_preserved():
     class _Empty:
@@ -104,7 +113,6 @@ def test_cfg_json_roundtrip_non_defaults(tmp_path):
     cfg.fluid_A.T_in_K = 422.0
     cfg.fluid_B.type = 'water'
     cfg.fluid_B.P_in_Pa = 101973.0
-    cfg.flags.port_wall_refine = True
     p = tmp_path / 'cfg.json'
     cfg.to_json(p)
     back = ComputeConfig.from_json(p)

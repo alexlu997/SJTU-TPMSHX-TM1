@@ -237,7 +237,7 @@ _ALLOWED_FINE_CHECK_CONFIG_KEYS = frozenset({
     'fine_dp_metric_tol',
 })
 
-_VERIFIED_FIXED_PORT_FINE_GRIDS: dict[
+_FIXED_PORT_FINE_GRIDS: dict[
     tuple[tuple[int, int, int], tuple[int, ...]],
     tuple[tuple[int, int, int], tuple[int, ...]],
 ] = {
@@ -327,7 +327,7 @@ def normalize_fine_check_config(raw: Mapping[str, Any] | None) -> dict[str, Any]
     if fine_fixed is not None and fine_grid is None:
         raise ValueError('fine_fixed_port_x_cells requires an explicit fine_grid')
     if fine_fixed is not None and fine_grid is not None:
-        validate_fixed_port_grid(fine_fixed, nx=fine_grid[0], is_3d=True, port_wall_refine=False)
+        validate_fixed_port_grid(fine_fixed, nx=fine_grid[0], is_3d=True)
     return {
         'enabled': enabled,
         'k_fine': k_fine,
@@ -346,7 +346,7 @@ def _scale_fixed_port_segments(coarse_segs: tuple[int, ...], fine_nx: int) -> tu
     if fine_nx % coarse_nx == 0:
         factor = fine_nx // coarse_nx
         scaled = tuple(s * factor for s in coarse_segs)
-        validate_fixed_port_grid(scaled, nx=fine_nx, is_3d=True, port_wall_refine=False)
+        validate_fixed_port_grid(scaled, nx=fine_nx, is_3d=True)
         return scaled
     ratio = fine_nx / coarse_nx
     raw = [s * ratio for s in coarse_segs]
@@ -361,7 +361,7 @@ def _scale_fixed_port_segments(coarse_segs: tuple[int, ...], fine_nx: int) -> tu
         for k in range(diff):
             floors[order[k % 5]] += 1
     scaled = tuple(floors)
-    validate_fixed_port_grid(scaled, nx=fine_nx, is_3d=True, port_wall_refine=False)
+    validate_fixed_port_grid(scaled, nx=fine_nx, is_3d=True)
     return scaled
 
 def resolve_parametric_fine_grid(
@@ -386,7 +386,7 @@ def resolve_parametric_fine_grid(
         validate_strict_refinement(c_grid, f_grid)
         if c_fixed is not None:
             if explicit_fixed is not None:
-                validate_fixed_port_grid(explicit_fixed, nx=f_grid[0], is_3d=True, port_wall_refine=False)
+                validate_fixed_port_grid(explicit_fixed, nx=f_grid[0], is_3d=True)
                 if any(f_seg < c_seg for f_seg, c_seg in zip(explicit_fixed, c_fixed)):
                     raise ValueError(
                         f'fine_fixed_port_x_cells {explicit_fixed} must not coarsen any segment of {c_fixed}'
@@ -396,11 +396,11 @@ def resolve_parametric_fine_grid(
         return f_grid, None
 
     if c_fixed is not None:
-        verified = _VERIFIED_FIXED_PORT_FINE_GRIDS.get((c_grid, c_fixed))
-        if verified is not None:
-            validate_strict_refinement(c_grid, verified[0])
-            validate_fixed_port_grid(verified[1], nx=verified[0][0], is_3d=True, port_wall_refine=False)
-            return verified
+        preset = _FIXED_PORT_FINE_GRIDS.get((c_grid, c_fixed))
+        if preset is not None:
+            validate_strict_refinement(c_grid, preset[0])
+            validate_fixed_port_grid(preset[1], nx=preset[0][0], is_3d=True)
+            return preset
         f_fixed = tuple(2 * s for s in c_fixed)
         f_nx = sum(f_fixed)
         if math.prod(c_grid) * 8 <= DEFAULT_FINE_MAX_CELLS:
@@ -414,7 +414,7 @@ def resolve_parametric_fine_grid(
                 max(c_grid[2] + 1, int(round(c_grid[2] * yz_scale))),
             )
         validate_strict_refinement(c_grid, f_grid)
-        validate_fixed_port_grid(f_fixed, nx=f_grid[0], is_3d=True, port_wall_refine=False)
+        validate_fixed_port_grid(f_fixed, nx=f_grid[0], is_3d=True)
         return f_grid, f_fixed
 
     if math.prod(c_grid) * 8 <= DEFAULT_FINE_MAX_CELLS:
@@ -438,7 +438,7 @@ def build_fine_condition_configs(
     validate_strict_refinement(space.coarse_grid, fine_grid)
     if fine_fixed_port_x_cells is not None:
         validate_fixed_port_grid(
-            fine_fixed_port_x_cells, nx=fine_grid[0], is_3d=True, port_wall_refine=False,
+            fine_fixed_port_x_cells, nx=fine_grid[0], is_3d=True,
         )
     coarse_inputs = space.build_condition_configs(x_decision)
     fine_inputs: list[ConditionInput] = []
@@ -596,7 +596,6 @@ def verify_saved_condition_case(
     resolved = mutable_data(case.config_snapshot)
     if not isinstance(resolved, dict) or not isinstance(resolved.get('flags'), dict):
         raise FineCheckEvidenceError(f'{label}: saved case config_snapshot is missing flags')
-    resolved['flags'].pop('wall_refine_3d', None)
     ComputeConfig.from_dict(resolved, prepared_grid=True).validate()
     return case, resolved
 

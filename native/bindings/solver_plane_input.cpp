@@ -182,7 +182,7 @@ void PlaneInput::options(nb::dict data) {
 PlaneInput::PlaneInput(nb::dict data, nb::dict settings) {
     saved.prepared = &prepared;
     auto& p = prepared;
-    p.abi_version = p.input.abi_version = 1;
+    p.abi_version = p.input.abi_version = TPMSHX_PREPARATION_CASE_ABI_VERSION;
     p.struct_size = sizeof(p);
     p.input.struct_size = sizeof(p.input);
     auto widths = group(data["widths"], 2);
