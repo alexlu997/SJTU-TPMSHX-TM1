@@ -1,71 +1,140 @@
 #![cfg_attr(not(test), windows_subsystem = "windows")]
+mod bench;
 mod block;
 mod engine;
 mod mesh;
+mod tree;
 use engine::{fixture, home, Inputs, Reply, Worker};
 use serde_json::{json, Value};
 use tauri::{ipc::Response, Manager, State, WebviewUrl, WebviewWindowBuilder};
 use tokio::sync::Mutex;
 
-type Session = Mutex<Option<Worker>>;
+use std::time::Duration;
+use tokio::{
+    sync::{MappedMutexGuard, MutexGuard},
+    time::timeout,
+};
+use windows_sys::Win32::UI::WindowsAndMessaging::{
+    MessageBoxW, IDYES, MB_DEFBUTTON2, MB_ICONWARNING, MB_YESNO,
+};
+#[derive(Default)]
+struct Session {
+    worker: Mutex<Option<Worker>>,
+    watch: tree::Watch,
+}
+impl Session {
+    async fn current(&self, generation: u32) -> Reply<MappedMutexGuard<'_, Worker>> {
+        let guard = self.worker.lock().await;
+        MutexGuard::try_map(guard, |slot| {
+            slot.as_mut()
+                .and_then(|w| (w.generation == generation && w.alive()).then_some(w))
+        })
+        .map_err(|_| engine::OFFLINE.into())
+    }
+    async fn stop(&self, grace: Duration) {
+        let result = timeout(grace, async {
+            let mut guard = self.worker.lock().await;
+            if let Some(mut worker) = guard.take() {
+                worker.shutdown().await;
+            } else if let Ok(pin) = block::Pinned::new(home().join("exchange")) {
+                pin.reclaim()
+            }
+        })
+        .await;
+        if result.is_err() {
+            self.watch.stop();
+            let _ = timeout(Duration::from_secs(2), async {
+                let mut guard = self.worker.lock().await;
+                drop(guard.take());
+                if let Ok(pin) = block::Pinned::new(home().join("exchange")) {
+                    pin.reclaim()
+                }
+            })
+            .await;
+        }
+    }
+}
+// Check idle Workers even if WebView2 throttles background timers. An in-flight RPC handles EOF itself.
+async fn monitor(app: tauri::AppHandle, generation: u32) {
+    loop {
+        tokio::time::sleep(Duration::from_millis(250)).await;
+        let session = app.state::<Session>();
+        let Ok(mut slot) = session.worker.try_lock() else {
+            continue;
+        };
+        let Some(w) = slot.as_mut() else { return };
+        if w.generation != generation {
+            return;
+        }
+        if !w.alive() {
+            slot.take();
+            drop(slot);
+            if let Some(window) = app.get_webview_window("main") {
+                let _ = window.eval(format!(
+                    "window.dispatchEvent(new CustomEvent('tm1-exited',{{detail:{generation}}}))"
+                ));
+            }
+            return;
+        }
+    }
+}
+#[tauri::command]
+async fn bench_sample(generation: u32, session: State<'_, Session>) -> Reply<Value> {
+    session.current(generation).await?.sample()
+}
+#[tauri::command]
+async fn bench_replay(generation: u32, session: State<'_, Session>) -> Reply<Value> {
+    session.current(generation).await?.replay().await
+}
 
 #[tauri::command]
-async fn connect(session: State<'_, Session>) -> Reply<Value> {
-    let mut service = session.lock().await;
-    if service.is_none() {
-        *service = Some(Worker::start().await?);
+async fn connect(app: tauri::AppHandle, session: State<'_, Session>) -> Reply<Value> {
+    let mut service = session.worker.lock().await;
+    if !service.as_mut().is_some_and(Worker::alive) {
+        service.take();
+        let worker = Worker::start(&session.watch).await?;
+        tauri::async_runtime::spawn(monitor(app, worker.generation));
+        *service = Some(worker);
     }
     Ok(
-        json!({"hello":service.as_ref().unwrap().hello, "cases":[fixture(0)?,fixture(1)?,fixture(2)?,fixture(3)?]}),
+        json!({"generation":service.as_ref().unwrap().generation,"hello":service.as_ref().unwrap().hello, "cases":[fixture(0)?,fixture(1)?,fixture(2)?,fixture(3)?]}),
     )
 }
 #[tauri::command]
-async fn simulate(input: Inputs, session: State<'_, Session>) -> Reply<Value> {
-    session
-        .lock()
-        .await
-        .as_mut()
-        .ok_or("尚未连接")?
-        .start_run(input)
-        .await
+async fn simulate(input: Inputs, generation: u32, session: State<'_, Session>) -> Reply<Value> {
+    session.current(generation).await?.start_run(input).await
 }
 #[tauri::command]
-async fn job(action: String, session: State<'_, Session>) -> Reply<Value> {
-    session
-        .lock()
-        .await
-        .as_mut()
-        .ok_or("尚未连接")?
-        .control(&action)
-        .await
+async fn job(action: String, generation: u32, session: State<'_, Session>) -> Reply<Value> {
+    session.current(generation).await?.control(&action).await
 }
 #[tauri::command]
-async fn preview(input: Inputs, suggest: bool, session: State<'_, Session>) -> Reply<Value> {
+async fn preview(
+    input: Inputs,
+    suggest: bool,
+    generation: u32,
+    session: State<'_, Session>,
+) -> Reply<Value> {
     session
-        .lock()
-        .await
-        .as_mut()
-        .ok_or("尚未连接")?
+        .current(generation)
+        .await?
         .preview(input, suggest)
         .await
 }
 #[tauri::command]
-async fn describe(id: String, session: State<'_, Session>) -> Reply<Value> {
-    session
-        .lock()
-        .await
-        .as_mut()
-        .ok_or("尚未连接")?
-        .describe(&id)
-        .await
+async fn describe(id: String, generation: u32, session: State<'_, Session>) -> Reply<Value> {
+    session.current(generation).await?.describe(&id).await
 }
 #[tauri::command]
-async fn fields(id: String, discard: bool, session: State<'_, Session>) -> Reply<Response> {
+async fn fields(
+    id: String,
+    discard: bool,
+    generation: u32,
+    session: State<'_, Session>,
+) -> Reply<Response> {
     let raw = session
-        .lock()
-        .await
-        .as_mut()
-        .ok_or("尚未连接")?
+        .current(generation)
+        .await?
         .consume(&id, discard)
         .await?;
     Ok(Response::new(raw))
@@ -75,35 +144,32 @@ async fn describe_mesh(
     request: engine::MeshRequest,
     phase: String,
     detail: String,
+    generation: u32,
     session: State<'_, Session>,
 ) -> Reply<Value> {
     session
-        .lock()
-        .await
-        .as_mut()
-        .ok_or("尚未连接")?
+        .current(generation)
+        .await?
         .describe_mesh(request, phase, detail)
         .await
 }
 #[tauri::command]
-async fn mesh_bytes(id: String, discard: bool, session: State<'_, Session>) -> Reply<Response> {
+async fn mesh_bytes(
+    id: String,
+    discard: bool,
+    generation: u32,
+    session: State<'_, Session>,
+) -> Reply<Response> {
     let raw = session
-        .lock()
-        .await
-        .as_mut()
-        .ok_or("尚未连接")?
+        .current(generation)
+        .await?
         .consume_mesh(&id, discard)
         .await?;
     Ok(Response::new(raw))
 }
 #[tauri::command]
-async fn show_files(session: State<'_, Session>) -> Reply<()> {
-    session
-        .lock()
-        .await
-        .as_ref()
-        .ok_or("尚未连接")?
-        .show_files()
+async fn show_files(generation: u32, session: State<'_, Session>) -> Reply<()> {
+    session.current(generation).await?.show_files()
 }
 fn self_check() -> bool {
     std::env::args_os().any(|a| a == "--self-check")
@@ -130,10 +196,15 @@ fn record_check(app: tauri::AppHandle, report: Value) -> Reply<()> {
     Ok(())
 }
 fn main() {
+    bench::init();
     let app = tauri::Builder::default()
         .manage(Session::default())
         .invoke_handler(tauri::generate_handler![
             connect,
+            bench_sample,
+            bench_replay,
+            bench::bench_monitor,
+            bench::record_bench,
             simulate,
             preview,
             describe,
@@ -154,6 +225,8 @@ fn main() {
                 builder
                     .visible(false)
                     .initialization_script("window.__TM1_SELF_CHECK__=true;")
+            } else if bench::enabled() {
+                builder.initialization_script("window.__TM1_BENCH__=true;")
             } else {
                 builder
             };
@@ -164,20 +237,26 @@ fn main() {
                 .prevent_overflow()
                 .center()
                 .data_directory(data)
-                .focused(false)
+                .always_on_top(bench::enabled())
+                .focused(bench::enabled())
                 .build()?;
             Ok(())
         })
         .build(tauri::generate_context!())
         .expect("TM1 startup failed");
     app.run(|app, event| {
-        if let tauri::RunEvent::Exit = event {
-            let session = app.state::<Session>();
-            tauri::async_runtime::block_on(async {
-                if let Some(mut worker) = session.lock().await.take() {
-                    worker.shutdown().await;
+        let session = app.state::<Session>();
+        match event {
+            tauri::RunEvent::WindowEvent{event:tauri::WindowEvent::CloseRequested{api,..},..}=>{
+                let confirm=session.worker.try_lock().map_or(true,|slot|slot.as_ref().is_some_and(Worker::needs_confirmation));
+                if confirm && !self_check() {
+                    let message="计算服务正在工作或任务已暂停。关闭将停止当前会话，不能在本版中跨会话恢复。已保存的结果不会删除。是否关闭？\0".encode_utf16().collect::<Vec<_>>();
+                    let owner=app.get_webview_window("main").and_then(|w|w.hwnd().ok()).map_or(std::ptr::null_mut(),|h|h.0);
+                    if unsafe{MessageBoxW(owner,message.as_ptr(),windows_sys::w!("关闭工作台"),MB_YESNO|MB_ICONWARNING|MB_DEFBUTTON2)}!=IDYES {api.prevent_close()}
                 }
-            });
+            },
+            tauri::RunEvent::Exit=>tauri::async_runtime::block_on(session.stop(Duration::from_secs(9))),
+            _=>{}
         }
     });
 }
@@ -186,6 +265,19 @@ fn main() {
 mod tests {
     use super::*;
     use std::time::Duration;
+    #[tokio::test]
+    async fn busy_session_has_a_shutdown_deadline() {
+        let session = Session::default();
+        let lock = session.worker.lock().await;
+        timeout(
+            Duration::from_secs(4),
+            session.stop(Duration::from_millis(10)),
+        )
+        .await
+        .unwrap();
+        drop(lock);
+        assert!(session.current(1).await.is_err());
+    }
     async fn terminal(worker: &mut Worker) -> Value {
         for _ in 0..450 {
             tokio::time::sleep(Duration::from_millis(200)).await;
@@ -204,7 +296,7 @@ mod tests {
     #[tokio::test]
     #[ignore = "requires the M0.3 engine checkout and published native libraries"]
     async fn real_engine() {
-        let mut service = Worker::start().await.unwrap();
+        let mut service = Worker::start(&tree::Watch::default()).await.unwrap();
         for d in 2..=5 {
             assert_eq!(
                 service.preview(example(d), false).await.unwrap()["ports"]

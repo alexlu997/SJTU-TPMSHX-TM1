@@ -253,6 +253,17 @@ mod tests {
         assert!(layout.validate(&raw).is_err());
     }
     #[test]
+    fn field_identity() {
+        let mut d = json!({"job_id":"job","result_id":"result","resource_id":"a".repeat(32),"format":"tm1.field-block/0","dimension":2,"cell_shape":[1,1],"length_unit":"m","order":"C","schema_version":"three_module_v1","backend_version":"test","dtype":"float64-le","axis_order":["x","y"],"byte_length":56,
+            "edges":[{"axis":"x","shape":[2],"offset_bytes":0},{"axis":"y","shape":[2],"offset_bytes":16}]});
+        d["fields"]=Value::Array(["Ta","Tb","Ts"].iter().enumerate().map(|(i,name)|json!({"name":name,"shape":[1,1],"offset_bytes":32+8*i,"association":"cell-centered","component":null,"unit":"K"})).collect());
+        Layout::check(&d, "job", "result").unwrap();
+        assert!(Layout::check(&d, "other", "result").is_err());
+        assert!(Layout::check(&d, "job", "stale").is_err());
+        d["fields"][1]["offset_bytes"] = json!(32);
+        assert!(Layout::check(&d, "job", "result").is_err());
+    }
+    #[test]
     fn links_and_locks() {
         let root = crate::home().join(format!("tmp/block-test-{}", std::process::id()));
         let id = "abcdef0123456789abcdef0123456789";
@@ -268,7 +279,18 @@ mod tests {
         fs::hard_link(&p, root.join("other")).unwrap();
         assert!(pin.session(id).unwrap().read(&name, 1).is_err());
         fs::remove_file(root.join("other")).unwrap();
+        assert!(pin.session(id).unwrap().read(&name, 2).is_err());
+        assert_eq!(pin.session(id).unwrap().read(&name, 1).unwrap(), [1u8]);
+        let orphan = root.join("b".repeat(32));
+        fs::create_dir(&orphan).unwrap();
+        fs::write(orphan.join("session.lock"), [0]).unwrap();
+        fs::write(orphan.join(format!(".tmp-{name}")), [1]).unwrap();
+        let saved = root.join("results.h5");
+        fs::write(&saved, [42]).unwrap();
         pin.reclaim();
+        assert!(!orphan.exists());
+        assert_eq!(fs::read(&saved).unwrap(), [42]);
+        fs::remove_file(saved).unwrap();
         assert!(p.exists());
         drop(lock);
         pin.reclaim();

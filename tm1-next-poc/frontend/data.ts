@@ -7,7 +7,7 @@ export type Case = {
 }
 type Inlet = { type:string; T_in_K:number; u_mps:number; P_in_Pa:number }
 export type Session = { cases:Case[]; hello:{ protocol:string; package_version:string; native_libraries:{name:string}[] } }
-export type Job = { id:string; state:string; warnings:{message:string}[]; progress:number|null; error?:string }
+export type Job = { id:string; state:string; resumeFailed?:boolean; warnings:{message:string}[]; progress:number|null; error?:string }
 export type Metric = {value:number|null;unit:string;status:string}
 export type Field = {
   job_id:string; result_id:string; topology:Topology; grid:Preview; shape:number[]; limits:[number,number]; converged:boolean;

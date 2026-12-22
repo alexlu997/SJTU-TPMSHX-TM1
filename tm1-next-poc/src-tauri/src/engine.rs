@@ -1,5 +1,16 @@
 use crate::block::{token, Layout, Pinned};
 use crate::mesh::MeshLayout;
+use crate::{
+    bench,
+    tree::{Tree, Watch},
+};
+use std::sync::{
+    atomic::{AtomicU32, Ordering},
+    Arc,
+};
+use std::time::Instant;
+pub const OFFLINE: &str = "计算服务已断开，请重新连接。";
+static GENERATION: AtomicU32 = AtomicU32::new(1);
 use serde::Deserialize;
 use serde_json::{json, Value};
 #[cfg(not(feature = "portable"))]
@@ -202,6 +213,11 @@ fn take_live<T>(slot: &mut Option<(String, T)>, id: &str) -> Reply<T> {
 
 pub struct Worker {
     child: Child,
+    tree: Arc<Tree>,
+    pub generation: u32,
+    deadline: Duration,
+    replay: Option<Value>,
+    resume_origin: Option<Value>,
     session: PathBuf,
     seq: u64,
     pub hello: Value,
@@ -216,7 +232,7 @@ pub struct Worker {
 }
 
 impl Worker {
-    pub async fn start() -> Reply<Self> {
+    pub async fn start(watch: &Watch) -> Reply<Self> {
         let ts = SystemTime::now()
             .duration_since(UNIX_EPOCH)
             .unwrap()
@@ -232,7 +248,9 @@ impl Worker {
         fs::create_dir_all(&base).map_err(io_error)?;
         let pinned = Pinned::new(base.clone())?;
         pinned.reclaim();
+        let replay = bench::import(&session)?;
         let child = python()?
+            .kill_on_drop(true)
             .env("TM1_FIELD_EXCHANGE_ROOT", base)
             .args(["main.py", "worker", "--job-store"])
             .arg(session.join("jobs"))
@@ -245,20 +263,8 @@ impl Worker {
             .stderr(log)
             .spawn()
             .map_err(io_error)?;
-        let mut service = Worker {
-            child,
-            session,
-            seq: 0,
-            hello: Value::Null,
-            job: Value::Null,
-            report: Value::Null,
-            out: PathBuf::new(),
-            connected: true,
-            _root: pinned,
-            exchange: None,
-            handles: Handles::default(),
-            result_id: None,
-        };
+        let mut service = Self::attach(child, watch, session, pinned)?;
+        service.replay = replay;
         let hello = service
             .rpc(
                 "protocol.hello",
@@ -292,10 +298,96 @@ impl Worker {
         service.hello = json!({"protocol":PROTOCOL,"package_version":hello["package_version"],"native_libraries":hello["native_libraries"]});
         Ok(service)
     }
+    fn attach(child: Child, watch: &Watch, session: PathBuf, pinned: Pinned) -> Reply<Self> {
+        let tree = watch.bind(&child).map_err(io_error)?;
+        Ok(Self {
+            child,
+            tree,
+            generation: GENERATION.fetch_add(1, Ordering::Relaxed),
+            deadline: Duration::from_secs(60),
+            replay: None,
+            resume_origin: None,
+            session,
+            seq: 0,
+            hello: Value::Null,
+            job: Value::Null,
+            report: Value::Null,
+            out: PathBuf::new(),
+            connected: true,
+            _root: pinned,
+            exchange: None,
+            handles: Handles::default(),
+            result_id: None,
+        })
+    }
+    pub fn sample(&self) -> Reply<Value> {
+        bench::sample(
+            self.child.raw_handle().ok_or(OFFLINE)?,
+            self.child.id().ok_or(OFFLINE)?,
+        )
+    }
+    pub async fn replay(&mut self) -> Reply<Value> {
+        let record = self.replay.take().ok_or("未指定基准任务")?;
+        let mut config = record["args"]["config"].clone();
+        let topology = config["geometry"]["tpms"].clone();
+        let obj = config.as_object_mut().ok_or("基准算例无效")?;
+        obj.remove("fluid_A");
+        obj.remove("fluid_B");
+        let grid = self
+            .rpc("case.preview_grid", json!({"config":config}))
+            .await?;
+        let job = self
+            .rpc("job.status", json!({"job_id":record["job_id"]}))
+            .await?;
+        if job["state"] != "completed"
+            || job["job_id"] != record["job_id"]
+            || job["route"] != "run.full"
+        {
+            return Err("基准任务身份不符".into());
+        }
+        let path = PathBuf::from(job["outputs"]["metrics"].as_str().ok_or("缺少基准指标")?);
+        if path.file_name().is_none_or(|f| f != "metrics.json") {
+            return Err("基准指标无效".into());
+        }
+        self.out = path.parent().ok_or("基准目录无效")?.to_owned();
+        self.job = job;
+        self.report = json!({"warnings":[]});
+        Ok(json!({"job":self.status(),"topology":topology,"grid":grid}))
+    }
+    fn disconnect(&mut self) {
+        self.connected = false;
+        self.handles = Handles::default();
+        self.result_id = None;
+        self.job = Value::Null;
+        self.resume_origin = None;
+        self.report = Value::Null;
+        self.exchange.take();
+        self.child.stdin.take();
+        self.child.stdout.take();
+        self.tree.stop();
+    }
+    pub fn alive(&mut self) -> bool {
+        if self.connected && matches!(self.child.try_wait(), Ok(None)) {
+            return true;
+        }
+        self.disconnect();
+        false
+    }
+    pub fn needs_confirmation(&self) -> bool {
+        self.active() || self.job["state"] == "paused"
+    }
     async fn rpc(&mut self, method: &str, params: Value) -> Reply<Value> {
         if !self.connected {
-            return Err("计算服务已断开，请重新打开工作台。".into());
+            return Err(OFFLINE.into());
         }
+        let result = self.exchange_rpc(method, params).await;
+        if !self.connected {
+            self.disconnect();
+            return Err(format!("{OFFLINE}{}", result.err().unwrap_or_default()));
+        }
+        result
+    }
+    async fn exchange_rpc(&mut self, method: &str, params: Value) -> Reply<Value> {
         self.seq += 1;
         let id = self.seq.to_string();
         let frame =
@@ -336,7 +428,7 @@ impl Worker {
                 return Ok(msg);
             }
         };
-        let mut reply = timeout(Duration::from_secs(60), exchange)
+        let mut reply = timeout(self.deadline, exchange)
             .await
             .map_err(|_| "计算服务响应超时")??;
         if reply["id"] != id || reply["jsonrpc"] != "2.0" {
@@ -404,17 +496,27 @@ impl Worker {
         let out = self.session.join(&key);
         args["output_dir"] = json!(out);
         args["checkpoint_interval_s"] = json!(60);
-        self.job = self
+        let submitted = self
             .rpc(
                 "job.submit",
                 json!({"route":route,"idempotency_key":key,"cpu_limit":1,"args":args}),
             )
             .await?;
+        self.resume_origin = (route == "run.resume").then(|| self.job.take());
+        self.job = submitted;
         self.out = out;
         Ok(self.status())
     }
-    fn status(&self) -> Value {
-        json!({"id":self.job["job_id"],"state":self.job["state"],"progress":self.job["latest"]["progress"]["data"]["percent"],"error":self.job["error"]["code"], "warnings":self.report["warnings"]})
+    fn status(&mut self) -> Value {
+        if !self.active() {
+            if let Some(mut paused) = self.resume_origin.take() {
+                if matches!(self.job["state"].as_str(), Some("failed" | "interrupted")) {
+                    paused["resume_failed"] = json!(true);
+                    self.job = paused;
+                }
+            }
+        }
+        json!({"id":self.job["job_id"],"state":self.job["state"],"progress":self.job["latest"]["progress"]["data"]["percent"],"error":self.job["error"]["code"],"resumeFailed":self.job["resume_failed"]==true, "warnings":self.report["warnings"]})
     }
     pub async fn control(&mut self, action: &str) -> Reply<Value> {
         if self.job.is_null() {
@@ -510,7 +612,9 @@ impl Worker {
             }
         };
         self.discard_mesh().await?;
+        let start = Instant::now();
         let desc = self.rpc(method, params.clone()).await?;
+        bench::mark("meshExportRpc", start);
         let id = desc["resource_id"].as_str().filter(|s| token(s));
         if id.is_some_and(|id| {
             self.handles
@@ -536,6 +640,7 @@ impl Worker {
             return Err("结果与任务不匹配".into());
         }
         self.discard_field().await?;
+        let start = Instant::now();
         let folder = Pinned::new(self.out.clone())?;
         let n = self
             .out
@@ -564,12 +669,16 @@ impl Worker {
             let m = &report["metrics"][k];
             metrics[k] = json!({"unit":m["spec"]["unit"],"value":m["value"],"status":m["status"]});
         }
+        bench::mark("metrics", start);
+        let start = Instant::now();
         let desc = self
             .rpc(
                 "result.export_field_block",
                 json!({"job_id":job,"expected_result_id":result}),
             )
             .await?;
+        bench::mark("fieldExportRpc", start);
+        let start = Instant::now();
         let id = desc["resource_id"]
             .as_str()
             .filter(|s| token(s))
@@ -590,6 +699,7 @@ impl Worker {
                 return Err(e);
             }
         };
+        bench::mark("fieldDescriptor", start);
         self.result_id = Some(result.to_owned());
         self.handles.live_field = Some((id, layout));
         Ok(
@@ -613,6 +723,7 @@ impl Worker {
         bytes: usize,
         validate: impl FnOnce(&[u8]) -> Reply<()>,
     ) -> Reply<Vec<u8>> {
+        let start = Instant::now();
         let data = if discard {
             Ok(vec![])
         } else {
@@ -621,11 +732,16 @@ impl Worker {
                 .ok_or_else(|| "交换已关闭".to_string())
                 .and_then(|p| p.read(&format!("{id}.bin"), bytes))
                 .and_then(|raw| {
+                    bench::mark("read", start);
+                    let check = Instant::now();
                     validate(&raw)?;
+                    bench::mark("validate", check);
                     Ok(raw)
                 })
         };
+        let release = Instant::now();
         self.release(id).await?;
+        bench::mark("releaseRpc", release);
         data
     }
     pub fn show_files(&self) -> Reply<()> {
@@ -639,19 +755,102 @@ impl Worker {
         Ok(())
     }
     pub async fn shutdown(&mut self) {
-        let _ = self.discard_all().await;
         self.exchange.take();
-        if self.connected {
-            let _ = self.rpc("sys.shutdown", json!({})).await;
-        }
-        self.child.stdin.take();
-        let _ = timeout(Duration::from_secs(8), self.child.wait()).await;
+        self.handles = Handles::default();
+        let _ = timeout(Duration::from_secs(7), async {
+            if self.connected {
+                let _ = self.rpc("sys.shutdown", json!({})).await;
+            }
+            self.child.stdin.take();
+            let _ = self.child.wait().await;
+        })
+        .await;
+        self.disconnect();
+        let _ = timeout(Duration::from_secs(1), self.child.wait()).await;
+        self._root.reclaim();
     }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    fn mock_worker() -> Worker {
+        let dir = home().join("tmp");
+        fs::create_dir_all(&dir).unwrap();
+        let child = Command::new("cmd.exe")
+            .args(["/d", "/q", "/c", "for /l %i in (1,1,128) do @pause >nul"])
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .kill_on_drop(true)
+            .spawn()
+            .unwrap();
+        let mut w = Worker::attach(
+            child,
+            &Watch::default(),
+            dir.clone(),
+            Pinned::new(dir.clone()).unwrap(),
+        )
+        .unwrap();
+        w.exchange = Some(Pinned::new(dir).unwrap());
+        w
+    }
+    #[tokio::test]
+    async fn stale_generation_cannot_access_replacement() {
+        let session = crate::Session::default();
+        let old = mock_worker();
+        let id = old.generation;
+        *session.worker.lock().await = Some(old);
+        assert!(session.current(id).await.is_ok());
+        let new = mock_worker();
+        let next = new.generation;
+        *session.worker.lock().await = Some(new);
+        assert!(session.current(id).await.is_err());
+        assert!(session.current(next).await.is_ok());
+    }
+    #[tokio::test]
+    async fn failed_resume_keeps_the_previous_checkpoint() {
+        let mut w = mock_worker();
+        w.job = json!({"state":"failed"});
+        w.resume_origin =
+            Some(json!({"state":"paused","job_id":"original","outputs":{"checkpoint":"saved.h5"}}));
+        let restored = w.status();
+        assert!(
+            restored["id"] == "original"
+                && restored["resumeFailed"] == true
+                && w.needs_confirmation()
+        );
+        assert_eq!(w.job["outputs"]["checkpoint"], "saved.h5");
+    }
+    #[tokio::test]
+    async fn timeout_and_exit_retire_handles() {
+        for exit in [true, false] {
+            let mut w = mock_worker();
+            w.handles.live_field = Some(("f".into(), Layout::default()));
+            w.handles.live_mesh = Some(("m".into(), MeshLayout::default()));
+            w.result_id = Some("result".into());
+            w.job = json!({"state":"running"});
+            if exit {
+                w.child.kill().await.unwrap();
+                assert!(!w.alive())
+            } else {
+                w.deadline = Duration::from_millis(1);
+                let error = w.rpc("test", json!({})).await.unwrap_err();
+                assert!(
+                    error.starts_with(OFFLINE) && error.contains("超时"),
+                    "{error}"
+                )
+            }
+            assert!(
+                !w.connected
+                    && w.result_id.is_none()
+                    && w.job.is_null()
+                    && w.exchange.is_none()
+                    && w.handles.live_field.is_none()
+                    && w.handles.live_mesh.is_none()
+            );
+            assert!(w.rpc("test", json!({})).await.is_err());
+        }
+    }
     #[test]
     fn isolated_handles() {
         let mut handles = Handles {

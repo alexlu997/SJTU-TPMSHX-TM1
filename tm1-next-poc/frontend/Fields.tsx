@@ -1,4 +1,5 @@
 import { lazy, Suspense, useLayoutEffect, useRef, useState } from 'react'
+import {observeSize,relative} from './dpi'
 import { Crosshair, Thermometer } from 'lucide-react'
 import { bilinear, weights, cell, center, idx, palette, phases, rgb, span, type Field, type Probe } from './data'
 const Surface=lazy(()=>import('./Surface'))
@@ -9,7 +10,7 @@ function Grid({f,p,k,probe,onPick,smooth}:{smooth:boolean;f:Field;p:number;k:num
   const px=(v:number)=>(v-x[0])/L, py=(v:number)=>1-(v-y[0])/H
   useLayoutEffect(()=>{
     const c=canvas.current!,ctx=c.getContext('2d')!
-    const obs=new ResizeObserver(()=>{
+    return observeSize(c,()=>{
       const b=c.getBoundingClientRect(),w=Math.round(b.width*devicePixelRatio),h=Math.round(b.height*devicePixelRatio)
       if(!w||!h)return
       c.width=w;c.height=h
@@ -31,13 +32,13 @@ function Grid({f,p,k,probe,onPick,smooth}:{smooth:boolean;f:Field;p:number;k:num
         ctx.fillStyle=`rgb(${rgb(f,f.values[p][idx(f,[i,j,k])]).join(',')})`
         ctx.fillRect(ux[i],uy[j+1],ux[i+1]-ux[i],uy[j]-uy[j+1])
       }
-    });obs.observe(c);return ()=>obs.disconnect()
+    })
   },[f,p,k,smooth])
   return <div className="plot">
     <b>{phases[p]}</b><small className="axis top">{(1000*H).toFixed(0)}</small><small className="axis bottom">0</small>
     <canvas aria-label={`${phases[p]}温度场`} ref={canvas} style={{aspectRatio:L/H}} onClick={e=>{
       const box=e.currentTarget.getBoundingClientRect()
-      const u=x[0]+L*(e.clientX-box.left)/box.width,v=y[0]+H*(box.bottom-e.clientY)/box.height
+      const [rx,ry]=relative(e,box),u=x[0]+L*rx,v=y[0]+H*ry
       if(u<x[0]||v<y[0]||u>x[x.length-1]||v>y[y.length-1])return
       const point:Probe=[cell(x,u),cell(y,v),k];point.cursor=[u,v];point.smooth=smooth;onPick(point)
     }}/>

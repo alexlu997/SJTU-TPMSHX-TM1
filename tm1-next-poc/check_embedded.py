@@ -67,10 +67,38 @@ try:
                                 phase='S', field=field, detail='low')
         assert exchange.release(d['resource_id']) == {'released': True}
     assert (cache.hits, cache.misses) == (before[0] + 1, before[1] + 1)
+    for name, code in [('result', 'result.invalid'), ('metrics', 'result.invalid'), ('identity', 'result.identity_mismatch')]:
+        broken = exchange.session_dir / 'test-input'
+        broken.write_bytes(b'truncated')
+        outputs = dict(job['outputs'])
+        if name != 'identity':
+            outputs[name] = broken
+        snapshot = dict(job, outputs=outputs)
+        expected = 'wrong-id' if name == 'identity' else wire['result_id']
+        for kind in ('field', 'surface'):
+            try:
+                if kind == 'field':
+                    exchange.export_job(snapshot, expected_result_id=expected)
+                else:
+                    export_surface_mesh(exchange, cache, job_snapshot=snapshot, expected_result_id=expected,
+                                        phase='S', field='Ts', detail='low')
+            except ProtocolError as exc:
+                assert exc.data['code'] == code, exc.data
+            else:
+                raise AssertionError((name, kind))
+            assert exchange._reserved_bytes == 0 and not list(exchange.session_dir.glob('*.bin'))
+        broken.unlink()
+    d = exchange.export_job(job)
+    path = exchange.session_dir / (d['resource_id'] + '.bin')
+    with path.open('r+b') as stream:
+        stream.truncate(d['byte_length'] - 8)
+    assert exchange.release(d['resource_id']) == {'released': True}
     assert exchange._reserved_bytes == 0 and not list(exchange.session_dir.glob('*.bin'))
 finally:
     exchange.close()
 assert not any((root / 'exchange').iterdir())
 print(json.dumps(dict(packages=packages, absent=absent, geometry_abi=abi, geometry_bytes=cold.nbytes,
                       cold_ms=(mid-start)*1000, hot_ms=(end-mid)*1000, result_cache_hits=1,
-                      checks=['block.busy', 'mesh.too_large', 'empty', 'repeat release', 'cache clear', 'Ts to Ta'])))
+                      reserved_bytes=exchange._reserved_bytes,
+                      checks=['block.busy', 'mesh.too_large', 'empty', 'repeat release', 'cache clear', 'Ts to Ta',
+                              'bad HDF5', 'bad metrics', 'wrong identity', 'truncated block release'])))

@@ -1,6 +1,6 @@
 import {useEffect,useRef,useState} from 'react'
 import {createRoot} from 'react-dom/client'
-import {invoke} from '@tauri-apps/api/core'
+import {benchmark,call as invoke,fieldTimings,open} from './bridge'
 import {Box,Check,ChevronDown,CircleAlert,Cpu,FolderOpen,Info,Layers,PanelRight,Pause,Play,RotateCcw,Sparkles,Square,X} from 'lucide-react'
 import {center,defaults,idx,interpolated,phases,presets,unpack,type Field,type Input,type Job,type Probe,type Session,type Report} from './data'
 import {Fields} from './Fields'
@@ -35,11 +35,15 @@ function request(preset:number,{tpms,...form}:Form):Input{
   if(Object.values(values).some(v=>!Number.isFinite(v)||v<=0))throw Error('请输入有效的正数。')
   return {preset,tpms,...values}
 }
-async function readFields(id:string,input:Input,grid:Preview){
+async function readFields(id:string,tpms:Input['tpms'],grid:Preview){
+  if(benchmark)fieldTimings.start=performance.now()
   const report=await invoke<Report>('describe',{id}),d=report.descriptor
+  if(benchmark)fieldTimings.described=performance.now()
   if(d.job_id!==id){await invoke('fields',{id:d.resource_id,discard:true});throw Error('结果已失效')}
   const raw=await invoke<ArrayBuffer>('fields',{id:d.resource_id,discard:false})
-  const f=unpack(raw,report,input.tpms,grid)
+  if(benchmark){fieldTimings.received=performance.now();fieldTimings.bytes=raw.byteLength}
+  const f=unpack(raw,report,tpms,grid)
+  if(benchmark)fieldTimings.unpacked=performance.now()
   if('__TM1_SELF_CHECK__' in window){
     const bytes=new Uint8Array(await crypto.subtle.digest('SHA-256',raw))
     Object.assign(window,{tm1Field:f,tm1Check:{...report,sha256:Array.from(bytes,b=>b.toString(16).padStart(2,'0')).join('')}})
@@ -53,7 +57,8 @@ function App(){
   const [field,setField]=useState<Field>(),[probe,setProbe]=useState<Probe|null>(null)
   const [snapshot,setSnapshot]=useState<{grid:Preview;input:Input}>(),[gridError,setGridError]=useState(''),[suggested,setSuggested]=useState<Form>()
   const grid=snapshot?.grid
-  const revision=useRef(0),requestId=useRef(0)
+  const revision=useRef(0),requestId=useRef(0),epoch=useRef(0),connecting=useRef(false)
+  const [offline,setOffline]=useState('')
   const result=page==='计算结果'&&field&&job,c=session?.cases[preset],locked=busy||job?.state==='paused'
   function change(next:Form){
     revision.current++;requestId.current++;setSnapshot(undefined);setGridError('');setSuggested(undefined);setForm(next)
@@ -63,8 +68,31 @@ function App(){
     setPreset(i);change(Object.fromEntries(Object.entries(defaults(s.cases[i])).map(([k,v])=>[k,String(v)])))
     setPage('算例设置');setPanel('检查器');setProject(false);setMsg('就绪')
   }
-  function connect(){setMsg('正在连接计算服务…');setErr('');invoke<Session>('connect').then(s=>{setSession(s);reset(s,2)}).catch(e=>{setMsg('未连接');setErr(String(e))})}
-  useEffect(()=>{connect();const escape=(e:KeyboardEvent)=>{if(e.key==='Escape')setProject(false)};window.addEventListener('keydown',escape);return ()=>window.removeEventListener('keydown',escape)},[])
+  async function connect(){
+    if(connecting.current)return
+    connecting.current=true;setMsg('正在连接计算服务…');setErr('')
+    try{
+      const s=await open();setSession(s);setOffline('')
+      if(!form.tpms)reset(s,2)
+      else setMsg('已重新连接，保留当前输入')
+    }catch(e){setMsg('未连接');setOffline(String(e))}
+    finally{connecting.current=false}
+  }
+  useEffect(()=>{
+    const lost=(e:Event)=>{
+      epoch.current++;revision.current++;requestId.current++;setSession(undefined);setBusy(false)
+      setJob(undefined);setSnapshot(undefined);setSuggested(undefined);setGridError('');setField(undefined);setProbe(null)
+      setPage('算例设置');setProject(false);setMsg('未连接');setOffline((e as CustomEvent<string>).detail)
+    }
+    const escape=(e:KeyboardEvent)=>{if(e.key==='Escape')setProject(false)}
+    window.addEventListener('tm1-offline',lost);window.addEventListener('keydown',escape);void connect()
+    if(benchmark)void import('./benchmark').then(m=>m.run(async()=>{
+      const r=await invoke<{job:Job;topology:Input['tpms'];grid:Preview}>('bench_replay')
+      const field=await readFields(r.job.id,r.topology,r.grid)
+      setJob(r.job);setField(field);setPage('计算结果');return field
+    }))
+    return ()=>{window.removeEventListener('keydown',escape);window.removeEventListener('tm1-offline',lost)}
+  },[])
   useEffect(()=>{
     if(!c)return
     const id=++requestId.current
@@ -89,20 +117,27 @@ function App(){
   }
   async function run(resume=false){
     if(!snapshot?.grid.axes)return
-    setBusy(true);setErr('');setProject(false);setMsg(resume?'正在恢复…':'正在预检…');setField(undefined);setProbe(null);setPage('算例设置');setJob(undefined)
+    const current=epoch.current
+    setBusy(true);setErr('');setProject(false);setMsg(resume?'正在恢复…':'正在预检…');setField(undefined);setProbe(null);setPage('算例设置');if(!resume)setJob(undefined)
     try{
       let s=resume?await invoke<Job>('job',{action:'resume'}):await invoke<Job>('simulate',{input:request(preset,form)})
       while(['submitted','running'].includes(s.state)){
         setJob(s);setMsg(s.state==='submitted'?'正在启动…':`计算中${s.progress==null?'':' · '+s.progress+'%'}`)
-        await new Promise(resolve=>setTimeout(resolve,180));s=await invoke<Job>('job',{action:'status'})
+        await new Promise(resolve=>setTimeout(resolve,180));if(current!==epoch.current)return
+        s=await invoke<Job>('job',{action:'status'})
       }
       setJob(s)
       if(s.state==='completed'){
-        setMsg('正在读取结果…');setField(await readFields(s.id,snapshot.input,snapshot.grid));setPage('计算结果');setMsg('计算完成')
-      }else if(s.state==='paused')setMsg('已暂停')
+        setMsg('正在读取结果…');const f=await readFields(s.id,snapshot.input.tpms,snapshot.grid)
+        if(current!==epoch.current)return
+        setField(f);setPage('计算结果');setMsg('计算完成')
+      }else if(s.state==='paused'){
+        setMsg('已暂停')
+        if(s.resumeFailed)setErr('恢复未完成，已保留原检查点。请核查后重试。')
+      }
       else if(s.state==='cancelled')setMsg('已取消')
       else throw Error('计算未完成，请检查输入与求解记录。')
-    }catch(e){setErr(String(e));setMsg('请核查')}finally{setBusy(false)}
+    }catch(e){if(current===epoch.current){setErr(String(e));setMsg(resume?'恢复未完成，请核查':'请核查')}}finally{if(current===epoch.current)setBusy(false)}
   }
   const running=busy&&job&&['submitted','running'].includes(job.state)
   const switchPanel=(s:string)=>{setPanel(panel===s?'':s);setProject(false)}
@@ -117,7 +152,7 @@ function App(){
       <i/>{['检查器','助手'].map((name,i)=><button key={name} aria-pressed={panel===name} onClick={()=>switchPanel(name)}>{i?<Sparkles/>:<PanelRight/>}{name}</button>)}
     </header>
     <main><nav><button aria-pressed={!result} onClick={()=>{setPage('算例设置');setPanel('检查器')}}><Box/>算例</button><button disabled={!field} aria-pressed={!!result} onClick={()=>setPage('计算结果')}><Layers/>结果</button><div className="grow"/><Cpu/><small>本机</small></nav>
-      <article>{err&&<div className="error" role="alert"><CircleAlert/><span>{err}</span>{!session?<button onClick={connect}>重试</button>:<button aria-label="关闭提示" onClick={()=>setErr('')}><X/></button>}</div>}
+      <article>{(offline||err)&&<div className="error" role="alert"><CircleAlert/><span>{offline||err}</span>{!session?<button onClick={connect}>{form.tpms?'重新连接':'重试'}</button>:<button aria-label="关闭提示" onClick={()=>setErr('')}><X/></button>}</div>}
        {result?<Fields key={field.result_id} f={field} probe={probe} onPick={setProbe}/>:c?<Plan p={grid} input={snapshot?.input} locked={locked} c={c} error={gridError}/>:<div className="grow"/>}
        <footer>{result?readouts.map(([key,label])=>{const m=field.metrics[key];return <div key={key}><small>{label}</small><strong>{m.value==null?'—':num(m.value)}</strong> {m.unit}</div>}):c&&<><div><small>求解网格</small><strong>{grid?.actual_shape?.join(' × ')??'—'}</strong></div><div><small>入口 A · 空气</small><strong>{form.ta?+num(+form.ta):'—'}</strong> K</div><div><small>入口 B · {preset>1?'水':'空气'}</small><strong>{form.tb?+num(+form.tb):'—'}</strong> K</div></>}</footer>
       </article>

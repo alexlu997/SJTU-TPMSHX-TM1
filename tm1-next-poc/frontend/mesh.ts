@@ -1,4 +1,4 @@
-import {invoke} from '@tauri-apps/api/core'
+import {call as invoke} from './bridge'
 import {useLayoutEffect, useState} from 'react'
 import type {Field, Input} from './data'
 import type {Preview} from './Plan'

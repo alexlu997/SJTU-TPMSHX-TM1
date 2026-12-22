@@ -2,6 +2,8 @@ import * as T from 'three'
 import {OrbitControls} from 'three/examples/jsm/controls/OrbitControls.js'
 import type {Preview} from './Plan'
 import {testing,transfers} from './mesh'
+import {benchmark} from './bridge'
+import {observeSize,relative} from './dpi'
 
 let renderer:T.WebGLRenderer|undefined
 function sharedRenderer(){
@@ -10,7 +12,6 @@ function sharedRenderer(){
   const context=canvas.getContext('webgl2',{antialias:true,alpha:true})
   if(!context)return
   renderer=new T.WebGLRenderer({canvas,context,alpha:true,antialias:true})
-  renderer.setPixelRatio(Math.min(devicePixelRatio,2))
   return renderer
 }
 window.addEventListener('pagehide',()=>{renderer?.dispose();renderer?.forceContextLoss();renderer=undefined})
@@ -34,7 +35,7 @@ function pixels(r:T.WebGLRenderer){
   }
   return {occupied,hash,x,y,geometries:r.info.memory.geometries,textures:r.info.memory.textures,transfers:{...transfers}}
 }
-declare global {interface Window {tm1Pixels?:()=>ReturnType<typeof pixels>;tm1GPU?:()=>{geometries:number;textures:number}}}
+declare global {interface Window {tm1Rotate?:()=>number;tm1Pixels?:()=>ReturnType<typeof pixels>;tm1GPU?:()=>{geometries:number;textures:number}}}
 
 export function viewport(target:HTMLDivElement,grid:Preview,onHit:(hit?:T.Intersection)=>void,onLost:()=>void){
   let moveSlice:((axis:number,position:number)=>void)|undefined
@@ -100,12 +101,15 @@ export function viewport(target:HTMLDivElement,grid:Preview,onHit:(hit?:T.Inters
     if(!w||!h)return
     const radius=.64*diag*Math.max(1,h/w)
     camera.left=-radius*w/h;camera.right=radius*w/h;camera.top=radius;camera.bottom=-radius
+    const dpr=Math.min(devicePixelRatio,2)
+    if(r!.getPixelRatio()!==dpr)r!.setPixelRatio(dpr)
     camera.updateProjectionMatrix();r!.setSize(w,h);render()
   }
-  const obs=new ResizeObserver(resize);obs.observe(target)
+  const unobserve=observeSize(target,resize)
   function intersect(e:MouseEvent){
     const rect=canvas.getBoundingClientRect(),ray=new T.Raycaster()
-    ray.setFromCamera(new T.Vector2(2*(e.clientX-rect.left)/rect.width-1,1-2*(e.clientY-rect.top)/rect.height),camera)
+    const [u,v]=relative(e,rect)
+    ray.setFromCamera(new T.Vector2(2*u-1,2*v-1),camera)
     return ray.intersectObjects(group.children,false)[0]
   }
   let down:number[]|undefined,drag:((e:PointerEvent)=>void)|undefined
@@ -135,14 +139,18 @@ export function viewport(target:HTMLDivElement,grid:Preview,onHit:(hit?:T.Inters
   canvas.addEventListener('pointermove',move);canvas.addEventListener('lostpointercapture',stop)
   canvas.addEventListener('webglcontextlost',onLost)
   orient(0);resize()
-  if(testing){
-    window.tm1Pixels=()=>{render();return pixels(r)}
-    window.tm1GPU=()=>({...r.info.memory})
+  if(testing)window.tm1Pixels=()=>{render();return pixels(r)}
+  if(testing||benchmark)window.tm1GPU=()=>({...r.info.memory})
+  if(benchmark)window.tm1Rotate=()=>{
+    const before=r.info.render.frame
+    controls.autoRotate=true;controls.update(1/60);controls.autoRotate=false
+    if(r.info.render.frame!==before+1||!r.info.render.triangles)throw Error('相机旋转未触发有效绘制')
+    return r.info.render.triangles
   }
   return {group,render,orient,slices(fn?:typeof moveSlice){moveSlice=fn;if(!fn)stop()},mark(p?:number[]){point=p?new T.Vector3().fromArray(p).add(group.position):undefined;render()},
     dispose(){
       delete window.tm1Pixels
-      obs.disconnect();controls.removeEventListener('change',render);controls.dispose()
+      delete window.tm1Rotate;unobserve();controls.removeEventListener('change',render);controls.dispose()
       canvas.removeEventListener('pointerdown',start,true);canvas.removeEventListener('click',click)
       canvas.removeEventListener('pointermove',move);canvas.removeEventListener('lostpointercapture',stop)
       canvas.removeEventListener('webglcontextlost',onLost)

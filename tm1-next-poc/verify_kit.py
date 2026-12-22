@@ -1,4 +1,4 @@
-"""Install and check the M0.3 kit in a new local sandbox with a restricted PATH."""
+"""Install and check the M0.4 kit in a new local sandbox with a restricted PATH."""
 import hashlib
 import json
 import os
@@ -9,8 +9,8 @@ from time import perf_counter
 from test_engine import check_webview
 
 HERE = Path(__file__).resolve().parent
-SETUP = HERE / 'TM1-Next-M03-x64.exe'
-SOURCE = HERE / 'stage-m03'
+SETUP = HERE / 'TM1-Next-M04-x64.exe'
+SOURCE = HERE / 'stage-m04'
 REPORTS = HERE / 'reports'
 
 
@@ -23,7 +23,7 @@ def inventory(root):
 
 
 def main():
-    dest = HERE / 'sandbox' / ('M03 本机测试 ' + sha(SETUP)[:10])
+    dest = HERE / 'sandbox' / ('M04 本机测试 ' + sha(SETUP)[:10])
     if dest.exists():
         raise FileExistsError(dest)
     dest.parent.mkdir(exist_ok=True)
@@ -56,10 +56,10 @@ def main():
     rows, meshes = check_webview(dest)
     print('Mesh wire hashes matched:', len(meshes), 'bytes:', sum(meshes))
     REPORTS.mkdir(exist_ok=True)
-    (REPORTS / 'm03-embedded.json').write_text(json.dumps(embedded, indent=2) + '\n')
-    (REPORTS / 'm03-inventory.json').write_text(json.dumps({k.as_posix(): v for k, v in source.items()},
+    (REPORTS / 'm04-embedded.json').write_text(json.dumps(embedded, indent=2) + '\n')
+    (REPORTS / 'm04-inventory.json').write_text(json.dumps({k.as_posix(): v for k, v in source.items()},
                                                           sort_keys=True, indent=2) + '\n')
-    lines = ['# TM1 Next M0.3 — local Windows x64 verification', '',
+    lines = ['# TM1 Next M0.4 — local Windows x64 verification', '',
              'Local workflow verification only. Do not redistribute or use these results for design decisions.', '',
              '## Installed artifacts', '']
     for path in (SETUP, exe):
@@ -67,9 +67,9 @@ def main():
         lines.append('- ' + line)
         print(line)
     commit = (dest / 'engine-commit.txt').read_text().strip()
-    lines.extend(['', f'Worker `{commit}`. All {len(source)} installed files matched `stage-m03` before launch.',
+    lines.extend(['', f'Worker `{commit}`. All {len(source)} installed files matched `stage-m04` before launch.',
                   'The child environment used only Windows System32 on PATH, without PYTHONPATH or library overrides.',
-                  'See `m03-inventory.json` for SHA-256 of every staged file.', '', '### Published libraries', ''])
+                  'See `m04-inventory.json` for SHA-256 of every staged file.', '', '### Published libraries', ''])
     for name, info in json.loads((dest / 'native-hashes.json').read_text()).items():
         lines.append(f"- `{name}`: `{info['verified_source_commit']}`, SHA-256 `{info['sha256']}`")
     lines.extend(['', f"Geometry ABI {embedded['geometry_abi']}. Embedded distributions: " + ', '.join(embedded['packages']) + '.',
@@ -77,8 +77,8 @@ def main():
                   'NumPy ships its own libscipy_openblas64 DLL. This BLAS library is not the SciPy Python package.',
                   'No preset property tables. All session table folders and the exchange directory were empty after exit.',
                   '', '## Checks', '',
-                  '`pnpm run build`, `cargo fmt --check`, seven offline Rust units, the separate real-engine integration test,',
-                  'the portable offline release build and three Node/Three.js tests passed (`m03-build.log`).',
+                  '`pnpm run build`, `cargo fmt --check`, 14 offline Rust units, the separate real-engine integration test,',
+                  'the portable offline release build and four Node/Three.js tests passed (`m04-build.log`).',
                   f'Hidden WebView2 self-check: {elapsed:.2f} s. Raw data: `{dest / "self-check.json"}`.',
                   'The installed self-check ran real solves. Separate single-thread direct API calls on the host verified every',
                   'saved field, design array, grid entry, run status, metric and design qualification, and the exact field bytes.', '',
@@ -110,9 +110,9 @@ def main():
                   f"hot {embedded['hot_ms']:.3f} ms. One local sample per path, excluding publication, IPC and rendering.",
                   'The hot lookup returned the same object. A separate saved-result Ts to Ta switch added one miss and one hit.',
                   'Verified busy quota, oversize rejection, empty phase without a file, repeat release and cache clearing.',
-                  'These checks use the installed Python runtime (`m03-embedded.json`).', '',
+                  'These checks use the installed Python runtime (`m04-embedded.json`).', '',
                   'These are same-machine integration checks, not independent physical validation, a clean OS test, or a release audit.'])
-    (REPORTS / 'm03-verification.md').write_text('\n'.join(lines) + '\n', encoding='utf-8')
+    (REPORTS / 'm04-verification.md').write_text('\n'.join(lines) + '\n', encoding='utf-8')
 
 
 if __name__ == '__main__':

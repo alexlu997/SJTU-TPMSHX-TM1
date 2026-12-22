@@ -10,8 +10,8 @@ import zipfile
 
 POC = Path(__file__).resolve().parent
 ROOT = Path(os.environ['TM1_ROOT'])
-KIT = POC / 'stage-m03'
-REVISION = 'a73bbe1b0964a390acaac480cf06681add3e12e1'
+KIT = POC / 'stage-m04'
+REVISION = 'af2d01acaac4f71769e3fa68effa8c42daabb468'
 BASE_NATIVE = '33d72a0e3d626f049890bf254bd94f5118306fae'
 ENGINE = KIT / 'engine'
 PYTHON = ENGINE / 'python'
@@ -80,7 +80,7 @@ def stage():
     records['_tm1_geometry.pyd']['abi'] = 5
     place(POC / 'src-tauri/target/release/tm1-next.exe', KIT / 'TM1.exe')
     (KIT / 'native-hashes.json').write_text(json.dumps(records, indent=2))
-    (KIT / 'LOCAL-TEST-ONLY.txt').write_text('Local M0.3 workflow test only. Not for redistribution.\n'
+    (KIT / 'LOCAL-TEST-ONLY.txt').write_text('Local M0.4 workflow test only. Not for redistribution.\n'
         'Do not use the results for engineering decisions.\n'
         'Requires Windows x64 with WebView2. No AI or optimization service is included.\n')
     print(records)

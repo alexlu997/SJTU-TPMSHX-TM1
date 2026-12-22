@@ -4,6 +4,7 @@ import {cell,center,type Probe} from './data'
 import {gridMaterial,lattice,pick,planes} from './geometry'
 import {fieldCodes,phaseCodes,useMesh,type Source} from './mesh'
 import {views,viewport} from './viewport'
+import {benchmark,fieldTimings} from './bridge'
 import './surface.css'
 
 const modes=['简化外表面','TPMS 晶格','正交切片']
@@ -58,6 +59,7 @@ export default function Surface(props:Props){
     setReady(!!obj)
     if(obj)v.group.add(obj)
     v.render()
+    if(benchmark&&obj&&f&&mode===0&&fieldTimings.unpacked&&!fieldTimings.submitted)fieldTimings.submitted=performance.now()
     return ()=>{
       if(!obj)return
       v.group.remove(obj);obj.geometry.dispose()
