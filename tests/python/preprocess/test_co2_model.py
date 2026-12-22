@@ -10,7 +10,7 @@ from tm1.data_types.compute_config import (
 from tm1.physical_models import co2_correlations as co2
 from tm1.physical_models.co2_props import co2_prop
 from tm1.physical_models.fluid_props import get
-from tests.python.local_heat_transfer_reference import local_nusselt, real_fluid_hv_local_field
+from tests.python.support.local_heat_transfer_reference import local_nusselt, real_fluid_hv_local_field
 from tm1.physical_models.nu_correlations import NU_LAM_FLOOR
 from tm1.preprocess.api import prepare_case
 

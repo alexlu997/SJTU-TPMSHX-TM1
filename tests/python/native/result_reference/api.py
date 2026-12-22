@@ -9,7 +9,7 @@ from tm1.data_types.performance_result import MetricValue, PerformanceResult
 from tm1.data_types.persistence_validation import validate_result_declarations
 from . import metrics as metric_functions
 from .applicability import evaluate_applicability  # noqa: F401
-from tests.python.result_balance_reference import evaluate_physical_balance  # noqa: F401
+from tests.python.support.result_balance_reference import evaluate_physical_balance  # noqa: F401
 from .qualification import evaluate_qualification  # noqa: F401
 
 def evaluate(result: FieldResult, metric_spec: MetricSpec | None = None) -> PerformanceResult:

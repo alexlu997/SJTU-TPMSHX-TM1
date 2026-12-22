@@ -1,6 +1,6 @@
 # Stable public JSON API and integration contracts
 
-`tm1.api` (`python/api.py`) provides a thin, stateless, Qt-free JSON facade for
+`tm1.api` (`src/tm1/api.py`) provides a thin, stateless, Qt-free JSON facade for
 inverse modeling pipelines, surrogate data generation, MCP servers, and AI
 agents. Every response includes `api_version` (`"1.0"`) and serializes with
 `allow_nan=False` (non-finite floats normalize to `null`).

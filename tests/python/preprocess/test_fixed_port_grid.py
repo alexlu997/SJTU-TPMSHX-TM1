@@ -4,13 +4,13 @@ import json
 import numpy as np
 import pytest
 
-from tm1.cpp_interface._native_preparation_3d import pack_input
+from tm1.cpp_interface.native_preparation_3d import pack_input
 from tm1.data_types.compute_config import ComputeConfig, PartialBCConfig
 from tm1.data_types.portable_data import mutable_data
 from tm1.file_io.case_io import load_case, save_case
 from tm1.preprocess import api, preflight
 from tm1.solvers.full_3d import validate_saved_case
-from tests.python.cases_3d import air_air_config
+from tests.python.support.cases_3d import air_air_config
 
 def _config(cells=(2, 12, 24, 12, 2), ny=24, nz=9, lengths=(.182, .042, .042)):
     cfg = air_air_config()

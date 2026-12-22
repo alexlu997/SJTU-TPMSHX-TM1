@@ -7,7 +7,7 @@ import pytest
 
 from tm1.cpp_interface import extensions
 
-_STUB_DIR = Path(__file__).resolve().parents[3] / 'python' / 'cpp_interface'
+_STUB_DIR = Path(__file__).resolve().parents[3] / 'src' / 'tm1' / 'cpp_interface'
 
 
 def _stub_symbols(path: Path) -> set[str]:

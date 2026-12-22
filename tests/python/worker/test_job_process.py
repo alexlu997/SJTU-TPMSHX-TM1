@@ -10,7 +10,7 @@ from tm1.applications.protocol.catalog import Catalog
 from tm1.applications.worker.job_store import TERMINAL
 from tm1.file_io.text_file import read_json, write_json
 from tm1.run_control.module_ports import RunControl, resolve_control
-from tests.python.gui_worker_support import win as win
+from tests.python.support.gui_worker_support import win as win
 from .client import Client, worker
 from .job_probe import wait_file
 from .test_jobs import run_args
@@ -253,7 +253,7 @@ def test_killed_worker_and_child_recover_through_the_lock(tmp_path):
 def test_real_window_remains_open_after_its_job_child_crashes(win, monkeypatch):
     from PySide6.QtWidgets import QMessageBox
     from shiboken6 import isValid
-    from tests.python.gui_worker_support import _configure, _wait_for
+    from tests.python.support.gui_worker_support import _configure, _wait_for
     _configure(win, monkeypatch, '2d')
     errors, children, running = [], [], []
     monkeypatch.setattr(QMessageBox, 'critical', lambda *args: errors.append(args[-1]))

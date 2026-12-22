@@ -1,5 +1,10 @@
 import multiprocessing
+from pathlib import Path
 import sys
+
+_SRC = str(Path(__file__).resolve().parent / 'src')
+if _SRC not in sys.path:
+    sys.path.insert(0, _SRC)
 
 STAGES = ('prepare', 'solve', 'postprocess', 'run', 'resume')
 MODES = ('gui', 'worker', *STAGES, 'summary', 'design', 'optimize')

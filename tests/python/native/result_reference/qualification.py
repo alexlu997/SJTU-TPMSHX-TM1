@@ -1,7 +1,7 @@
 import numpy as np
 
 from .applicability import evaluate_applicability
-from tests.python.result_balance_reference import evaluate_physical_balance
+from tests.python.support.result_balance_reference import evaluate_physical_balance
 
 _REQUIRED_METRICS = ('Q', 'Q_B', 'dP_A', 'dP_B', 'T_out_A', 'T_out_B')
 

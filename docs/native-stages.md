@@ -11,7 +11,7 @@ All four native extensions are built with CMake + nanobind 3.1.0 via `engineerin
 
 ## Binding and loading rules
 
-- `python/cpp_interface/extensions.py` loads at most one build of each stage per process (byte-identical copies share the loaded image; switching builds requires a new process).
+- `src/tm1/cpp_interface/extensions.py` loads at most one build of each stage per process (byte-identical copies share the loaded image; switching builds requires a new process).
 - Bindings hold the GIL while unpacking/creating Python objects, copy/detach outputs into owned buffers, and release the GIL (`nb::gil_scoped_release`) around heavy native computation.
 - `_tm1_preparation` and `_tm1_solver` link static CoolProp independently; `_tm1_geometry` and `_tm1_result` have no CoolProp dependency.
 - All array inputs and outputs are contiguous `float64` (fields/coordinates) or `int32` (zone labels).

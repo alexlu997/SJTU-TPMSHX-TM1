@@ -79,32 +79,28 @@ Thumbs.db
 docs/superpowers/
 
 # Per-machine UI state (auto-generated at runtime, never shared)
-python/.last_session.json
-# Workspace B/C session slots and the active-workspace marker
-python/.last_session_*.json
-python/.workspace
-python/.session_timeline.jsonl
-python/.theme
-python/.density
-python/.accent
-python/.first_run_done
-python/.user_presets.json
+src/tm1/.last_session.json
+src/tm1/.last_session_*.json
+src/tm1/.workspace
+src/tm1/.session_timeline.jsonl
+src/tm1/.theme
+src/tm1/.density
+src/tm1/.accent
+src/tm1/.first_run_done
+src/tm1/.user_presets.json
 
 # Regeneratable optimizer run outputs + generated inputs.
-# Historical runs are indexed in docs/history/retired-tools.md; new outputs
-# remain local wherever the launch CWD puts them.
 opt_runs/
-python/opt_runs/
-python/nTop_inputs/
+src/tm1/opt_runs/
+src/tm1/nTop_inputs/
 
 # Offline research outputs (not runtime model resources)
 /reports/
 
 # Agent / tooling scratch (per-machine, not project content)
 /.agents/
-python/.agents/
-python/skills-lock.json
-python/development/runs/_out/
+src/tm1/.agents/
+src/tm1/skills-lock.json
 
 # Python packaging metadata (editable installs write into the source tree)
 *.egg-info/

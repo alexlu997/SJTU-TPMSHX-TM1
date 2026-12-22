@@ -8,7 +8,7 @@ Keep shared environments outside task worktrees and point `.venv-path` (gitignor
 
 ```bash
 python -m pip install -r engineering/requirements/base.txt
-python -m tm1.development.runs.tools.check_locked_environment engineering/requirements/base.txt
+PYTHONPATH=src python -m tm1.dev_tools.check_locked_environment engineering/requirements/base.txt
 python -m pip check
 ```
 
@@ -31,13 +31,13 @@ In a linked worktree without local builds, point to the primary checkout's libra
 
 ```bash
 python main.py                                    # Launch GUI
-python main.py summary examples/three_module/air_2d.json --dry-run
-python main.py run examples/three_module/air_2d.json -o .cache/air_2d
-python main.py design examples/three_module/design_case.json -o .cache/design
+python main.py summary examples/cases/air_2d.json --dry-run
+python main.py run examples/cases/air_2d.json -o .cache/air_2d
+python main.py design examples/cases/design_case.json -o .cache/design
 python main.py optimize INPUT.json .cache/opt
 ```
 
-Three-stage Python entry (`python/compute.py`):
+Three-stage Python entry (`src/tm1/compute.py`):
 
 ```python
 from tm1.data_types.compute_config import ComputeConfig
@@ -50,4 +50,4 @@ field = run_case(case)
 perf = evaluate(case, field)
 ```
 
-See [examples/three_module/](../examples/three_module/) for runnable 2D, 3D, parameter-scan, and design-field scripts.
+See [examples/](../examples/) (`cases/` and `scripts/`) for runnable 2D, 3D, parameter-scan, and design-field scripts.

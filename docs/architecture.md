@@ -14,10 +14,10 @@ tm1.api / applications (cli, design, optimization, gui, worker)
 Shared support: data_types / physical_models / model_configs / file_io / run_control / cpp_interface
 ```
 
-- All `python/physical_models/` calls into `python/cpp_interface/` funnel through the single internal gateway `python/physical_models/_native_gateway.py`.
+- All `src/tm1/physical_models/` calls into `src/tm1/cpp_interface/` funnel through the single internal gateway `src/tm1/physical_models/_native_gateway.py`.
 - Numerical layers (`api`, `preprocess`, `solvers`, `postprocess`, `physical_models`, `cpp_interface`, `applications/design`, `applications/optimization`) remain strictly free of Qt.
 - Missing native libraries or ABI mismatches fail explicitly with no numerical fallback.
-- Physical constants live in `python/model_configs/model_parameters_v1.json` and `preparation_df_v1.json`; `engineering/scripts/generate_native_model_coefficients.py` generates C++ headers from them so C++ and Python never duplicate constants.
+- Physical constants live in `src/tm1/model_configs/model_parameters_v1.json` and `preparation_df_v1.json`; `engineering/scripts/generate_native_model_coefficients.py` generates C++ headers from them so C++ and Python never duplicate constants.
 
 ## Four native images (`native/lib/<host>/`)
 
@@ -31,9 +31,8 @@ Shared support: data_types / physical_models / model_configs / file_io / run_con
 ## Repository layout
 
 - `main.py` — application entry point (`gui`, `worker`, `prepare`/`solve`/`postprocess`/`run`/`resume`, `summary`, `design`, `optimize`).
-- `tm1.py` — checkout import loader mapping `tm1` to `python/`.
-- `python/api.py` — stable stateless JSON API facade (`tm1.api`) with JSON Schema export for automation, inverse modeling, and MCP/agent integration.
-- `python/applications/` — `design/` (Quick Design, 3D verification, `multi_fidelity.py`), `optimization/` (BO sampling, failure model, acquisition, fine-check policy/evidence/recommendations), `gui/` (`shell_wiring.py`, split panels), `worker/`, `cli/`.
+- `src/tm1/` — standard `src/` Python package (`tm1`); includes `api.py` (stateless JSON API + JSON Schema export), `compute.py`, stage APIs (`preprocess/`, `solvers/`, `postprocess/`), `cpp_interface/` (with `.pyi` stubs), `applications/` (`design/`, `optimization/`, `gui/`, `worker/`, `cli/`, `recovery.py`), and `dev_tools/`.
 - `native/` — C++ geometry, preprocess, solver, postprocess, numerics, headers, and nanobind bindings.
-- `tests/` — Python regression suite (`tests/python/`, 1,626+ fast tests) and standalone C++ unit/smoke tests (`tests/cpp/`).
+- `tests/` — Python regression suite (`tests/python/`, organized by subsystem + `support/`) and standalone C++ unit/smoke tests (`tests/cpp/`).
+- `examples/` — sample JSON cases (`examples/cases/`) and runnable scripts (`examples/scripts/`).
 - `engineering/` — locked dependency build scripts, CMake configs, and third-party notices.

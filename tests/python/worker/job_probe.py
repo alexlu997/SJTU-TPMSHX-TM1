@@ -23,7 +23,7 @@ def stall_candidate(cases, topo, l, t, *args, control, **kwargs):
     return Design(False, topo=topo, l=l, t=t, reason='probe candidate')
 
 def child(mode, directory):
-    from tm1.applications.execution import recovery
+    from tm1.applications import recovery
     if mode in ('late-exit', 'deadline-exit'):
         os._exit(9)  # The child ends before child.ready.
     if mode == 'spawn-after-child-born':
