@@ -1,0 +1,93 @@
+from dataclasses import replace
+from copy import deepcopy
+from math import isfinite
+
+from tm1.data_types.case_data import CaseData
+from tm1.data_types.compute_config import ComputeConfig, validate_air_inlet_pressure
+from tm1.data_types.numeric_inputs import reject_boolean
+from . import _metadata
+
+def prepare_case(config: ComputeConfig, *, case_id: str) -> CaseData:
+    targets = {side: getattr(config, 'fluid_' + side).mass_flow_kg_s for side in 'AB'
+               if getattr(config, 'fluid_' + side).mass_flow_kg_s is not None}
+    if targets:
+        return _prepare_mass_flow_case(deepcopy(config), targets, case_id=case_id)
+    if config.is_3d:
+        from .prepare_3d import prepare_case as prepare
+    else:
+        from .prepare_2d import prepare_case as prepare
+    try:
+        return _metadata.prepare_with_metadata(prepare, config, case_id=case_id)
+    except (ValueError, TypeError, ArithmeticError):
+        if isinstance(config, ComputeConfig):
+            config.validate()
+        raise
+
+def prepare_inlet_mass_capacities(config: ComputeConfig) -> dict[str, float]:
+    config = deepcopy(config).validate_static_inputs()
+    if not config.is_3d:
+        from . import prepare_2d as preparation
+        return preparation.capacities(config)
+    from .prepare_3d import capacities
+    return capacities(config)
+
+def prepare_fixed_mass_flow_case(
+    config: ComputeConfig, *, mass_flow_A_kg_s: float,
+    mass_flow_B_kg_s: float, case_id: str,
+) -> CaseData:
+    config, targets = _fixed_mass_flow_inputs(config, mass_flow_A_kg_s, mass_flow_B_kg_s)
+    return _prepare_mass_flow_case(config, targets, case_id=case_id)
+
+def _prepare_mass_flow_case(config, targets, *, case_id):
+    if config.is_3d:
+        from .prepare_3d import prepare_mass_flow_case as prepare_3d
+        return _metadata.prepare_fixed_flow_with_metadata(prepare_3d, config, targets, case_id=case_id)
+    from .prepare_2d import prepare_mass_flow_case as prepare
+    return prepare(config, targets, case_id=case_id)
+
+def resolve_fixed_mass_flow_config(
+    config: ComputeConfig, *, mass_flow_A_kg_s: float, mass_flow_B_kg_s: float,
+) -> ComputeConfig:
+    config, targets = _fixed_mass_flow_inputs(config, mass_flow_A_kg_s, mass_flow_B_kg_s)
+    if not config.is_3d:
+        from . import prepare_2d as preparation
+        return preparation.resolve(config, targets=tuple(targets[side] for side in 'AB'))
+    from .prepare_3d import resolve
+    return resolve(config, targets=tuple(targets[side] for side in 'AB'))
+
+def resolve_inlet_flow_config(config: ComputeConfig) -> ComputeConfig:
+    for side in ('A', 'B'):
+        fluid = getattr(config, 'fluid_' + side)
+        if fluid.type == 'air':
+            validate_air_inlet_pressure(fluid.P_in_Pa, side=side, field=f'fluid_{side}.P_in_Pa')
+    targets = {side: getattr(config, 'fluid_' + side).mass_flow_kg_s for side in 'AB'
+               if getattr(config, 'fluid_' + side).mass_flow_kg_s is not None}
+    if not targets:
+        return config
+    if not config.is_3d:
+        from . import prepare_2d as preparation
+        return preparation.resolve(config)
+    from .prepare_3d import resolve
+    return resolve(config)
+
+def _fixed_mass_flow_inputs(config, flow_a, flow_b):
+    config = deepcopy(config)
+    if config.fluid_A is None or config.fluid_B is None:
+        raise ValueError('fixed mass flow requires a dual-fluid ComputeConfig')
+    if not config.is_3d:
+        if config.geometry.Lz_m is not None:
+            reject_boolean(config.geometry.Lz_m)
+        if config.geometry.Lz_m is None or not isfinite(config.geometry.Lz_m) or config.geometry.Lz_m <= 0:
+            raise ValueError('2D total mass flow requires a positive physical Lz_m')
+    targets = {'A': flow_a, 'B': flow_b}
+    for side, target in targets.items():
+        reject_boolean(target)
+        if not isfinite(target) or target <= 0:
+            raise ValueError(f'mass_flow_{side}_kg_s must be finite and positive')
+    config = replace(config, **{'fluid_' + side: replace(getattr(config, 'fluid_' + side),
+                       mass_flow_kg_s=None) for side in 'AB'})
+    return config, targets
+
+def prepare_quick_design(*args, **kwargs) -> CaseData:
+    from .quick_design import prepare_quick_design as prepare
+    return _metadata.prepare_quick_with_metadata(prepare, *args, **kwargs)

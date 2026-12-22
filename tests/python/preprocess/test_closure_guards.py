@@ -11,7 +11,7 @@ from tm1.physical_models.nu_correlations import nu_water_topo
 from tm1.physical_models.df_surrogate.predict import predict_dP_compressible
 from tm1.data_types.compute_config import (ComputeConfig, FluidConfig,
                                          ZoneInputConfig)
-from tm1.preprocess.two_d.preparation import prepare_case
+from tm1.preprocess.prepare_2d import prepare_case
 from tm1.physical_models.zone_config import ZoneConfig
 
 def test_geometry_near_degenerate_raises_instead_of_zero_eps():

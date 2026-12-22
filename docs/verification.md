@@ -11,11 +11,11 @@ QT_QPA_PLATFORM=offscreen MPLCONFIGDIR=.cache/mpl XDG_CACHE_HOME=.cache/xdg \
   python -m pytest -m "not slow and not heavy" tests/python
 
 # Offscreen GUI startup and navigation smoke
-QT_QPA_PLATFORM=offscreen MPLCONFIGDIR=.cache/mpl XDG_CACHE_HOME=.cache/xdg \
-  python -m tm1.development.runs.smokes.smoke_ui_offscreen
+PYTHONPATH=src QT_QPA_PLATFORM=offscreen MPLCONFIGDIR=.cache/mpl XDG_CACHE_HOME=.cache/xdg \
+  python -m tm1.dev_tools.smoke_ui_offscreen
 
 # Environment lock verification
-python -m tm1.development.runs.tools.check_locked_environment engineering/requirements/base.txt
+PYTHONPATH=src python -m tm1.dev_tools.check_locked_environment engineering/requirements/base.txt
 python -m pip check
 ```
 

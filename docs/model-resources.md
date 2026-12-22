@@ -1,9 +1,9 @@
 # Model resources and calibration provenance
 
-Single-source model parameters live in `python/model_configs/`:
+Single-source model parameters live in `src/tm1/model_configs/`:
 - `model_parameters_v1.json`: TPMS geometry correlations, Nu coefficients, applicability envelopes, and solver defaults.
 - `preparation_df_v1.json`: Darcy-Forchheimer resistance surrogate parameters and experimental `s_F` calibration factors.
-- `python/physical_models/df_surrogate/_prebuilt/*.csv`: prebuilt surrogate lookup tables.
+- `src/tm1/physical_models/df_surrogate/_prebuilt/*.csv`: prebuilt surrogate lookup tables.
 
 After editing JSON model parameters, regenerate C++ headers with:
 

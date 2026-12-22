@@ -4,7 +4,7 @@ import json
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[2]
-CATALOG = ROOT / 'python/model_configs/diagnostic_codes_v1.json'
+CATALOG = ROOT / 'src/tm1/model_configs/diagnostic_codes_v1.json'
 HEADER = ROOT / 'native/include/tpmshx/diagnostic_codes.hpp'
 
 def render():

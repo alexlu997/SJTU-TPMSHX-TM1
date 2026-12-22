@@ -27,6 +27,7 @@ jobs:
     runs-on: macos-15
     timeout-minutes: 60
     env:
+      PYTHONPATH: src
       MPLCONFIGDIR: .cache/mpl
       XDG_CACHE_HOME: .cache/xdg
       OPENBLAS_NUM_THREADS: '1'
@@ -43,7 +44,7 @@ jobs:
         uses: actions/cache@v4
         with:
           path: native/lib/macos-arm64
-          key: native-lib-v1-macos-arm64-${{ hashFiles('native/**', 'engineering/native_build/**', 'engineering/scripts/build_native_dependencies.py', 'engineering/scripts/build_coolprop.py', 'engineering/scripts/generate_native_model_coefficients.py', 'python/model_configs/**', 'python/physical_models/df_surrogate/_prebuilt/**', 'engineering/requirements/base.txt') }}
+          key: native-lib-v1-macos-arm64-${{ hashFiles('native/**', 'engineering/native_build/**', 'engineering/scripts/build_native_dependencies.py', 'engineering/scripts/build_coolprop.py', 'engineering/scripts/generate_native_model_coefficients.py', 'src/tm1/model_configs/**', 'src/tm1/physical_models/df_surrogate/_prebuilt/**', 'engineering/requirements/base.txt') }}
       - name: Compute CoolProp cache key
         id: coolprop-key
         if: steps.native-lib-cache.outputs.cache-hit != 'true'
@@ -93,6 +94,7 @@ jobs:
     runs-on: windows-2025
     timeout-minutes: 60
     env:
+      PYTHONPATH: src
       MPLCONFIGDIR: .cache/mpl
       XDG_CACHE_HOME: .cache/xdg
       OPENBLAS_NUM_THREADS: '1'
@@ -120,7 +122,7 @@ jobs:
         uses: actions/cache@v4
         with:
           path: native/lib/windows-x64
-          key: native-lib-v1-windows-x64-${{ hashFiles('native/**', 'engineering/native_build/**', 'engineering/scripts/build_native_dependencies.py', 'engineering/scripts/build_coolprop.py', 'engineering/scripts/generate_native_model_coefficients.py', 'python/model_configs/**', 'python/physical_models/df_surrogate/_prebuilt/**', 'engineering/requirements/base.txt') }}
+          key: native-lib-v1-windows-x64-${{ hashFiles('native/**', 'engineering/native_build/**', 'engineering/scripts/build_native_dependencies.py', 'engineering/scripts/build_coolprop.py', 'engineering/scripts/generate_native_model_coefficients.py', 'src/tm1/model_configs/**', 'src/tm1/physical_models/df_surrogate/_prebuilt/**', 'engineering/requirements/base.txt') }}
       - name: Compute CoolProp cache key
         id: coolprop-key
         if: steps.native-lib-cache.outputs.cache-hit != 'true'
@@ -172,6 +174,7 @@ jobs:
     runs-on: macos-15
     timeout-minutes: 30
     env:
+      PYTHONPATH: src
       QT_QPA_PLATFORM: offscreen
       MPLCONFIGDIR: .cache/mpl
       XDG_CACHE_HOME: .cache/xdg
@@ -194,13 +197,13 @@ jobs:
         shell: bash
         run: |
           python -m pip install --disable-pip-version-check --no-compile -r engineering/requirements/base.txt
-          python -m tm1.development.runs.tools.check_locked_environment engineering/requirements/base.txt
+          python -m tm1.dev_tools.check_locked_environment engineering/requirements/base.txt
           python -m pip check
       - name: Run core pytest suite and GUI smoke
         shell: bash
         run: |
           python -m pytest -n auto --dist loadscope --timeout=60 -m "not slow and not heavy" -q tests/python
-          python -m tm1.development.runs.smokes.smoke_ui_offscreen
+          python -m tm1.dev_tools.smoke_ui_offscreen
 
   tests-windows:
     needs: native-build-windows
@@ -212,6 +215,7 @@ jobs:
     runs-on: windows-2025
     timeout-minutes: 30
     env:
+      PYTHONPATH: src
       QT_QPA_PLATFORM: offscreen
       MPLCONFIGDIR: .cache/mpl
       XDG_CACHE_HOME: .cache/xdg
@@ -235,7 +239,7 @@ jobs:
         run: |
           python -m pip install --disable-pip-version-check --no-compile -r engineering/requirements/base.txt
           if [[ "${{ matrix.python }}" == "3.13" ]]; then
-            python -m tm1.development.runs.tools.check_locked_environment engineering/requirements/base.txt
+            python -m tm1.dev_tools.check_locked_environment engineering/requirements/base.txt
           fi
           python -m pip check
       - name: Install Mesa OpenGL on Windows
@@ -248,13 +252,14 @@ jobs:
         shell: bash
         run: |
           python -m pytest -n auto --dist loadscope --timeout=60 -m "not slow and not heavy" -q tests/python
-          python -m tm1.development.runs.smokes.smoke_ui_offscreen
+          python -m tm1.dev_tools.smoke_ui_offscreen
 
   minimal-postprocess:
     name: minimal-postprocess
     runs-on: ubuntu-24.04
     timeout-minutes: 15
     env:
+      PYTHONPATH: src
       MPLCONFIGDIR: .cache/mpl
       XDG_CACHE_HOME: .cache/xdg
     steps:
@@ -284,4 +289,4 @@ jobs:
           "$CI_PYTHON" engineering/scripts/build_native_dependencies.py fetch-nanobind --component result
           "$CI_PYTHON" engineering/scripts/build_native_dependencies.py publish --component result --python-lock engineering/requirements/postprocess.txt
       - name: Run postprocess tests
-        run: '"$CI_PYTHON" -m pytest -q tests/python/postprocess_tm1'
+        run: '"$CI_PYTHON" -m pytest -q tests/python/postprocess'

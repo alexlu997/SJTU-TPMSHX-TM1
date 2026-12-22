@@ -1,18 +1,17 @@
 include LICENSE README.md README.en.md pyproject.toml requirements.txt
 graft native
 graft tests/cpp
-include main.py tm1.py tests/__init__.py
-graft python
+include main.py tests/__init__.py
+graft src/tm1
 graft tests/agent_mcp
 graft tests/python
 graft engineering
 graft docs
 graft examples
 prune native/lib
-prune python/development/runs/_out
-prune python/opt_runs
-prune python/nTop_inputs
-prune python/.agents
+prune src/tm1/opt_runs
+prune src/tm1/nTop_inputs
+prune src/tm1/.agents
 prune docs/superpowers
 global-exclude *.xlsx *.xlsm .last_session_*.json .workspace .theme .density .accent .user_presets.json
 prune .cache

@@ -22,11 +22,11 @@ It keeps operation order, floating-point events and source range records.
 Complete preparation keeps its existing physical guards.
 
 `query_inlet_properties` accepts supplied geometry scalars and creates no mesh or solver state.
-`native/bindings/preparation_inlet_lut.cpp` exposes `_tm1_preparation.query_inlet_properties`, returning `(status, message, failure, payload)` with 12 `float64` values in the `payload` list on success and no owner; `python/cpp_interface/inlet_properties.py` unpacks that payload into a 12-element `list` or raises on failure.
+`native/bindings/preparation_inlet_lut.cpp` exposes `_tm1_preparation.query_inlet_properties`, returning `(status, message, failure, payload)` with 12 `float64` values in the `payload` list on success and no owner; `src/tm1/cpp_interface/inlet_properties.py` unpacks that payload into a 12-element `list` or raises on failure.
 Optional Python callbacks deliver synchronous observations and host validation while releasing the GIL during native computation.
 Standalone `tpms_calc.compute` calls `_tm1_preparation.query_cached_inlet`. The preparation extension owns the shared inlet and geometry caches.
-`python/physical_models/tpms_calc.py` selects the registered fluid and query route, calculates `K_ss` for each call, and handles warnings.
-`python/cpp_interface/inlet_properties.py` packs the inlet query. It uses `python/cpp_interface/preparation_host.py` for range observations and callbacks.
+`src/tm1/physical_models/tpms_calc.py` selects the registered fluid and query route, calculates `K_ss` for each call, and handles warnings.
+`src/tm1/cpp_interface/inlet_properties.py` packs the inlet query. It uses `src/tm1/cpp_interface/preparation_host.py` for range observations and callbacks.
 The pure empirical fluid-property formulas in `tests/python/property_reference.py` and Nusselt correlation formulas in `tests/python/nu_reference.py` supply independent numerical expectations.
 No physical model, coefficient source or external numerical dependency is added.
 
@@ -85,7 +85,7 @@ Capacity uses the corresponding side field. Base DF and solid conductivity keep 
 The nanobind handle owns the prepared 3D arrays and detaches immutable byte views before handle release.
 Existing 3D uniform, continuous, and spatial preparation contracts remain unchanged.
 Preparation entries add no 3D solve or capture.
-Python 3D preparation calls `_tm1_preparation` through `preparation_host` and `_native_preparation_3d`.
+Python 3D preparation calls `_tm1_preparation` through `preparation_host` and `native_preparation_3d`.
 The preparation extension transports geometry and inlet cache values and replays inlet range evidence in the active host scope.
 Native code owns grid, geometry, flow resolution and final preparation.
 Python keeps configuration conversion, warnings, environment parsing and immutable CaseData assembly.

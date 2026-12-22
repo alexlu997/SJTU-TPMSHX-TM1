@@ -50,7 +50,13 @@ def run(command: list[str | Path], log: Path, *, cwd: Path = ROOT,
         accepted_codes: tuple[int, ...] = (0,)) -> str:
     command = [str(arg) for arg in command]
     print(subprocess.list2cmdline(command), flush=True)
-    result = subprocess.run(command, cwd=cwd, input=input_text, text=True, env=env,
+    effective_env = dict(os.environ if env is None else env)
+    src_dir = str(ROOT / "src")
+    current_pythonpath = effective_env.get("PYTHONPATH", "")
+    parts = [p for p in current_pythonpath.split(os.pathsep) if p]
+    if src_dir not in parts:
+        effective_env["PYTHONPATH"] = os.pathsep.join([src_dir, *parts])
+    result = subprocess.run(command, cwd=cwd, input=input_text, text=True, env=effective_env,
                             stdout=subprocess.PIPE, stderr=subprocess.STDOUT)
     log.parent.mkdir(parents=True, exist_ok=True)
     with log.open("a", encoding="utf-8") as stream:
@@ -332,7 +338,7 @@ def cmake_path(cache: Path, host: str) -> Path:
 
 def check_environment(cache: Path, python: Path, lock: Path) -> None:
     log = cache / "logs" / "environment.log"
-    run([python, "-m", "tm1.development.runs.tools.check_locked_environment", lock], log)
+    run([python, "-m", "tm1.dev_tools.check_locked_environment", lock], log)
     run([python, "-m", "pip", "check"], log)
 
 def coolprop_build_dir(cache: Path, host: str, role: str) -> Path:

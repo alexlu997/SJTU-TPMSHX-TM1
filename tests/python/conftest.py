@@ -1,12 +1,17 @@
 import os
 from pathlib import Path
+import sys
 
 import pytest
 
 _REPO_ROOT = str(Path(__file__).resolve().parents[2])
+_SRC_ROOT = str(Path(__file__).resolve().parents[2] / 'src')
+for _entry in (_SRC_ROOT, _REPO_ROOT):
+    if _entry not in sys.path:
+        sys.path.insert(0, _entry)
 _INHERITED_PYTHONPATH = os.environ.get('PYTHONPATH')
 os.environ['PYTHONPATH'] = os.pathsep.join(
-    part for part in (_REPO_ROOT, _INHERITED_PYTHONPATH) if part)
+    part for part in (_SRC_ROOT, _REPO_ROOT, _INHERITED_PYTHONPATH) if part)
 
 os.environ.setdefault('QT_QPA_PLATFORM', 'offscreen')
 

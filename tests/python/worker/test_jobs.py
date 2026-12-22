@@ -14,7 +14,7 @@ from tm1.run_control.module_ports import RunControl, resolve_control
 from .client import HELLO, ROOT, worker
 
 def run_args(directory, dimension=2):
-    config = load_config(ROOT / f'examples/three_module/air_{dimension}d.json')
+    config = load_config(ROOT / f'examples/cases/air_{dimension}d.json')
     return dict(config=config.to_dict(), case_id=f'air-{dimension}d', output_dir=str(directory))
 
 def test_file_submit_retry_conflict_and_early_cancel(tmp_path):
@@ -52,7 +52,7 @@ def test_file_submit_retry_conflict_and_early_cancel(tmp_path):
 def test_worker_fields_metrics_warnings_and_verdict_equal_direct(tmp_path, dimension):
     from tm1.compute import compute
     args = run_args(tmp_path / 'out', dimension)
-    config = load_config(ROOT / f'examples/three_module/air_{dimension}d.json')
+    config = load_config(ROOT / f'examples/cases/air_{dimension}d.json')
     control = resolve_control(RunControl(cpu_threads=1))
     _, expected, metrics = compute(config, case_id=args['case_id'], control=control)
     if dimension == 3:

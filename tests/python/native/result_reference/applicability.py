@@ -1,4 +1,4 @@
-from tests.python.result_range_reference import assess_range
+from tests.python.support.result_range_reference import assess_range
 
 def evaluate_applicability(result):
     evidence = result.metadata.get('applicability_evidence')

@@ -12,6 +12,11 @@ from importlib.resources import files
 import math
 import json
 from pathlib import Path
+import sys
+
+_SRC = str(Path(__file__).resolve().parents[2] / "src")
+if _SRC not in sys.path:
+    sys.path.insert(0, _SRC)
 
 from tm1.model_configs.model_parameters import (
     MODEL_VERSIONS, df_geometry_limits, load_co2_coefficients, load_model_parameters, load_preparation_df_parameters)
