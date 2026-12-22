@@ -396,6 +396,48 @@ def test_field_exchange_edge_mismatch_collision_and_safe_errors(tmp_path, monkey
         assert str(ex.session_dir) not in col_err.value.data['message']
         assert sentinel.read_bytes() == b'keep-me'
         assert ex._reserved_bytes == 0
+
+        # Temp-file collision must preserve pre-existing .tmp-* file and release capacity cleanly.
+        tmp_id = 'b' * 32
+        tmp_sentinel = ex.session_dir / f'.tmp-{tmp_id}.bin'
+        tmp_sentinel.write_bytes(b'keep-tmp')
+        monkeypatch.setattr(fe_mod.secrets, 'token_hex', lambda n: tmp_id)
+        with pytest.raises(ProtocolError) as tmp_col:
+            ex.export_job(snap)
+        assert tmp_col.value.data['code'] == 'block.io'
+        assert tmp_sentinel.read_bytes() == b'keep-tmp'
+        assert ex._reserved_bytes == 0
+
+        # Persistent PermissionError on .tmp-* unlink must retain reservation against cap until retry succeeds.
+        cap_ex = FieldExchange(tmp_path / 'tmp_fail_cap', cap_bytes=88)
+        try:
+            orig_unlink = Path.unlink
+            block_tmp = {'active': True}
+
+            def flaky_unlink(self, *args, **kwargs):
+                if block_tmp['active'] and self.name.startswith('.tmp-'):
+                    raise PermissionError('locked temp file')
+                return orig_unlink(self, *args, **kwargs)
+
+            monkeypatch.setattr(Path, 'unlink', flaky_unlink)
+            ids = iter(['c' * 32, 'd' * 32])
+            monkeypatch.setattr(fe_mod.secrets, 'token_hex', lambda n: next(ids))
+            with pytest.raises(ProtocolError) as fail_err:
+                cap_ex.export_job(snap)
+            assert fail_err.value.data['code'] == 'block.io'
+            assert cap_ex._reserved_bytes == 88
+            # Next export cannot bypass the 88-byte cap while stuck .tmp-* remains.
+            with pytest.raises(ProtocolError) as busy_err:
+                cap_ex.export_job(snap)
+            assert busy_err.value.data['code'] == 'block.busy'
+            # Once lock clears, retry reclaims the stuck temp file and allows export to succeed.
+            block_tmp['active'] = False
+            desc = cap_ex.export_job(snap)
+            assert desc['byte_length'] == 88
+            cap_ex.release(desc['resource_id'])
+            assert cap_ex._reserved_bytes == 0
+        finally:
+            cap_ex.close()
     finally:
         ex.close()
 

@@ -27,7 +27,7 @@ _ENV_ROOT = 'TM1_FIELD_EXCHANGE_ROOT'
 
 @dataclass
 class _BlockEntry:
-    path: Path
+    paths: list[Path]
     byte_length: int
     job_id: str
     result_id: str
@@ -87,13 +87,17 @@ class FieldExchange:
     def _retry_failed_unlinks_locked(self) -> None:
         for rid in [k for k, entry in self._blocks.items() if entry.failed_unlink]:
             entry = self._blocks[rid]
-            try:
-                if entry.path.exists():
-                    entry.path.unlink()
-            except OSError:
-                continue
-            self._reserved_bytes = max(0, self._reserved_bytes - entry.byte_length)
-            del self._blocks[rid]
+            remaining: list[Path] = []
+            for path in entry.paths:
+                try:
+                    if path.exists():
+                        path.unlink()
+                except OSError:
+                    remaining.append(path)
+            entry.paths = remaining
+            if not remaining:
+                self._reserved_bytes = max(0, self._reserved_bytes - entry.byte_length)
+                del self._blocks[rid]
 
     def export_job(self, job_snapshot: dict[str, Any], *, expected_result_id: str | None = None) -> dict[str, Any]:
         if not self.enabled or self.session_dir is None:
@@ -193,6 +197,7 @@ class FieldExchange:
         tmp_path = self.session_dir / f'.tmp-{resource_id}.bin'
         final_path = self.session_dir / f'{resource_id}.bin'
         reserved = True
+        tmp_created = False
         linked = False
         try:
             loaded_fields: list[tuple[str, np.ndarray]] = []
@@ -225,6 +230,7 @@ class FieldExchange:
             offset = 0
             try:
                 fd = os.open(tmp_path, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
+                tmp_created = True
                 with os.fdopen(fd, 'wb') as stream:
                     for axis, arr in edge_arrays:
                         raw = arr.tobytes(order='C')
@@ -246,12 +252,13 @@ class FieldExchange:
                 os.link(tmp_path, final_path)
                 linked = True
                 tmp_path.unlink()
+                tmp_created = False
             except OSError as exc:
                 raise ProtocolError(-32000, 'block.io', 'Failed to publish field block.', job_id=job_id) from exc
 
             with self._lock:
                 self._blocks[resource_id] = _BlockEntry(
-                    path=final_path, byte_length=total_bytes, job_id=job_id, result_id=result_id,
+                    paths=[final_path], byte_length=total_bytes, job_id=job_id, result_id=result_id,
                 )
             reserved = False
             return {
@@ -272,24 +279,26 @@ class FieldExchange:
                 'fields': fields_desc,
             }
         finally:
-            if tmp_path.exists():
-                try:
-                    tmp_path.unlink()
-                except OSError:
-                    pass
             if reserved:
-                released_capacity = True
-                if linked and final_path.exists():
+                owned: list[Path] = []
+                if tmp_created:
+                    owned.append(tmp_path)
+                if linked:
+                    owned.append(final_path)
+                stuck: list[Path] = []
+                for path in owned:
                     try:
-                        final_path.unlink()
+                        if path.exists():
+                            path.unlink()
                     except OSError:
-                        released_capacity = False
-                        with self._lock:
-                            self._blocks[resource_id] = _BlockEntry(
-                                path=final_path, byte_length=total_bytes, job_id=job_id,
-                                result_id=result_id, failed_unlink=True,
-                            )
-                if released_capacity:
+                        stuck.append(path)
+                if stuck:
+                    with self._lock:
+                        self._blocks[f'failed-{resource_id}'] = _BlockEntry(
+                            paths=stuck, byte_length=total_bytes, job_id=job_id,
+                            result_id=result_id, failed_unlink=True,
+                        )
+                else:
                     self._unreserve(total_bytes)
 
     def release(self, resource_id: str) -> dict[str, bool]:
@@ -299,12 +308,17 @@ class FieldExchange:
             entry = self._blocks.get(resource_id)
             if entry is None:
                 return {'released': False}
-            try:
-                if entry.path.exists():
-                    entry.path.unlink()
-            except OSError as exc:
+            remaining: list[Path] = []
+            for path in entry.paths:
+                try:
+                    if path.exists():
+                        path.unlink()
+                except OSError:
+                    remaining.append(path)
+            entry.paths = remaining
+            if remaining:
                 entry.failed_unlink = True
-                raise ProtocolError(-32000, 'block.io', 'Failed to unlink field block.') from exc
+                raise ProtocolError(-32000, 'block.io', 'Failed to unlink field block.')
             self._reserved_bytes = max(0, self._reserved_bytes - entry.byte_length)
             del self._blocks[resource_id]
             return {'released': True}
