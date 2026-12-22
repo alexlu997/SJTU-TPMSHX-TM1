@@ -169,12 +169,16 @@ def test_constant_controls_match_uniform_native_numerics():
         assert spline_metrics[name].value == pytest.approx(uniform_metrics[name].value, rel=1e-10, abs=1e-10)
     assert spline_metrics['Q_B'].spec.unit == 'W/m'
 
-@pytest.mark.parametrize('spec', [None, {}, {'n_ctrl_x': 2}])
-def test_continuous_replay_requires_canonical_spec(spec):
+@pytest.mark.parametrize('spec, message', [
+    (None, '^Continuous field config must be a mapping$'),
+    ({}, '^Continuous field config requires '),
+    ({'n_ctrl_x': 2}, '^Continuous field config requires '),
+])
+def test_continuous_replay_requires_canonical_spec(spec, message):
     case = prepare_case(_config(), case_id='invalid-continuous-spec')
     parameters = mutable_data(case.parameters)
     parameters['continuous_field'] = spec
     progress = []
-    with pytest.raises(ValueError, match='Continuous field config requires'):
+    with pytest.raises(ValueError, match=message):
         run_case(replace(case, parameters=parameters, config_snapshot={}), stage_control(progress=progress.append))
     assert not progress
