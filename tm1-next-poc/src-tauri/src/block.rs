@@ -94,7 +94,7 @@ impl Pinned {
     }
     pub fn read(&self, name: &str, n: usize) -> Reply<Vec<u8>> {
         let mut f = self.child(name, false, false)?;
-        if n > CAP || f.metadata().map_err(|_| ACCESS)?.len() != n as u64 {
+        if n > crate::mesh::CAP || f.metadata().map_err(|_| ACCESS)?.len() != n as u64 {
             return Err(INVALID.into());
         }
         let mut bytes = vec![0; n];
@@ -147,6 +147,7 @@ impl Pinned {
     }
 }
 
+#[cfg_attr(test, derive(Default))]
 pub struct Layout {
     pub bytes: usize,
     edges: Vec<usize>,

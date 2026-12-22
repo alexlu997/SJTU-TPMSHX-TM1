@@ -1,4 +1,5 @@
 use crate::block::{token, Layout, Pinned};
+use crate::mesh::MeshLayout;
 use serde::Deserialize;
 use serde_json::{json, Value};
 #[cfg(not(feature = "portable"))]
@@ -88,6 +89,10 @@ fn python() -> Reply<Command> {
             libraries().join(format!("_tm1_{name}.pyd")),
         );
     }
+    #[cfg(not(feature = "portable"))]
+    if let Some(path) = std::env::var_os("TPMSHX_GEOMETRY_EXTENSION") {
+        cmd.env("TPMSHX_GEOMETRY_EXTENSION", path);
+    }
     Ok(cmd)
 }
 
@@ -123,6 +128,7 @@ pub fn fixture(preset: u8) -> Reply<Value> {
 #[serde(deny_unknown_fields)]
 pub struct Inputs {
     pub preset: u8,
+    pub tpms: String,
     pub nx: usize,
     pub ny: usize,
     pub nz: usize,
@@ -135,7 +141,11 @@ pub struct Inputs {
 }
 impl Inputs {
     fn apply(&self) -> Reply<Value> {
+        if !matches!(self.tpms.as_str(), "Gyroid" | "Diamond") {
+            return Err("未知晶格拓扑".into());
+        }
         let mut cfg = fixture(self.preset)?;
+        cfg["geometry"]["tpms"] = json!(self.tpms);
         if self.nx == 0
             || self.ny == 0
             || self.nz == 0
@@ -165,6 +175,31 @@ impl Inputs {
     }
 }
 
+#[derive(Deserialize)]
+#[serde(tag = "source", rename_all = "lowercase", deny_unknown_fields)]
+pub enum MeshRequest {
+    Config {
+        input: Inputs,
+    },
+    Result {
+        job_id: String,
+        result_id: String,
+        field: String,
+    },
+}
+
+#[derive(Default)]
+struct Handles {
+    live_field: Option<(String, Layout)>,
+    live_mesh: Option<(String, MeshLayout)>,
+}
+fn take_live<T>(slot: &mut Option<(String, T)>, id: &str) -> Reply<T> {
+    if !slot.as_ref().is_some_and(|(s, _)| s == id) {
+        return Err("交换数据已失效".into());
+    }
+    Ok(slot.take().unwrap().1)
+}
+
 pub struct Worker {
     child: Child,
     session: PathBuf,
@@ -176,7 +211,8 @@ pub struct Worker {
     connected: bool,
     _root: Pinned,
     exchange: Option<Pinned>,
-    live: Option<(String, Layout)>,
+    handles: Handles,
+    result_id: Option<String>,
 }
 
 impl Worker {
@@ -220,7 +256,8 @@ impl Worker {
             connected: true,
             _root: pinned,
             exchange: None,
-            live: None,
+            handles: Handles::default(),
+            result_id: None,
         };
         let hello = service
             .rpc(
@@ -234,6 +271,8 @@ impl Worker {
         if hello["protocol"] != PROTOCOL
             || [
                 "case.preview_grid",
+                "geometry.export_lattice_mesh",
+                "result.export_surface_mesh",
                 "result.export_field_block",
                 "result.release_block",
                 "model.suggest_grid",
@@ -311,6 +350,11 @@ impl Worker {
                 "block.too_large" => "场数据超过 64 MiB，请减小网格",
                 "result.identity_mismatch" => "结果与指标不匹配",
                 "block.io" => "交换文件读写失败",
+                "block.busy" => "交换空间不足，请稍后重试",
+                "geometry.not_3d" => "二维算例没有三维晶格",
+                "geometry.graded_l_unsupported" => "梯度胞元尺寸的晶格相规则尚未确定",
+                "geometry.invalid" => "请核查拓扑、胞元和壁厚，壁厚须小于半个胞元",
+                "mesh.too_large" => "晶格网格超过上限，请降低精细度",
                 _ => "计算服务未能完成请求",
             };
             return Err(format!("{msg}（{code}）"));
@@ -344,7 +388,8 @@ impl Worker {
         if self.active() {
             return Err("已有计算任务".into());
         }
-        self.discard().await?;
+        self.discard_all().await?;
+        self.result_id = None;
         let cfg = input.apply()?;
         let report = self.rpc("case.preflight", json!({"config":cfg})).await?;
         let errors = report["errors"].as_array().ok_or("预检响应无效")?;
@@ -398,21 +443,99 @@ impl Worker {
         Ok(self.status())
     }
     async fn release(&mut self, id: &str) -> Reply<()> {
-        self.rpc("result.release_block", json!({"resource_id":id}))
+        let released = self
+            .rpc("result.release_block", json!({"resource_id":id}))
             .await?;
+        if released["released"] != true {
+            return Err("交换资源释放失败".into());
+        }
         Ok(())
     }
-    async fn discard(&mut self) -> Reply<()> {
-        if let Some((id, _)) = self.live.take() {
+    async fn discard_field(&mut self) -> Reply<()> {
+        if let Some((id, _)) = self.handles.live_field.take() {
             self.release(&id).await?
         }
         Ok(())
+    }
+    async fn discard_mesh(&mut self) -> Reply<()> {
+        if let Some((id, _)) = self.handles.live_mesh.take() {
+            self.release(&id).await?
+        }
+        Ok(())
+    }
+    async fn discard_all(&mut self) -> Reply<()> {
+        let field = self.discard_field().await;
+        field.and(self.discard_mesh().await)
+    }
+    pub async fn describe_mesh(
+        &mut self,
+        request: MeshRequest,
+        phase: String,
+        detail: String,
+    ) -> Reply<Value> {
+        if self.active() {
+            return Err("计算中暂停晶格预览".into());
+        }
+        if !matches!(phase.as_str(), "A" | "B" | "S")
+            || !matches!(detail.as_str(), "low" | "medium" | "high")
+        {
+            return Err("无效的晶格选项".into());
+        }
+        let (method, params) = match request {
+            MeshRequest::Config { input } => {
+                if input.nz < 2 {
+                    return Err("二维算例没有三维晶格".into());
+                }
+                (
+                    "geometry.export_lattice_mesh",
+                    json!({"config":input.apply()?,"phase":phase,"detail":detail}),
+                )
+            }
+            MeshRequest::Result {
+                job_id,
+                result_id,
+                field,
+            } => {
+                if self.job["state"] != "completed"
+                    || self.job["job_id"] != job_id
+                    || self.result_id.as_ref() != Some(&result_id)
+                    || !matches!(field.as_str(), "Ta" | "Tb" | "Ts")
+                {
+                    return Err("晶格与当前结果不匹配".into());
+                }
+                (
+                    "result.export_surface_mesh",
+                    json!({"job_id":job_id,"expected_result_id":result_id,"field":field,"phase":phase,"detail":detail}),
+                )
+            }
+        };
+        self.discard_mesh().await?;
+        let desc = self.rpc(method, params.clone()).await?;
+        let id = desc["resource_id"].as_str().filter(|s| token(s));
+        if id.is_some_and(|id| {
+            self.handles
+                .live_field
+                .as_ref()
+                .is_some_and(|(f, _)| f == id)
+        }) {
+            return Err("重复的交换资源标识".into());
+        }
+        match MeshLayout::check(&desc, &params) {
+            Ok(layout) => self.handles.live_mesh = id.map(|s| (s.to_owned(), layout)),
+            Err(e) => {
+                if let Some(id) = id {
+                    self.release(id).await?
+                }
+                return Err(e);
+            }
+        }
+        Ok(desc)
     }
     pub async fn describe(&mut self, job: &str) -> Reply<Value> {
         if self.job["state"] != "completed" || self.job["job_id"] != job {
             return Err("结果与任务不匹配".into());
         }
-        self.discard().await?;
+        self.discard_field().await?;
         let folder = Pinned::new(self.out.clone())?;
         let n = self
             .out
@@ -452,6 +575,14 @@ impl Worker {
             .filter(|s| token(s))
             .ok_or("交换标识无效")?
             .to_owned();
+        if self
+            .handles
+            .live_mesh
+            .as_ref()
+            .is_some_and(|(m, _)| m == &id)
+        {
+            return Err("重复的交换资源标识".into());
+        }
         let layout = match Layout::check(&desc, job, result) {
             Ok(l) => l,
             Err(e) => {
@@ -459,25 +590,38 @@ impl Worker {
                 return Err(e);
             }
         };
-        self.live = Some((id, layout));
+        self.result_id = Some(result.to_owned());
+        self.handles.live_field = Some((id, layout));
         Ok(
             json!({"descriptor":desc,"metrics":metrics,"status":design["status"],"requirements":design["requirements"],"converged":self.job["summary"]["converged"]}),
         )
     }
     pub async fn consume(&mut self, id: &str, discard: bool) -> Reply<Vec<u8>> {
-        if !self.live.as_ref().is_some_and(|(s, _)| s == id) {
-            return Err("场数据已失效".into());
-        }
-        let (_, layout) = self.live.take().unwrap();
+        let layout = take_live(&mut self.handles.live_field, id)?;
+        self.read_block(id, discard, layout.bytes, |raw| layout.validate(raw))
+            .await
+    }
+    pub async fn consume_mesh(&mut self, id: &str, discard: bool) -> Reply<Vec<u8>> {
+        let layout = take_live(&mut self.handles.live_mesh, id)?;
+        self.read_block(id, discard, layout.bytes, |raw| layout.validate(raw))
+            .await
+    }
+    async fn read_block(
+        &mut self,
+        id: &str,
+        discard: bool,
+        bytes: usize,
+        validate: impl FnOnce(&[u8]) -> Reply<()>,
+    ) -> Reply<Vec<u8>> {
         let data = if discard {
             Ok(vec![])
         } else {
             self.exchange
                 .as_ref()
                 .ok_or_else(|| "交换已关闭".to_string())
-                .and_then(|p| p.read(&format!("{id}.bin"), layout.bytes))
+                .and_then(|p| p.read(&format!("{id}.bin"), bytes))
                 .and_then(|raw| {
-                    layout.validate(&raw)?;
+                    validate(&raw)?;
                     Ok(raw)
                 })
         };
@@ -495,12 +639,52 @@ impl Worker {
         Ok(())
     }
     pub async fn shutdown(&mut self) {
-        let _ = self.discard().await;
+        let _ = self.discard_all().await;
         self.exchange.take();
         if self.connected {
             let _ = self.rpc("sys.shutdown", json!({})).await;
         }
         self.child.stdin.take();
         let _ = timeout(Duration::from_secs(8), self.child.wait()).await;
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn isolated_handles() {
+        let mut handles = Handles {
+            live_field: Some((String::from("field"), Layout::default())),
+            live_mesh: Some((String::from("mesh"), MeshLayout::default())),
+        };
+        assert!(take_live(&mut handles.live_field, "mesh").is_err());
+        assert!(take_live(&mut handles.live_mesh, "field").is_err());
+        take_live(&mut handles.live_mesh, "mesh").unwrap();
+        assert!(take_live(&mut handles.live_mesh, "mesh").is_err());
+        assert!(handles.live_field.is_some());
+        handles.live_mesh = Some((String::from("new"), MeshLayout::default()));
+        take_live(&mut handles.live_field, "field").unwrap();
+        assert!(take_live(&mut handles.live_mesh, "mesh").is_err());
+        take_live(&mut handles.live_mesh, "new").unwrap();
+    }
+    #[test]
+    fn topology() {
+        let mut input = Inputs {
+            preset: 3,
+            tpms: "Diamond".into(),
+            nx: 92,
+            ny: 14,
+            nz: 10,
+            ta: 400.,
+            tb: 300.,
+            ua: 1.,
+            ub: 1.,
+            wall: 0.6,
+            cell: 7.,
+        };
+        assert_eq!(input.apply().unwrap()["geometry"]["tpms"], "Diamond");
+        input.tpms = "other".into();
+        assert!(input.apply().is_err());
     }
 }

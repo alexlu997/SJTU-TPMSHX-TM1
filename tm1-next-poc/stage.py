@@ -10,7 +10,9 @@ import zipfile
 
 POC = Path(__file__).resolve().parent
 ROOT = Path(os.environ['TM1_ROOT'])
-KIT = POC / 'stage-m02'
+KIT = POC / 'stage-m03'
+REVISION = 'a73bbe1b0964a390acaac480cf06681add3e12e1'
+BASE_NATIVE = '33d72a0e3d626f049890bf254bd94f5118306fae'
 ENGINE = KIT / 'engine'
 PYTHON = ENGINE / 'python'
 PRIMARY = Path(os.environ['PRIMARY'])
@@ -30,6 +32,10 @@ def place(src, dest):
 def stage():
     if KIT.exists():
         raise FileExistsError('Use a fresh stage directory')
+    if subprocess.check_output(['git', 'rev-parse', 'HEAD'], cwd=ROOT, text=True).strip() != REVISION:
+        raise ValueError('Unexpected Engine revision')
+    subprocess.run(['git', 'diff', '--quiet', 'HEAD', '--', 'src/tm1', 'main.py', 'examples/cases'],
+                   cwd=ROOT, check=True)
     archive = POC / 'tools/python.zip'
     assert sha(archive) == '76f238f606250c87c6beac75dccd35ee99070a13490555936abb6cb64ecce3d0'
     with zipfile.ZipFile(archive) as z:
@@ -48,7 +54,9 @@ def stage():
             place(ROOT / name, ENGINE / name)
     for name in ('main.py', 'examples/cases/air_2d.json', 'examples/cases/air_3d.json'):
         place(ROOT / name, ENGINE / name)
-    (KIT / 'engine-commit.txt').write_text(subprocess.check_output(['git', 'rev-parse', 'HEAD'], cwd=ROOT, text=True))
+    (KIT / 'engine-commit.txt').write_text(REVISION + '\n')
+    for name in ('postprocess/lattice_mesh.py', 'applications/worker/surface_mesh.py'):
+        assert (ENGINE / 'src/tm1' / name).is_file()
     place(ROOT / 'LICENSE', KIT / 'LICENSE.txt')
     records = {}
     for stage_name in ('geometry', 'preparation', 'solver', 'result'):
@@ -59,12 +67,20 @@ def stage():
         place(PRIMARY / NATIVE / metadata, ENGINE / NATIVE / metadata)
         digest = sha(ENGINE / NATIVE / name)
         matches = record.get('sha256') == digest
-        if not matches or record['source_commit'] != '33d72a0e3d626f049890bf254bd94f5118306fae':
+        expected = REVISION if stage_name == 'geometry' else BASE_NATIVE
+        if not matches or record['source_commit'] != expected or record['source_changes']:
             raise ValueError(f'Unexpected native image: {name}')
         records[name] = dict(sha256=digest, matched_manifest=matches,
                              verified_source_commit=record['source_commit'] if matches else None)
+    abi = subprocess.check_output([PYTHON / 'python.exe', '-B', '-c',
+        'import sys; sys.path.insert(0, "native/lib/windows-x64"); import _tm1_geometry as g; '
+        'assert callable(g.lattice_surface); print(g.INTERFACE_VERSION)'], cwd=ENGINE, text=True)
+    if abi.strip() != '5':
+        raise ValueError('Expected geometry ABI 5')
+    records['_tm1_geometry.pyd']['abi'] = 5
+    place(POC / 'src-tauri/target/release/tm1-next.exe', KIT / 'TM1.exe')
     (KIT / 'native-hashes.json').write_text(json.dumps(records, indent=2))
-    (KIT / 'LOCAL-TEST-ONLY.txt').write_text('Local D2 workflow test only. Not for redistribution.\n'
+    (KIT / 'LOCAL-TEST-ONLY.txt').write_text('Local M0.3 workflow test only. Not for redistribution.\n'
         'Do not use the results for engineering decisions.\n'
         'Requires Windows x64 with WebView2. No AI or optimization service is included.\n')
     print(records)

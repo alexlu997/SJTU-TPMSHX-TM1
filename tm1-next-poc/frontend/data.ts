@@ -1,5 +1,8 @@
+import type { Preview } from './Plan'
+export type Topology = 'Gyroid'|'Diamond'
+export type Input = {preset:number;tpms:Topology} & Record<string,number|string>
 export type Case = {
-  geometry: { tpms:string; L_cell_mm:number; t_wall_mm:number; L_dom_m:number; H_dom_m:number; Lz_m?:number };
+  geometry: { tpms:Topology; L_cell_mm:number; t_wall_mm:number; L_dom_m:number; H_dom_m:number; Lz_m?:number };
   fluid_A: Inlet; fluid_B: Inlet; solver:{Nx:number;Ny:number;Nz:number}
 }
 type Inlet = { type:string; T_in_K:number; u_mps:number; P_in_Pa:number }
@@ -7,15 +10,15 @@ export type Session = { cases:Case[]; hello:{ protocol:string; package_version:s
 export type Job = { id:string; state:string; warnings:{message:string}[]; progress:number|null; error?:string }
 export type Metric = {value:number|null;unit:string;status:string}
 export type Field = {
-  result_id:string; shape:number[]; limits:[number,number]; converged:boolean;
+  job_id:string; result_id:string; topology:Topology; grid:Preview; shape:number[]; limits:[number,number]; converged:boolean;
   metrics:Record<string,Metric>; requirements:Record<string,boolean>; status:string;
   axes:Float64Array[]; values:Float64Array[]
 }
-export type Probe = [number,number,number] & {cursor?:[number,number];smooth?:boolean}
+export type Probe = [number,number,number] & {cursor?:[number,number];world?:[number,number,number];smooth?:boolean;vertex?:{field:string;kelvin:number;indices:number[];weights:number[]}}
 export type Report = Pick<Field,'metrics'|'requirements'|'status'|'converged'> & {descriptor:{cell_shape:number[];job_id:string;result_id:string;resource_id:string;byte_length:number;format:string}}
 export const presets=['空气 2D','空气 3D','上海 2D','上海 3D']
 export const phases = ['流体 A','流体 B','固体']
-export function unpack(raw:ArrayBuffer,report:Report): Field {
+export function unpack(raw:ArrayBuffer,report:Report,topology:Topology,grid:Preview): Field {
   const {descriptor:d,...meta}=report, shape=d.cell_shape
   if(!(raw instanceof ArrayBuffer)||d.format!=='tm1.field-block/0'||raw.byteLength!==d.byte_length)throw Error('场数据传输错误')
   if (![2,3].includes(shape.length)||shape.some(d=>!Number.isSafeInteger(d)||d<1)) throw Error('网格结构无效')
@@ -31,7 +34,8 @@ export function unpack(raw:ArrayBuffer,report:Report): Field {
   if(offset!==raw.byteLength)throw Error('场数据长度不一致')
   let lo=Infinity,hi=-Infinity
   for(const a of values)for(const t of a){lo=Math.min(lo,t);hi=Math.max(hi,t)}
-  return {...meta,result_id:d.result_id,shape,axes,values,limits:[lo,hi]}
+  if(grid.dimension!==shape.length||shape.some((n,i)=>grid.actual_shape?.[i]!==n||Math.abs(span(axes[i])-grid.domain_m[i])>1e-12))throw Error('运行快照与结果网格不一致')
+  return {...meta,topology,grid,job_id:d.job_id,result_id:d.result_id,shape,axes,values,limits:[lo,hi]}
 }
 export function idx(f:Field,[i,j,k]:Probe){return (i*f.shape[1]+j)*(f.shape[2]??1)+k}
 export function center(a:Float64Array,i:number){return 500*(a[i]+a[i+1])}
@@ -69,4 +73,4 @@ export function interpolated(f:Field,p:number,probe:Probe){
   const [x,y]=probe.cursor!
   return bilinear(f,p,probe[2],weights(f.axes[0],x),weights(f.axes[1],y))
 }
-export function defaults(c:Case){return {nx:c.solver.Nx,ny:c.solver.Ny,nz:c.solver.Nz,ta:c.fluid_A.T_in_K, tb:c.fluid_B.T_in_K, ua:c.fluid_A.u_mps, ub:c.fluid_B.u_mps, wall:c.geometry.t_wall_mm, cell:c.geometry.L_cell_mm}}
+export function defaults(c:Case){return {tpms:c.geometry.tpms,nx:c.solver.Nx,ny:c.solver.Ny,nz:c.solver.Nz,ta:c.fluid_A.T_in_K, tb:c.fluid_B.T_in_K, ua:c.fluid_A.u_mps, ub:c.fluid_B.u_mps, wall:c.geometry.t_wall_mm, cell:c.geometry.L_cell_mm}}

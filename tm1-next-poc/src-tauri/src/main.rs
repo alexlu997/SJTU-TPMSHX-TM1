@@ -1,6 +1,7 @@
 #![cfg_attr(not(test), windows_subsystem = "windows")]
 mod block;
 mod engine;
+mod mesh;
 use engine::{fixture, home, Inputs, Reply, Worker};
 use serde_json::{json, Value};
 use tauri::{ipc::Response, Manager, State, WebviewUrl, WebviewWindowBuilder};
@@ -70,6 +71,32 @@ async fn fields(id: String, discard: bool, session: State<'_, Session>) -> Reply
     Ok(Response::new(raw))
 }
 #[tauri::command]
+async fn describe_mesh(
+    request: engine::MeshRequest,
+    phase: String,
+    detail: String,
+    session: State<'_, Session>,
+) -> Reply<Value> {
+    session
+        .lock()
+        .await
+        .as_mut()
+        .ok_or("尚未连接")?
+        .describe_mesh(request, phase, detail)
+        .await
+}
+#[tauri::command]
+async fn mesh_bytes(id: String, discard: bool, session: State<'_, Session>) -> Reply<Response> {
+    let raw = session
+        .lock()
+        .await
+        .as_mut()
+        .ok_or("尚未连接")?
+        .consume_mesh(&id, discard)
+        .await?;
+    Ok(Response::new(raw))
+}
+#[tauri::command]
 async fn show_files(session: State<'_, Session>) -> Reply<()> {
     session
         .lock()
@@ -112,6 +139,8 @@ fn main() {
             describe,
             job,
             fields,
+            describe_mesh,
+            mesh_bytes,
             show_files,
             probe_transport,
             record_check
@@ -169,10 +198,11 @@ mod tests {
     }
     fn example(dim: u8) -> Inputs {
         let cfg = fixture(dim - 2).unwrap();
-        serde_json::from_value(json!({"preset":dim-2,"nx":cfg["solver"]["Nx"],"ny":cfg["solver"]["Ny"],"nz":cfg["solver"]["Nz"],"ta":cfg["fluid_A"]["T_in_K"],"tb":cfg["fluid_B"]["T_in_K"],
+        serde_json::from_value(json!({"preset":dim-2,"tpms":cfg["geometry"]["tpms"],"nx":cfg["solver"]["Nx"],"ny":cfg["solver"]["Ny"],"nz":cfg["solver"]["Nz"],"ta":cfg["fluid_A"]["T_in_K"],"tb":cfg["fluid_B"]["T_in_K"],
         "ua":cfg["fluid_A"]["u_mps"],"ub":cfg["fluid_B"]["u_mps"],"cell":cfg["geometry"]["L_cell_mm"],"wall":cfg["geometry"]["t_wall_mm"]})).unwrap()
     }
     #[tokio::test]
+    #[ignore = "requires the M0.3 engine checkout and published native libraries"]
     async fn real_engine() {
         let mut service = Worker::start().await.unwrap();
         for d in 2..=5 {
@@ -185,6 +215,22 @@ mod tests {
             );
             assert!(service.preview(example(d), true).await.unwrap()["Nx"].is_number());
         }
+        // Shanghai Diamond high exceeds the former three-million-triangle cap.
+        let mut input = example(5);
+        input.tpms = "Diamond".into();
+        let high = service
+            .describe_mesh(
+                engine::MeshRequest::Config { input },
+                "S".into(),
+                "high".into(),
+            )
+            .await
+            .unwrap();
+        let high_id = high["resource_id"].as_str().unwrap();
+        assert!((3_000_001..=4_000_000).contains(&high["triangle_count"].as_u64().unwrap()));
+        let payload = service.consume_mesh(high_id, false).await.unwrap();
+        assert_eq!(high["byte_length"], payload.len());
+        drop(payload);
         let mut invalid = example(2);
         invalid.wall = invalid.cell;
         assert!(service.start_run(invalid).await.is_err());
@@ -212,6 +258,36 @@ mod tests {
             let meta = service.describe(id).await.unwrap();
             let descriptor = &meta["descriptor"];
             let rid = descriptor["resource_id"].as_str().unwrap();
+            if dim == 3 {
+                let preview = service
+                    .describe_mesh(
+                        engine::MeshRequest::Config { input: example(3) },
+                        "A".into(),
+                        "low".into(),
+                    )
+                    .await
+                    .unwrap();
+                let previous = preview["resource_id"].as_str().unwrap();
+                let mesh = service
+                    .describe_mesh(
+                        engine::MeshRequest::Result {
+                            job_id: id.into(),
+                            result_id: descriptor["result_id"].as_str().unwrap().into(),
+                            field: "Ts".into(),
+                        },
+                        "S".into(),
+                        "low".into(),
+                    )
+                    .await
+                    .unwrap();
+                let mesh_id = mesh["resource_id"].as_str().unwrap();
+                assert!(service.consume_mesh(previous, false).await.is_err());
+                assert!(service.consume_mesh(rid, true).await.is_err());
+                assert!(service.consume(mesh_id, true).await.is_err());
+                let payload = service.consume_mesh(mesh_id, false).await.unwrap();
+                assert_eq!(mesh["byte_length"], payload.len());
+                assert!(service.consume_mesh(mesh_id, false).await.is_err());
+            }
             assert!(service.consume("../x", false).await.is_err());
             let bytes = service.consume(rid, false).await.unwrap();
             assert_eq!(descriptor["byte_length"], bytes.len());

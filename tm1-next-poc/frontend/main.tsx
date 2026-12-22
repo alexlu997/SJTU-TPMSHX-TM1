@@ -2,7 +2,7 @@ import {useEffect,useRef,useState} from 'react'
 import {createRoot} from 'react-dom/client'
 import {invoke} from '@tauri-apps/api/core'
 import {Box,Check,ChevronDown,CircleAlert,Cpu,FolderOpen,Info,Layers,PanelRight,Pause,Play,RotateCcw,Sparkles,Square,X} from 'lucide-react'
-import {center,defaults,idx,interpolated,phases,presets,unpack,type Field,type Job,type Probe,type Session,type Report} from './data'
+import {center,defaults,idx,interpolated,phases,presets,unpack,type Field,type Input,type Job,type Probe,type Session,type Report} from './data'
 import {Fields} from './Fields'
 import {Plan,type Preview} from './Plan'
 import './theme.css'
@@ -15,7 +15,9 @@ function RunInfo({f,job,probe}:{f:Field;job:Job;probe:Probe|null}){
   const r=f.requirements,energy=f.metrics.energy_imbalance_rel.value,ok=f.status==='eligible'
   return <><section><h3>求解状态</h3><Row name="收敛状态" value={f.converged?'已收敛':'未收敛'} cls={f.converged?'green':'warn'}/>
     <Row name="实际网格" value={f.shape.join(' × ')}/><Row name="单元数" value={f.shape.reduce((a,b)=>a*b,1).toLocaleString()}/></section>
-    <section><h3>定点读数</h3>{probe?<><Row name="光标 / mm" value={probe.cursor!.map(v=>num(1000*v,4)).join('，')}/>
+    <section data-probe={probe?.world&&'__TM1_SELF_CHECK__' in window?JSON.stringify({world:probe.world,index:probe.slice(),vertex:probe.vertex}):undefined}><h3>定点读数</h3>{probe?<><Row name="光标 / mm" value={(probe.world??probe.cursor!).map(v=>num(1000*v,4)).join('，')}/>
+      <Row name="单元索引（从 0 起）" value={probe.slice(0,f.shape.length).join('，')}/>
+      {probe.vertex&&<Row name={`${probe.vertex.field} 顶点插值`} value={num(probe.vertex.kelvin,6)+' K'} cls="green"/>}
       <Row name="中心 / mm" value={f.axes.map((a,i)=>num(center(a,probe[i]),4)).join('，')}/>
       {phases.map((s,i)=><div key={i}><Row name={s+' 原值'} value={String(f.values[i][idx(f,probe)])+' K'}/>{probe.smooth&&<Row cls="green" name="插值显示" value={num(interpolated(f,i,probe),6)+' K'}/>}</div>)}</>:<p>点击场图或切片，读取原始单元温度。</p>}</section>
     <section><h3>结果核查</h3><Row name="能量不平衡率" value={energy==null?'—':num(energy*100,4)+' %'}/>
@@ -26,20 +28,21 @@ function RunInfo({f,job,probe}:{f:Field;job:Job;probe:Probe|null}){
     </section><div className="grow"/><div className="notice"><Info/>{!ok?'未通过设计资格，不作为设计推荐。':job.warnings.length?'请核查网格与计算诊断。通过计算门槛不代表实验验证。':'结果仅代表当前计算条件。'}</div></>
 }
 type Form=Record<string,string>
-function request(preset:number,form:Form){
+function request(preset:number,{tpms,...form}:Form):Input{
+  if(tpms!=='Gyroid'&&tpms!=='Diamond')throw Error('未知晶格拓扑')
   const values=Object.fromEntries(Object.entries(form).map(([k,v])=>[k,Number(v)]))
   if(['nx','ny','nz'].some(k=>!Number.isSafeInteger(values[k])||values[k]<1)||preset%2===1&&values.nz<2)throw Error('网格数量须为正整数，三维 Nz 至少为 2。')
   if(Object.values(values).some(v=>!Number.isFinite(v)||v<=0))throw Error('请输入有效的正数。')
-  return {preset,...values}
+  return {preset,tpms,...values}
 }
-async function readFields(id:string){
+async function readFields(id:string,input:Input,grid:Preview){
   const report=await invoke<Report>('describe',{id}),d=report.descriptor
   if(d.job_id!==id){await invoke('fields',{id:d.resource_id,discard:true});throw Error('结果已失效')}
   const raw=await invoke<ArrayBuffer>('fields',{id:d.resource_id,discard:false})
-  const f=unpack(raw,report)
+  const f=unpack(raw,report,input.tpms,grid)
   if('__TM1_SELF_CHECK__' in window){
     const bytes=new Uint8Array(await crypto.subtle.digest('SHA-256',raw))
-    Object.assign(window,{tm1Check:{...report,sha256:Array.from(bytes,b=>b.toString(16).padStart(2,'0')).join('')}})
+    Object.assign(window,{tm1Field:f,tm1Check:{...report,sha256:Array.from(bytes,b=>b.toString(16).padStart(2,'0')).join('')}})
   }
   return f
 }
@@ -48,11 +51,12 @@ function App(){
   const [panel,setPanel]=useState('检查器'),[project,setProject]=useState(false),[page,setPage]=useState('算例设置')
   const [busy,setBusy]=useState(false),[msg,setMsg]=useState('正在连接计算服务…'),[err,setErr]=useState(''),[job,setJob]=useState<Job>()
   const [field,setField]=useState<Field>(),[probe,setProbe]=useState<Probe|null>(null)
-  const [grid,setGrid]=useState<Preview>(),[gridError,setGridError]=useState(''),[suggested,setSuggested]=useState<Form>()
+  const [snapshot,setSnapshot]=useState<{grid:Preview;input:Input}>(),[gridError,setGridError]=useState(''),[suggested,setSuggested]=useState<Form>()
+  const grid=snapshot?.grid
   const revision=useRef(0),requestId=useRef(0)
   const result=page==='计算结果'&&field&&job,c=session?.cases[preset],locked=busy||job?.state==='paused'
   function change(next:Form){
-    revision.current++;requestId.current++;setGrid(undefined);setGridError('');setSuggested(undefined);setForm(next)
+    revision.current++;requestId.current++;setSnapshot(undefined);setGridError('');setSuggested(undefined);setForm(next)
     setField(undefined);setJob(undefined);setProbe(null);setErr('');setMsg('参数已更改')
   }
   function reset(s:Session,i:number){
@@ -67,9 +71,10 @@ function App(){
     const {ta,tb,ua,ub}=defaults(c)
     const timer=setTimeout(async()=>{
       try{
-        const p=await invoke<Preview>('preview',{input:request(preset,{...form,ta:String(ta),tb:String(tb),ua:String(ua),ub:String(ub)}),suggest:false})
+        const input=request(preset,{...form,ta:String(ta),tb:String(tb),ua:String(ua),ub:String(ub)})
+        const p=await invoke<Preview>('preview',{input,suggest:false})
         if(p.format!=='tm1.grid-preview/0')throw Error('网格预览协议不匹配')
-        if(id===requestId.current)setGrid(p)
+        if(id===requestId.current)setSnapshot({grid:p,input})
       }catch(e){if(id===requestId.current)setGridError(String(e))}
     },180)
     return ()=>{clearTimeout(timer);requestId.current++}
@@ -78,11 +83,12 @@ function App(){
     const rev=revision.current
     try{
       const base=Object.fromEntries(Object.entries(defaults(c!)).map(([k,v])=>[k,String(v)]))
-      const s=await invoke<Record<string,number>>('preview',{input:request(preset,{...base,cell:form.cell,wall:form.wall}),suggest:true})
+      const s=await invoke<Record<string,number>>('preview',{input:request(preset,{...base,tpms:form.tpms,cell:form.cell,wall:form.wall}),suggest:true})
       if(rev===revision.current)setSuggested({nx:String(s.Nx),ny:String(s.Ny),nz:String(s.Nz)})
     }catch(e){if(rev===revision.current)setErr(String(e))}
   }
   async function run(resume=false){
+    if(!snapshot?.grid.axes)return
     setBusy(true);setErr('');setProject(false);setMsg(resume?'正在恢复…':'正在预检…');setField(undefined);setProbe(null);setPage('算例设置');setJob(undefined)
     try{
       let s=resume?await invoke<Job>('job',{action:'resume'}):await invoke<Job>('simulate',{input:request(preset,form)})
@@ -92,7 +98,7 @@ function App(){
       }
       setJob(s)
       if(s.state==='completed'){
-        setMsg('正在读取结果…');setField(await readFields(s.id));setPage('计算结果');setMsg('计算完成')
+        setMsg('正在读取结果…');setField(await readFields(s.id,snapshot.input,snapshot.grid));setPage('计算结果');setMsg('计算完成')
       }else if(s.state==='paused')setMsg('已暂停')
       else if(s.state==='cancelled')setMsg('已取消')
       else throw Error('计算未完成，请检查输入与求解记录。')
@@ -112,7 +118,7 @@ function App(){
     </header>
     <main><nav><button aria-pressed={!result} onClick={()=>{setPage('算例设置');setPanel('检查器')}}><Box/>算例</button><button disabled={!field} aria-pressed={!!result} onClick={()=>setPage('计算结果')}><Layers/>结果</button><div className="grow"/><Cpu/><small>本机</small></nav>
       <article>{err&&<div className="error" role="alert"><CircleAlert/><span>{err}</span>{!session?<button onClick={connect}>重试</button>:<button aria-label="关闭提示" onClick={()=>setErr('')}><X/></button>}</div>}
-       {result?<Fields key={field.result_id} f={field} probe={probe} onPick={setProbe}/>:c?<Plan p={grid} c={c} error={gridError}/>:<div className="grow"/>}
+       {result?<Fields key={field.result_id} f={field} probe={probe} onPick={setProbe}/>:c?<Plan p={grid} input={snapshot?.input} locked={locked} c={c} error={gridError}/>:<div className="grow"/>}
        <footer>{result?readouts.map(([key,label])=>{const m=field.metrics[key];return <div key={key}><small>{label}</small><strong>{m.value==null?'—':num(m.value)}</strong> {m.unit}</div>}):c&&<><div><small>求解网格</small><strong>{grid?.actual_shape?.join(' × ')??'—'}</strong></div><div><small>入口 A · 空气</small><strong>{form.ta?+num(+form.ta):'—'}</strong> K</div><div><small>入口 B · {preset>1?'水':'空气'}</small><strong>{form.tb?+num(+form.tb):'—'}</strong> K</div></>}</footer>
       </article>
       {panel&&<aside><div className="tools"><PanelRight/><strong>{panel}</strong><div className="grow"/><button aria-label="收起面板" onClick={()=>setPanel('')}><X/></button></div>
@@ -120,7 +126,7 @@ function App(){
         <section><h3>网格数量<button disabled={locked} onClick={suggest}>推荐网格</button></h3>
         <div className="counts">{['Nx','Ny','Nz'].map((axis,i)=>{const key=axis.toLowerCase();return <label key={axis}>{axis}<input type="number" min={i===2&&preset%2?2:1} step="1" disabled={locked||i===2&&preset%2===0} value={form[key]} onChange={e=>change({...form,[key]:e.target.value})}/></label>})}</div>
         {suggested&&<h3 className="recommend">建议 {Object.values(suggested).slice(0,preset%2+2).join(' × ')}<button disabled={locked} onClick={()=>change({...form,...suggested})}>应用推荐</button></h3>}</section>
-        <section><h3>结构参数<button disabled={locked} onClick={()=>reset(session!,preset)}><RotateCcw/>还原预设</button></h3><Row name="拓扑类型" value={c.geometry.tpms}/>
+        <section><h3>结构参数<button disabled={locked} onClick={()=>reset(session!,preset)}><RotateCcw/>还原预设</button></h3><div className="row"><span>拓扑类型</span><div className="seg">{['Gyroid','Diamond'].map(tpms=><button key={tpms} disabled={locked} aria-pressed={form.tpms===tpms} onClick={()=>change({...form,tpms})}>{tpms}</button>)}</div></div>
         {inputs.map(([k,label,unit],i)=><div key={k}>{(i===2||i===4)&&<h3 className="split"><span className={i===2?'a':'b'}>{i===2?'流体 A':'流体 B'}</span>{i===4&&preset>1?'水':'空气'} · {num((i===2?c.fluid_A:c.fluid_B).P_in_Pa/1000,3)} kPa</h3>}
           <label className="row"><span>{label}</span><div className="number"><input aria-label={label} type="number" min="0" step="any" disabled={locked} value={form[k]} onChange={e=>change({...form,[k]:e.target.value})}/>{unit}</div></label></div>)}
         </section>

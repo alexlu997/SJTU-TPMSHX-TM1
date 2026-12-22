@@ -1,50 +1,89 @@
-import { useEffect, useRef, useState } from 'react'
+import {useLayoutEffect,useRef,useState} from 'react'
 import * as T from 'three'
-import { OrbitControls } from 'three/examples/jsm/controls/OrbitControls.js'
-import { idx, rgb, span, type Field, type Probe } from './data'
+import {cell,center,type Probe} from './data'
+import {gridMaterial,lattice,pick,planes} from './geometry'
+import {fieldCodes,phaseCodes,useMesh,type Source} from './mesh'
+import {views,viewport} from './viewport'
+import './surface.css'
 
-function shell(f:Field,p:number){
-  const xyz:number[]=[],colors:number[]=[]
-  for(let d=0;d<3;d++)for(const side of [0,1]){
-    const a=(d+1)%3,b=(d+2)%3
-    for(let i=0;i<f.shape[a];i++)for(let j=0;j<f.shape[b];j++){
-      const c:Probe=[0,0,0];c[a]=i;c[b]=j;c[d]=side*(f.shape[d]-1)
-      const [r,g,blue]=rgb(f,f.values[p][idx(f,c)])
-      const color=new T.Color().setRGB(r/255,g/255,blue/255,T.SRGBColorSpace)
-      for(const [u,v] of [[0,0],[1,0],[1,1],[0,0],[1,1],[0,1]]){
-        c[d]=side*f.shape[d];c[a]=i+u;c[b]=j+v
-        xyz.push(...f.axes.map((e,k)=>e[c[k]]-e[0]-span(e)/2))
-        colors.push(color.r,color.g,color.b)
-      }
-    }
-  }
-  const geometry=new T.BufferGeometry()
-  geometry.setAttribute('position',new T.Float32BufferAttribute(xyz,3));geometry.setAttribute('color',new T.Float32BufferAttribute(colors,3))
-  return geometry
+const modes=['简化外表面','TPMS 晶格','正交切片']
+const labels=['流体 A','流体 B','固体 S']
+function Options({items,index,select,name}:{items:string[];index:number;select:(i:number)=>void;name:string}){
+  return <div role="group" aria-label={name} className="seg">{items.map((item,i)=><button key={item} aria-pressed={index===i} onClick={()=>select(i)}>{item}</button>)}</div>
 }
-export default function Surface({f,phase,reset}:{f:Field;phase:number;reset:number}){
-  const ref=useRef<HTMLDivElement>(null),[failed,setFailed]=useState(false)
-  useEffect(()=>{
-    const target=ref.current!,canvas=document.createElement('canvas')
-    const context=canvas.getContext('webgl2',{antialias:true,alpha:true})
-    if(!context){setFailed(true);return}
-    const renderer=new T.WebGLRenderer({canvas,context,antialias:true,alpha:true})
-    renderer.setPixelRatio(devicePixelRatio);target.appendChild(canvas)
-    const scene=new T.Scene(),camera=new T.OrthographicCamera(-1,1,1,-1,.001,10)
-    const diag=Math.hypot(...f.axes.map(span))
-    camera.up.set(0,0,1);camera.position.set(.45,-1,.6).normalize().multiplyScalar(3*diag)
-    const controls=new OrbitControls(camera,canvas);controls.enablePan=false;controls.minZoom=.4;controls.maxZoom=8
-    const geometry=shell(f,phase),material=new T.MeshBasicMaterial({side:T.DoubleSide,vertexColors:true})
-    scene.add(new T.Mesh(geometry,material))
-    const render=()=>renderer.render(scene,camera)
-    controls.addEventListener('change',render)
-    const obs=new ResizeObserver(([{contentRect:{width:w,height:h}}])=>{
-      if(!w||!h)return
-      const r=diag*.55*Math.max(1,h/w)
-      camera.left=-r*w/h;camera.right=r*w/h;camera.top=r;camera.bottom=-r;camera.updateProjectionMatrix()
-      renderer.setSize(w,h);render()
-    });obs.observe(target)
-    return ()=>{obs.disconnect();controls.dispose();geometry.dispose();material.dispose();renderer.dispose();renderer.forceContextLoss();canvas.remove()}
-  },[f,phase,reset])
-  return <div ref={ref} className="surface">{failed&&'当前设备未提供 WebGL 2，请切换到切片。'}</div>
+
+type Props=Source & {probe?:Probe|null;onPick?:(p:Probe|null)=>void}
+export default function Surface(props:Props){
+  const {grid,f,field,onPick,probe}=props
+  const target=useRef<HTMLDivElement>(null),view=useRef<ReturnType<typeof viewport>>(undefined)
+  const [failed,setFailed]=useState(false),[mode,setMode]=useState(f?0:1)
+  const [phase,setPhase]=useState(2),[detail,setDetail]=useState(0)
+  const [cuts,setCuts]=useState(()=>f?.shape.map(n=>Math.floor(n/2))??[])
+  const {mesh,error}=useMesh(props,phase,detail,mode===1&&!failed)
+  const d=mesh?.descriptor
+  const [ready,setReady]=useState(false)
+  const hit=useRef<(h?:T.Intersection)=>void>(()=>{})
+  useLayoutEffect(()=>{
+    hit.current=h=>onPick?.(h&&f?pick(h,f,fieldCodes[field]):null)
+  },[f,field,onPick])
+  useLayoutEffect(()=>{
+    const v=viewport(target.current!,grid,h=>hit.current(h),()=>setFailed(true))
+    if(!v){setFailed(true);return}
+    view.current=v
+    return ()=>{v.dispose();view.current=undefined}
+  },[grid])
+  useLayoutEffect(()=>{view.current?.mark(probe?.world)},[probe,grid])
+  useLayoutEffect(()=>{
+    const v=view.current
+    if(!v||!f||mode!==2)return
+    v.slices((axis,position)=>{
+      const index=cell(f.axes[axis],position)
+      onPick?.(null)
+      setCuts(prev=>prev[axis]===index?prev:prev.map((n,i)=>axis===i?index:n))
+    })
+    return ()=>v.slices()
+  },[grid,f,mode,onPick])
+  const planeMaterial=useRef<T.ShaderMaterial|null>(null)
+  const flat=mode!==1
+  useLayoutEffect(()=>{
+    if(!view.current||!flat||!f||failed)return
+    const m=gridMaterial(f,field);planeMaterial.current=m
+    return ()=>{m.dispose();planeMaterial.current=null}
+  },[f,field,flat,failed])
+  useLayoutEffect(()=>{
+    const v=view.current
+    if(!v||failed)return
+    const obj=mode===1?(mesh?.indices.length?lattice(mesh,f):null):
+      f&&planeMaterial.current?new T.Mesh(planes(f,mode===2?cuts:undefined),planeMaterial.current):null
+    setReady(!!obj)
+    if(obj)v.group.add(obj)
+    v.render()
+    return ()=>{
+      if(!obj)return
+      v.group.remove(obj);obj.geometry.dispose()
+      if(mode===1)obj.material.dispose()
+    }
+  },[grid,mode,cuts,mesh,f,field,failed])
+  function change(set:(i:number)=>void,i:number){onPick?.(null);set(i)}
+  const status=error||(!d?'正在提取晶格…':!d.vertex_count?'此相为空，未生成网格':'')
+  return <div className="scene" data-mode={mode} data-ready={ready&&!failed} data-phase={phaseCodes[phase]} data-field={field===undefined?'':fieldCodes[field]}>
+    <div className="scene-tools">
+      {f&&<Options name="三维模式" items={modes} index={mode} select={i=>change(setMode,i)}/>}
+      <div className="angles">{views.map((v,i)=><button key={v} onClick={()=>view.current?.orient(i)}>{v}</button>)}</div>
+    </div>
+    {mode===1&&<div className="scene-tools">
+      <Options name="晶格相" items={labels} index={phase} select={i=>change(setPhase,i)}/>
+      <Options name="精细度" items={['低','中','高']} index={detail} select={i=>change(setDetail,i)}/>
+      {field!==undefined&&<span>着色：{fieldCodes[field]}</span>}
+    </div>}
+    {mode===2&&f&&<div className="cuts">{[2,1,0].map(axis=><label key={axis}>{['YZ','XZ','XY'][axis]} · {'xyz'[axis]} = {+center(f.axes[axis],cuts[axis]).toFixed(3)} mm
+      <input type="range" aria-label={'xyz'[axis]+' 切面'} min="0" max={f.shape[axis]-1} value={cuts[axis]} onChange={e=>{
+        onPick?.(null);const next=cuts.slice();next[axis]=+e.target.value;setCuts(next)
+      }}/></label>)}</div>}
+    <div className="surface" ref={target}/>
+    {failed?<div className="scene-status">当前设备无法使用 WebGL 2，{f?'请切换到二维切片。':'请使用端口布局或求解网格。'}</div>:
+      mode===1&&status&&<div className="scene-status" role={error?'alert':'status'}>{status}</div>}
+    {mode===2&&<div className="mesh-info">按住 Shift 拖动切面，或使用上方滑块</div>}
+    {mode===1&&d&&<div className="mesh-info" data-triangles={d.triangle_count}>{d.topology} · {d.phase_rule}　{d.vertex_count.toLocaleString()} 顶点 / {d.triangle_count.toLocaleString()} 三角面</div>}
+  </div>
 }

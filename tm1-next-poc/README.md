@@ -1,35 +1,46 @@
-# TM1 Next — M0.2 Windows validation kit
+# TM1 Next — M0.3 Windows validation kit
 
-Use this prototype only for local verification. Do not redistribute it or use its results for design decisions. It needs Windows x64, WebView2 and a writable installation folder. It has no model client, optimizer or TPMS lattice renderer.
+Use this prototype only for local verification. Do not redistribute it or use its results for design decisions. It requires Windows x64, WebView2 and a writable installation folder. Use WebGL 2 for the 3D views. No model client or optimization service is included.
 
 ## Run
 
-1. Run `TM1-Next-M02-x64.exe` and select a new empty folder. Start `TM1.exe` inside that folder. Keep the adjacent `engine/` folder. Save `runs/` before removing the installation.
-2. Select Shanghai 2D or 3D (air and water), or one of the two air regression cases. A preset change resets inputs. Edit the cell counts directly. The recommendation button queries the Worker; only the separate apply button changes the counts. In 2D, Nz stays at 1 even when the case specifies a depth.
-3. Compare physical ports with the solver grid. A dashed outline marks a hidden port. The grid view draws the exterior edges of the visible faces. The opening coordinates do not move to the nearest node. The lattice tab describes the future view.
-4. Run the case. Review convergence, physical checks, applicability and design qualification separately. Shanghai can converge but fail the applicability check. Inspect the original diagnostics before interpreting results. The app cannot resume paused jobs after restart.
-5. In a 2D view or XY slice, switch between cell-constant values and bilinear interpolation between cell centers. The interpolation clamps to the nearest center outside the center range. Pick a point to compare original and displayed temperatures. All phases use one color range in kelvin. Rotate or zoom the 3D exterior with the pointer.
+1. Run `TM1-Next-M03-x64.exe` and select a new folder. Start `TM1.exe` there. Keep the adjacent `engine/` folder and save `runs/` before removing the installation.
+2. Choose an Air or Shanghai preset. Changing presets resets inputs. Choose Gyroid or Diamond. Set the grid counts manually or request a recommendation and apply it separately. Nz = 1 is always 2D, even when the geometry has a depth.
+3. Compare the physical ports with the solver grid. A dashed outline marks a hidden port. The openings do not snap to grid nodes. In 3D, inspect the TPMS lattice, switch among S, A and B, and select the sampling detail. The lattice is not the solver grid. The preview pauses during a solve.
+4. Run the case. Check convergence, physical checks, applicability and design qualification separately. Both Shanghai examples can converge but fail applicability. Inspect the diagnostics. The app cannot resume paused jobs after restart.
+5. In 2D or an XY slice, compare original cells with bilinear interpolation between cell centers. In 3D, select the exterior, the lattice or orthogonal slices. Rotate with the pointer, zoom with the wheel, or use a camera preset. Move a slice with its slider or Shift-drag the plane. The lattice phase and temperature field are independent. The legend uses the same three-field range in kelvin. Select the 2D view if WebGL 2 is unavailable.
+6. Click to inspect the original three cell temperatures. Indices start at zero. Coordinates are shown in millimeters. A lattice pick also shows a separate temperature interpolated from the triangle vertices. This is not the original cell value.
 
 ## Data flow
 
-`src-tauri/src/engine.rs` starts the Worker on private pipes. It calls `case.preview_grid`, `model.tpms_geometry` and `model.suggest_grid`. Each run has a separate output directory. Rust reads the registered run's local metrics, requests a `tm1.field-block/0` export for the matching result ID and retains one active descriptor. `src-tauri/src/block.rs` pins directories, checks the open file and validates array layout and contents before release. The WebView accepts binary IPC and indexes the C-order little-endian Float64 arrays directly. `pack.py` is an archived Phase 0 reference, not a runtime dependency.
+Rust starts one local Worker on private pipes. The Worker supplies the physical grid and ports, runs the solver and publishes `tm1.field-block/0` and `tm1.surface-mesh/0` blocks. It reads saved design fields for result meshes. The native geometry library extracts the closed phase surfaces. The Worker samples the chosen temperature at vertices by trilinear interpolation with clamping at the outermost cell centers. Rust pins the session directory, checks each descriptor, validates binary data and releases each field or mesh handle separately. The WebView uses Float64 cell values for probes and Float32 buffers for rendering. It coalesces mesh requests and discards late replies; this does not interrupt a running native extraction.
 
-`stage.py` copies Worker sources from the sibling `engine-contracts` checkout. It checks each of the four published native images against its manifest and the pinned native source commit. The embedded Python runtime includes neither the Python CoolProp package nor a property-table cache. The Worker receives an empty writable table directory in the session. No development environment, prior results or WebView profile belongs in the kit.
+`stage.py` checks the Worker checkout and geometry ABI 5 at `a73bbe1b`, and verifies the four published native files against their manifests. Preparation, result and solver remain at `33d72a0e`. Embedded Python includes NumPy, h5py and PyYAML. The kit does not include Python CoolProp, PyVista, VTK, SciPy or cached property tables. NumPy supplies a separate OpenBLAS DLL. `pack.py` is an archived reference, not a runtime dependency.
 
 ## Rebuild on the development host
 
-Use Git Bash in the prototype directory. `env.sh` selects the primary checkout's interpreter and published native libraries. It expects the local tool cache, MSVC toolchain and VC145 runtime. The source manifest does not contain caches, toolchains or application binaries. Use a fresh staging directory and a new installer output name if either already exists. Do not overwrite prior stages or test results.
+Use Git Bash in the prototype folder. `env.sh` locates the primary interpreter, published libraries, sibling `engine-contracts` checkout and local tools. The source manifest excludes tool caches, binary icons, dependencies, build output and runs. Generate icons from `make_icons.py`. Use the local MSVC and VC145 runtime, Node, offline pnpm and Cargo stores, embedded Python archive and NSIS 3.13. Use fresh stage, installer and sandbox paths; do not overwrite archived kits.
 
 ```sh
+set -eo pipefail
 source env.sh
-pnpm install --frozen-lockfile --store-dir "$POC/tools/pnpm-store"
+"$PY" -B make_icons.py
+pnpm install --offline --frozen-lockfile --store-dir "$POC/tools/pnpm-store"
 pnpm run build
-(cd src-tauri && cargo fmt --check && cargo test --locked && cargo build --locked --release --features portable)
+node --test test_geometry.mjs
+(
+  unset PYTHONPATH TPMSHX_GEOMETRY_EXTENSION TPMSHX_PREPARATION_EXTENSION TPMSHX_RESULT_EXTENSION TPMSHX_NATIVE_SOLVER_EXTENSION
+  cd src-tauri
+  cargo fmt --check
+  cargo test --locked --offline
+  cargo test --locked --offline real_engine -- --ignored
+  cargo build --locked --offline --release --features portable
+)
 "$PY" -B -m pytest -q test_engine.py -o pythonpath="$TM1_ROOT/src" -o cache_dir="$POC/tmp/pytest-cache"
 "$PY" -B stage.py
-cp src-tauri/target/release/tm1-next.exe stage-m02/TM1.exe
-MSYS_NO_PATHCONV=1 tools/nsis/nsis-3.13/makensis.exe /V2 /INPUTCHARSET UTF8 kit.nsi
+test ! -e TM1-Next-M03-x64.exe
+MSYS_NO_PATHCONV=1 tools/nsis/nsis-3.13/makensis.exe /V3 /INPUTCHARSET UTF8 kit.nsi
 "$PY" -B verify_kit.py
 ```
 
-`verify_kit.py` installs into a fresh sandbox, checks staged bytes and runs `TM1.exe --self-check` in a hidden WebView with a restricted PATH. `test_engine.py` compares each saved field, grid, metric and design qualification with direct API calls on the same native images. It also compares the SHA-256 of the bytes received by JavaScript with the expected grid and three temperatures. The 24 MB transport check uses synthetic values, not a million-cell solve. These checks do not establish independent physical accuracy, clean-machine compatibility or release readiness. Audit third-party notices, dependencies and signing before distribution.
+`verify_kit.py` installs into a fresh sandbox whose name includes Chinese characters and spaces. It compares every installed byte with the stage, runs a hidden WebView under a restricted PATH, and runs `check_embedded.py` with the installed interpreter. `test_engine.py` compares the four presets plus a real Air Diamond 3D solve with separate direct API runs. It verifies cell data, metrics, eligibility, wire digests, 3D picks and vertex interpolation. See `reports/m03-verification.md` after a successful run. The 24 MB transport test uses synthetic data, not a million-cell solve. These tests do not establish independent physical accuracy, clean-machine compatibility or release readiness. Audit licensing, signing and dependencies before distribution.

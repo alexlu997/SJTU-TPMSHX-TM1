@@ -1,5 +1,6 @@
-import {useState} from 'react'
-import type {Case} from './data'
+import {lazy, Suspense, useState} from 'react'
+import type {Case,Input} from './data'
+const Surface=lazy(()=>import('./Surface'))
 
 type Diagnostic={code:string; details:Record<string,string|number>}
 type Port={side:'A'|'B';role:'inlet'|'outlet';face:string;flow_direction:number[];full_face:boolean;
@@ -61,10 +62,11 @@ function Diagram({p,mesh,c}:{p:Preview;mesh:boolean;c:Case}){
     <text x="380" y="411" textAnchor="middle" fontSize="13" fill="#506561">{names.slice(0,p.dimension).join(' × ')}　{p.domain_m.map(mm).join(' × ')} mm　{types[p.grid_kind!]}　{p.actual_shape!.join(' × ')}</text>
   </svg>
 }
-export function Plan({p,c,error}:{p?:Preview;c:Case;error:string}){
+export function Plan({p,input,locked,c,error}:{p?:Preview;input?:Input;locked:boolean;c:Case;error:string}){
   const [mode,setMode]=useState(0)
-  return <><div className="tools"><div className="seg">{['端口布局','求解网格','TPMS 晶格'].map((s,i)=><button key={s} onClick={()=>setMode(i)} aria-pressed={i===mode}>{s}</button>)}</div><div className="grow"/><span className="muted">{c.geometry.tpms}　/　{p?.cell_count.toLocaleString()??'—'} 单元</span></div>
-    <div className="plan">{mode===2?<p>TPMS 晶格将在 M0.3 提供。求解网格并非晶格几何。</p>:error?<p className="warn">{error}</p>:!p?<p>正在更新网格…</p>:p.axes?<Diagram c={c} p={p} mesh={mode===1}/>:<p>网格无效，请检查参数。</p>}</div>
+  return <><div className="tools"><div className="seg">{['端口布局','求解网格','TPMS 晶格'].map((s,i)=><button key={s} onClick={()=>setMode(i)} aria-pressed={i===mode}>{s}</button>)}</div><div className="grow"/><span className="muted">{input?.tpms??'—'}　/　{p?.cell_count.toLocaleString()??'—'} 单元</span></div>
+    <div className="plan">{error?<p className="warn">{error}</p>:!p||!input?<p>正在更新网格…</p>:!p.axes?<p>网格无效，请检查参数。</p>:mode!==2?<Diagram c={c} p={p} mesh={mode===1}/>:p.dimension!==3?<p>二维算例没有三维晶格，请切换到三维算例。</p>:locked?<p>计算期间暂停晶格预览。</p>:
+      <Suspense fallback={<p>正在准备晶格…</p>}><Surface grid={p} input={input}/></Suspense>}</div>
     {mode!==2&&p&&<div className="diagnostics">
       {p.ports.filter(v=>!v.full_face).map(port=><p key={port.side+port.role}>{port.side} {port.role==='inlet'?'入口':'出口'}　{Object.entries(port.physical_opening.ranges_m).map(([a,range])=>{const cov=port.discrete_coverage.axes[a];return `${a}: ${range.map(mm).join('–')} mm · ${cov.cell_count} 格${cov.aligned_edges?'':'（未对齐）'}`}).join('　')}</p>)}
       {[...p.errors,...p.warnings].map((d,i)=><p key={i} className="warn">{message(d)}</p>)}

@@ -1,9 +1,9 @@
 Unicode true
 Name "TM1 Next · 本机验证版"
-OutFile "TM1-Next-M02-x64.exe"
+OutFile "TM1-Next-M03-x64.exe"
 RequestExecutionLevel user
 SetCompressor /SOLID lzma
-InstallDir "$EXEDIR\TM1-Next-M02"
+InstallDir "$EXEDIR\TM1-Next-M03"
 ShowInstDetails show
 Page directory
 Page instfiles
@@ -15,5 +15,5 @@ Section
     Abort "目录已存在。请使用一个新目录，避免覆盖已有文件。"
   empty:
   SetOutPath "$INSTDIR"
-  File /r "stage-m02\*.*"
+  File /r "stage-m03\*.*"
 SectionEnd

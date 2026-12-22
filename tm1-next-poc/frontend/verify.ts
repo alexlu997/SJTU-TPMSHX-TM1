@@ -1,4 +1,5 @@
 import {invoke} from '@tauri-apps/api/core'
+import {holdNextDescriptor,transfers} from './mesh'
 import {bilinear,cell,idx,presets,weights,type Field,type Report} from './data'
 const q=(s:string)=>document.querySelector(s)
 const text=(s:string)=>q(s)?.textContent||''
@@ -8,6 +9,7 @@ async function wait(check:()=>unknown,label:string){
   const t=performance.now()
   while(!check()){
     if(q('[role=alert]'))throw Error(text('[role=alert]'))
+    if(text('.scene-status').includes('WebGL'))throw Error(text('.scene-status'))
     if(performance.now()-t>90000)throw Error(label+': '+text('.status')+' '+text('.plan'))
     await new Promise(r=>setTimeout(r,50))
   }
@@ -16,6 +18,65 @@ function edit(input:HTMLInputElement,v:string){
   Object.getOwnPropertyDescriptor(HTMLInputElement.prototype,'value')!.set!.call(input,v)
   input.dispatchEvent(new Event('input',{bubbles:true}))
 }
+function choose(group:string,item:string){
+  const button=[...document.querySelectorAll<HTMLButtonElement>(`[aria-label="${group}"] button`)].find(b=>b.textContent===item)
+  if(!button)throw Error(`${group}: ${item}`)
+  button.click()
+}
+async function capture(mode:number,phase='S',field=''){
+  await wait(()=>window.tm1Pixels&&q(`.scene[data-ready=true][data-mode="${mode}"][data-phase="${phase}"][data-field="${field}"]`),'3D '+mode+phase+field)
+  click('等轴')
+  const shot=window.tm1Pixels!()
+  assert(shot.occupied>100,'blank 3D view')
+  assert(shot.geometries===1&&shot.textures===(mode===1?0:1),`GPU resources not retired: ${shot.geometries}/${shot.textures}`)
+  const t=shot.transfers
+  assert(!t.pending&&!t.errors&&t.opened===t.discarded+t.consumed,'unreleased mesh')
+  if(mode===1)assert(t.descriptor?.phase===phase&&t.geometryHash.length===64,'missing mesh provenance')
+  return shot
+}
+async function probe3D(shot:{x:number;y:number},lattice=false){
+  const canvas=q('.surface canvas')!,box=canvas.getBoundingClientRect()
+  canvas.dispatchEvent(new MouseEvent('click',{bubbles:true,clientX:box.left+shot.x*box.width,clientY:box.top+shot.y*box.height}))
+  await wait(()=>q('[data-probe]'),'3D pick')
+  const p=JSON.parse(q('[data-probe]')!.getAttribute('data-probe')!)
+  const f=(window as unknown as {tm1Field:Field}).tm1Field
+  const [i,j,k]=f.axes.map((axis,d)=>{
+    const x=p.world[d],n=axis.length-1
+    assert(x>=0&&x<=axis[n],'outside grid')
+    const end=axis.findIndex(edge=>edge>x)
+    const index=end===-1?n-1:end-1
+    assert(index===p.index[d],'wrong picked cell')
+    return index
+  })
+  const values=f.values.map(a=>a[(i*f.shape[1]+j)*f.shape[2]+k])
+  for(const t of values)assert(text('[data-probe]').includes(String(t)+' K'),'wrong original value')
+  assert(lattice?Number.isFinite(p.vertex?.kelvin)&&text('[data-probe]').includes('顶点插值'):!p.vertex,'vertex temperature')
+  return {...p,values}
+}
+async function checkScene(){
+  const shell=await capture(0,'S','Ts'),shellProbe=await probe3D(shell)
+  choose('三维模式','正交切片')
+  const slices=await capture(2,'S','Ts')
+  assert(slices.hash!==shell.hash,'identical slices and shell')
+  for(const key of ['x','y','z'])edit(q(`[aria-label="${key} 切面"]`) as HTMLInputElement,'0')
+  await wait(()=>window.tm1Pixels!().hash!==slices.hash,'slice movement')
+  const moved=await capture(2,'S','Ts'),sliceProbe=await probe3D(moved)
+  choose('三维模式','TPMS 晶格')
+  const solid=await capture(1,'S','Ts'),meshProbe=await probe3D(solid,true)
+  assert(solid.hash!==shell.hash&&solid.hash!==slices.hash,'identical mesh and shell or slices')
+  click('流体 A')
+  const recolored=await capture(1,'S','Ta')
+  assert(solid.hash!==recolored.hash,'field did not change pixels')
+  assert(solid.transfers.geometryHash===recolored.transfers.geometryHash&&solid.transfers.lastHash!==recolored.transfers.lastHash,'field change changed geometry or retained scalars')
+  choose('晶格相','流体 B')
+  const b=await capture(1,'B','Ta')
+  assert(b.hash!==recolored.hash,'phase did not change pixels')
+  choose('晶格相','固体 S')
+  const again=await capture(1,'S','Ta')
+  assert(again.transfers.lastHash===recolored.transfers.lastHash,'repeat mesh not stable')
+  for(const view of ['XY','XZ','YZ','复位']){click(view);assert(window.tm1Pixels!().occupied>50,'blank '+view)}
+  return {shell,shellProbe,slices,moved,sliceProbe,solid,meshProbe,recolored,b,again}
+}
 export async function verify(){
   const cases:unknown[]=[],report:Record<string,unknown>={passed:false,cases}
   try{
@@ -23,18 +84,48 @@ export async function verify(){
     const nx=q('.counts input') as HTMLInputElement
     edit(nx,'86');await wait(()=>text('footer').includes('86 × 24'),'manual edit')
     click('推荐网格');await wait(()=>q('.recommend'),'suggestion');assert(nx.value==='86','manual count changed')
-    click('TPMS 晶格');await wait(()=>text('.plan').includes('M0.3'),'placeholder')
+    click('TPMS 晶格');await wait(()=>text('.plan').includes('二维算例没有三维晶格'),'2D guard')
     click('端口布局');await wait(()=>q('.plan svg'),'layout')
     const shapes=[[20,40],[8,6,4],[84,24],[92,14,10]]
-    for(let i=0;i<4;i++){
-      const label=presets[i],shape=shapes[i],dim3=shape.length===3
+    for(const [ordinal,i] of [0,1,2,3,1].entries()){
+      const isDiamond=ordinal===4,label=isDiamond?'Diamond 3D':presets[i],shape=shapes[i],dim3=shape.length===3
       ;(q('.project>button') as HTMLElement).click();await wait(()=>q('.menu button'),'presets');(document.querySelectorAll('.menu button')[i] as HTMLElement).click()
-      await wait(()=>text('.project').includes(label)&&text('footer').includes(shape.join(' × '))&&q('.plan svg'),label+' preview')
+      await wait(()=>text('.project').includes(presets[i])&&text('footer').includes(shape.join(' × '))&&q('.plan svg'),label+' preview')
       assert(document.querySelectorAll('[data-face]').length===4,'ports')
       if(i>=2){
         const range=JSON.parse(q('[data-face=y_max]')!.getAttribute('data-range')!).x
         assert(Math.abs(range[0]-.133)<1e-12&&Math.abs(range[1]-.175)<1e-12,'physical B inlet')
         if(dim3)assert(text('.diagnostics').includes('y 方向仅 14 格')&&text('.diagnostics').includes('未对齐'),'stream warning')
+      }
+      click('TPMS 晶格')
+      if(!dim3)await wait(()=>text('.plan').includes('二维算例没有三维晶格')&&!q('.scene'),'2D setup')
+      if(dim3){
+        const gyroid=await capture(1)
+        assert(document.querySelectorAll('[data-port]').length===4,'3D port labels')
+        click('Diamond')
+        await wait(()=>text('.mesh-info').includes('Diamond'),'Diamond topology')
+        const diamond=await capture(1)
+        assert(gyroid.hash!==diamond.hash,'topology did not change pixels')
+        choose('晶格相','流体 A');const a=await capture(1,'A')
+        choose('晶格相','流体 B');const b=await capture(1,'B')
+        assert(new Set([diamond.hash,a.hash,b.hash]).size===3,'phase preview pixels')
+        if(ordinal===1){
+          const before=transfers.discarded,latch=holdNextDescriptor()
+          choose('晶格相','固体 S')
+          let arrived=false;void latch.ready.then(()=>{arrived=true})
+          try{
+            await wait(()=>arrived,'pending descriptor')
+            choose('晶格相','流体 A')
+            await wait(()=>q('.scene[data-phase=A]'),'superseding selection')
+          }finally{latch.unblock()}
+          const fresh=await capture(1,'A')
+          assert(transfers.discarded===before+1&&fresh.transfers.lastHash===a.transfers.lastHash,'stale mesh release')
+          report.stale=fresh
+        }
+        if(!isDiamond){click('Gyroid');await wait(()=>text('.mesh-info').includes('Gyroid'),'restore topology')}
+        else choose('晶格相','固体 S')
+        const final=await capture(1)
+        report[label+' setup']={gyroid,diamond,a,b,final}
       }
       click('求解网格');await wait(()=>q('.plan path[stroke="#526765"]')?.getAttribute('d'),'grid lines')
       const diagnostics=text('.diagnostics')
@@ -42,9 +133,16 @@ export async function verify(){
       if(dim3){
         await wait(()=>q('.surface canvas')||text('.surface').includes('WebGL'),label+' WebGL')
         assert((q('.surface canvas') as HTMLCanvasElement)?.getContext('webgl2'),'WebGL2 unavailable')
+        assert(text('.field-head').includes(isDiamond?'Diamond':'Gyroid'),'result topology')
+        report[label+' scene']=await checkScene()
         click('切片')
       }
       await wait(()=>q('.plot canvas')?.getAttribute('height'),label+' field')
+      if(dim3){
+        const gpu=window.tm1GPU!()
+        assert(!window.tm1Pixels&&gpu.geometries===0&&gpu.textures===0,'GPU cleanup: '+JSON.stringify(gpu))
+        report[label+' cleanup']=gpu
+      }
       const canvas=q('.plot canvas') as HTMLCanvasElement,box=canvas.getBoundingClientRect()
       assert(Math.abs(box.width/box.height-(i===1?2:182/42))<.01,'aspect ratio')
       assert(document.querySelectorAll('.plot').length===3,'phase count')
@@ -68,6 +166,7 @@ export async function verify(){
     const f={shape:[3,3],values:[new Float64Array([0,1,2,10,11,12,20,21,22])]} as Field
     assert(Math.abs(bilinear(f,0,0,weights(axis,.03),weights(axis,.1275))-6.5)<1e-12,'nonuniform interpolation')
     assert(bilinear(f,0,0,weights(axis,0),weights(axis,.3))===2,'clamped edges')
+    report.transfers={...transfers}
     report.passed=true
   }catch(e){report.error=String(e)}
   await invoke('record_check',{report})

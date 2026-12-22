@@ -14,6 +14,7 @@ from tm1.compute import compute
 from tm1.file_io.config_io import load_config
 from tm1.file_io.metrics_io import load_metrics
 from tm1.file_io.result_io import load_result
+from tm1.postprocess.lattice_mesh import extract_lattice_mesh_native, trilinear_sample_cell_field
 from tm1.run_control.module_ports import RunControl
 
 HERE = Path(__file__).resolve().parent
@@ -21,10 +22,14 @@ ROOT = Path(os.environ['TM1_ROOT'])
 NATIVE = os.environ['TPMSHX_NATIVE_SOLVER_EXTENSION']
 TABLES = HERE / 'tmp' / 'd2-empty-tables'
 TABLES.mkdir(exist_ok=True)
-SHAPES = ((20, 40), (8, 6, 4), (84, 24), (92, 14, 10))
+SHAPES = ((20, 40), (8, 6, 4), (84, 24), (92, 14, 10), (8, 6, 4))
 
 
 def reference(i):
+    if i == 4:
+        cfg = reference(1)
+        cfg.geometry.tpms = 'Diamond'
+        return cfg
     if i < 2:
         return load_config(ROOT / f'examples/cases/air_{i+2}d.json')
     return _shanghai_config(is_3d=i == 3)
@@ -44,6 +49,14 @@ def verify(folder, i, wire=None):
     assert direct.fields.keys() == saved.fields.keys()
     for k in direct.fields:
         np.testing.assert_array_equal(saved.fields[k], direct.fields[k], err_msg=k)
+    assert direct.grid.keys() == saved.grid.keys()
+    for name, value in direct.grid.items():
+        np.testing.assert_equal(value, saved.grid[name], err_msg=name)
+    expected_design = direct.metadata.get('design_fields', {})
+    actual_design = saved.metadata.get('design_fields', {})
+    assert expected_design.keys() == actual_design.keys()
+    for name, value in expected_design.items():
+        np.testing.assert_array_equal(value, actual_design[name], err_msg=name)
     arrays = []
     for axis in direct.grid['axis_order']:
         edges = direct.grid[axis + '_edges']
@@ -63,9 +76,11 @@ def verify(folder, i, wire=None):
     assert not any(TABLES.iterdir())
     print(SHAPES[i], 'fields:', len(saved.fields), 'metrics:', len(metrics.metrics), 'wire:', digest,
           'Q:', metrics.metrics['Q'].value, 'design:', design['status'], flush=True)
+    return saved, dict(fields=len(saved.fields), design_fields=len(actual_design), metrics=len(metrics.metrics),
+                       qualification=design['status'], digest=digest, converged=direct.run_status['converged'])
 
 
-@pytest.mark.parametrize('i', range(4))
+@pytest.mark.parametrize('i', range(len(SHAPES)))
 def test_pipeline(tmp_path, i):
     request = reference(i).to_dict()
     with worker(tmp_path / 'jobs', native_library=NATIVE, native_table_directory=TABLES) as client:
@@ -79,17 +94,94 @@ def test_pipeline(tmp_path, i):
     verify(tmp_path / 'run', i)
 
 
+def check_mesh(shot, cfg, topology, phase, saved=None, field=None, probe=None):
+    transfer = shot['transfers']
+    desc = transfer['descriptor']
+    assert desc['format'] == 'tm1.surface-mesh/0' and desc['topology'] == topology
+    assert desc['phase'] == phase and desc['field'] == field and desc['detail'] == 'low'
+    assert shot['occupied'] > 100 and shot['geometries'] == 1 and shot['textures'] == 0
+    if saved is None:
+        assert desc['source'] == 'config' and field is None
+        g = cfg.geometry
+        domain = (g.L_dom_m, g.H_dom_m, g.Lz_m)
+        cell, wall, delta = g.L_cell_mm, g.t_wall_mm, g.delta_levelset
+        centers = None
+    else:
+        assert desc['source'] == 'result' and desc['result_id'] == saved.result_id
+        params = saved.metadata['parameters']
+        assert params['tpms_type'] == topology
+        design = saved.metadata['design_fields']
+        cell, wall = design['L_field_m'] * 1e3, design['t_field_m'] * 1e3
+        delta = params['delta_levelset']
+        edges = [saved.grid[ax + '_edges'] for ax in 'xyz']
+        domain = tuple(a[-1] for a in edges)
+        centers = tuple((a[1:] + a[:-1]) * .5 for a in edges)
+    np.testing.assert_array_equal(desc['domain_m'], domain)
+    mesh = extract_lattice_mesh_native(topology=topology, phase=phase, detail='low', domain_m=domain,
+                                       L_mm=cell, t_mm=wall, delta=delta, centers_m=centers)
+    assert mesh.vertex_count == desc['vertex_count'] and mesh.triangle_count == desc['triangle_count']
+    h = hashlib.sha256()
+    for a in (mesh.positions, mesh.normals, mesh.indices):
+        h.update(a)
+    assert h.hexdigest() == transfer['geometryHash'], (topology, phase, field, 'geometry')
+    size = mesh.nbytes
+    if saved is not None:
+        values = trilinear_sample_cell_field(saved.fields[field], centers, mesh.positions).astype('<f4')
+        h.update(values)
+        size += values.nbytes
+        if probe is not None:
+            v = probe['vertex']
+            ids, weights = v['indices'], np.array(v['weights'])
+            assert v['field'] == field and np.any(np.all(mesh.indices == ids, axis=1))
+            np.testing.assert_allclose(weights @ mesh.positions[ids], probe['world'], rtol=0, atol=1e-12)
+            np.testing.assert_allclose(weights @ values[ids], v['kelvin'], rtol=0, atol=1e-10)
+    assert h.hexdigest() == transfer['lastHash'] and size == desc['byte_length'], (topology, phase, field)
+    return size
+
+
+def check_scene(report, label, saved, i):
+    cfg = reference(i)
+    setup, scene = report[label + ' setup'], report[label + ' scene']
+    meshes = []
+    for key, topology, phase in [('gyroid', 'Gyroid', 'S'), ('diamond', 'Diamond', 'S'),
+                                 ('a', 'Diamond', 'A'), ('b', 'Diamond', 'B'), ('final', cfg.geometry.tpms, 'S')]:
+        meshes.append(check_mesh(setup[key], cfg, topology, phase))
+    if i == 1:
+        meshes.append(check_mesh(report['stale'], cfg, 'Diamond', 'A'))
+    for key in ('shellProbe', 'sliceProbe', 'meshProbe'):
+        p = scene[key]
+        index = tuple(p['index'])
+        for axis, x, j in zip('xyz', p['world'], index, strict=True):
+            a = saved.grid[axis + '_edges']
+            assert a[0] <= x <= a[-1] and j == min(np.searchsorted(a, x, side='right') - 1, len(a) - 2)
+        np.testing.assert_array_equal([saved.fields[k][index] for k in ('Ta', 'Tb', 'Ts')], p['values'])
+        assert ('vertex' in p) == (key == 'meshProbe')
+    for key, phase, field in [('solid', 'S', 'Ts'), ('recolored', 'S', 'Ta'), ('b', 'B', 'Ta'), ('again', 'S', 'Ta')]:
+        meshes.append(check_mesh(scene[key], cfg, cfg.geometry.tpms, phase, saved, field,
+                                 scene['meshProbe'] if key == 'solid' else None))
+    assert report[label + ' cleanup'] == dict(geometries=0, textures=0)
+    return meshes
+
+
 def check_webview(dest):
     report = json.loads((dest / 'self-check.json').read_text(encoding='utf-8'))
     assert report['passed'], report.get('error')
-    assert len(report['cases']) == 4
+    assert len(report['cases']) == len(SHAPES)
+    rows, meshes = [], []
     files = list((dest / 'runs').glob('*/run-*/metrics.json'))
     by_id = {load_metrics(p).source_result_id: p.parent for p in files}
     for i, item in enumerate(report['cases']):
         wire = item['wire']
-        verify(by_id[wire['descriptor']['result_id']], i, wire)
+        saved, row = verify(by_id[wire['descriptor']['result_id']], i, wire)
+        if len(SHAPES[i]) == 3:
+            meshes.extend(check_scene(report, item['label'], saved, i))
+        rows.append(row)
+    stats = report['transfers']
+    assert stats['consumed'] == len(meshes) and stats['discarded'] == 1
+    assert stats['opened'] == len(meshes) + 1 and stats['pending'] == stats['errors'] == 0
     assert not any((dest / 'exchange').iterdir())
     assert not list((dest / 'runs').glob('*/tables/*'))
+    return rows, meshes
 
 
 if __name__ == '__main__':
