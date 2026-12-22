@@ -1,0 +1,72 @@
+export type Case = {
+  geometry: { tpms:string; L_cell_mm:number; t_wall_mm:number; L_dom_m:number; H_dom_m:number; Lz_m?:number };
+  fluid_A: Inlet; fluid_B: Inlet; solver:{Nx:number;Ny:number;Nz:number}
+}
+type Inlet = { type:string; T_in_K:number; u_mps:number; P_in_Pa:number }
+export type Session = { cases:Case[]; hello:{ protocol:string; package_version:string; native_libraries:{name:string}[] } }
+export type Job = { id:string; state:string; warnings:{message:string}[]; progress:number|null; error?:string }
+export type Metric = {value:number|null;unit:string;status:string}
+export type Field = {
+  result_id:string; shape:number[]; limits:[number,number]; converged:boolean;
+  metrics:Record<string,Metric>; requirements:Record<string,boolean>; status:string;
+  axes:Float64Array[]; values:Float64Array[]
+}
+export type Probe = [number,number,number] & {cursor?:[number,number];smooth?:boolean}
+export type Report = Pick<Field,'metrics'|'requirements'|'status'|'converged'> & {descriptor:{cell_shape:number[];job_id:string;result_id:string;resource_id:string;byte_length:number;format:string}}
+export const presets=['空气 2D','空气 3D','上海 2D','上海 3D']
+export const phases = ['流体 A','流体 B','固体']
+export function unpack(raw:ArrayBuffer,report:Report): Field {
+  const {descriptor:d,...meta}=report, shape=d.cell_shape
+  if(!(raw instanceof ArrayBuffer)||d.format!=='tm1.field-block/0'||raw.byteLength!==d.byte_length)throw Error('场数据传输错误')
+  if (![2,3].includes(shape.length)||shape.some(d=>!Number.isSafeInteger(d)||d<1)) throw Error('网格结构无效')
+  let offset=0
+  function take(size:number) {
+    const result=new Float64Array(raw,offset,size)
+    offset+=size*8
+    return result
+  }
+  const axes=shape.map(d=>take(d+1))
+  const cells=shape.reduce((a,b)=>a*b,1)
+  const values=phases.map(()=>take(cells))
+  if(offset!==raw.byteLength)throw Error('场数据长度不一致')
+  let lo=Infinity,hi=-Infinity
+  for(const a of values)for(const t of a){lo=Math.min(lo,t);hi=Math.max(hi,t)}
+  return {...meta,result_id:d.result_id,shape,axes,values,limits:[lo,hi]}
+}
+export function idx(f:Field,[i,j,k]:Probe){return (i*f.shape[1]+j)*(f.shape[2]??1)+k}
+export function center(a:Float64Array,i:number){return 500*(a[i]+a[i+1])}
+export function cell(a:Float64Array,x:number){
+  let lo=0,hi=a.length-1
+  while(hi-lo>1){const mid=(hi+lo)>>>1; if(a[mid]<=x)lo=mid;else hi=mid}
+  return lo
+}
+export function span(a:Float64Array){return a[a.length-1]-a[0]}
+export const palette=['#244dae','#4f91dc','#99d2e7','#faf0ce','#fcad5f','#ec602d','#b71922']
+const colors=palette.map(s=>[1,3,5].map(i=>parseInt(s.slice(i,i+2),16)))
+export function rgb(f:Field,t:number){
+  const [lo,hi]=f.limits
+  const v=(colors.length-1)*(hi===lo?.5:Math.min(1,Math.max(0,(t-lo)/(hi-lo))))
+  const index=Math.min(Math.floor(v),colors.length-2)
+  return colors[index].map((x,k)=>Math.round(x+(v-index)*(colors[index+1][k]-x)))
+}
+// Clamp to the nearest cell center outside the interpolation interval.
+export function weights(a:Float64Array,x:number){
+  const mid=(i:number)=>(a[i]+a[i+1])/2
+  let lo=0,hi=a.length-2
+  if(x<=mid(lo))return {lo,hi:lo,t:0}
+  if(x>=mid(hi))return {lo:hi,hi,t:0}
+  while(hi-lo>1){const i=(lo+hi)>>>1;if(mid(i)<=x)lo=i;else hi=i}
+  return {lo,hi,t:(x-mid(lo))/(mid(hi)-mid(lo))}
+}
+type Pair=ReturnType<typeof weights>
+export function bilinear(f:Field,p:number,k:number,x:Pair,y:Pair){
+  const a=f.values[p], nz=f.shape[2]??1,ny=f.shape[1]
+  const val=(i:number,j:number)=>a[(i*ny+j)*nz+k]
+  const row=(j:number)=>val(x.lo,j)*(1-x.t)+val(x.hi,j)*x.t
+  return row(y.lo)*(1-y.t)+row(y.hi)*y.t
+}
+export function interpolated(f:Field,p:number,probe:Probe){
+  const [x,y]=probe.cursor!
+  return bilinear(f,p,probe[2],weights(f.axes[0],x),weights(f.axes[1],y))
+}
+export function defaults(c:Case){return {nx:c.solver.Nx,ny:c.solver.Ny,nz:c.solver.Nz,ta:c.fluid_A.T_in_K, tb:c.fluid_B.T_in_K, ua:c.fluid_A.u_mps, ub:c.fluid_B.u_mps, wall:c.geometry.t_wall_mm, cell:c.geometry.L_cell_mm}}

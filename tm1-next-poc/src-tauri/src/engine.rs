@@ -1,0 +1,506 @@
+use crate::block::{token, Layout, Pinned};
+use serde::Deserialize;
+use serde_json::{json, Value};
+#[cfg(not(feature = "portable"))]
+use std::path::Path;
+use std::{
+    fs,
+    path::PathBuf,
+    process::Stdio,
+    time::{Duration, SystemTime, UNIX_EPOCH},
+};
+use tokio::{
+    io::{AsyncReadExt, AsyncWriteExt},
+    process::{Child, Command},
+    time::timeout,
+};
+
+pub type Reply<T> = Result<T, String>;
+#[cfg(not(feature = "portable"))]
+const PRIMARY: &str = "E:/PostGraduate/SJTU-TPMSHX-TM1";
+const PROTOCOL: &str = "tm1.protocol/1";
+const MAX_FRAME: usize = 16 * 1024 * 1024;
+const LIB: &str = "native/lib/windows-x64";
+
+fn io_error(e: std::io::Error) -> String {
+    format!("本机计算服务：{e}")
+}
+pub fn home() -> PathBuf {
+    #[cfg(feature = "portable")]
+    {
+        std::env::current_exe()
+            .unwrap()
+            .parent()
+            .unwrap()
+            .to_owned()
+    }
+    #[cfg(not(feature = "portable"))]
+    {
+        Path::new(env!("CARGO_MANIFEST_DIR"))
+            .parent()
+            .unwrap()
+            .to_owned()
+    }
+}
+fn root() -> PathBuf {
+    if cfg!(feature = "portable") {
+        home().join("engine")
+    } else {
+        home()
+            .join("../../../../engine-contracts")
+            .canonicalize()
+            .expect("Engine checkout")
+    }
+}
+fn libraries() -> PathBuf {
+    #[cfg(feature = "portable")]
+    {
+        root().join(LIB)
+    }
+    #[cfg(not(feature = "portable"))]
+    {
+        Path::new(PRIMARY).join(LIB)
+    }
+}
+fn python() -> Reply<Command> {
+    #[cfg(not(feature = "portable"))]
+    let mut cmd = {
+        let path = fs::read_to_string(Path::new(PRIMARY).join(".venv-path")).map_err(io_error)?;
+        Command::new(path.lines().next().ok_or("未配置计算环境")?.trim())
+    };
+    #[cfg(feature = "portable")]
+    let mut cmd = Command::new(root().join("python/python.exe"));
+    fs::create_dir_all(home().join("tmp")).map_err(io_error)?;
+    cmd.current_dir(root())
+        .arg("-B")
+        .creation_flags(0x08000000)
+        .env(
+            "PYTHONPATH",
+            std::env::join_paths([root(), root().join("src")]).map_err(|e| e.to_string())?,
+        )
+        .env("PYTHONUTF8", "1")
+        .env("PYTHONDONTWRITEBYTECODE", "1")
+        .env("TEMP", home().join("tmp"))
+        .env("TMP", home().join("tmp"));
+    for name in ["geometry", "result", "preparation"] {
+        cmd.env(
+            format!("TPMSHX_{}_EXTENSION", name.to_uppercase()),
+            libraries().join(format!("_tm1_{name}.pyd")),
+        );
+    }
+    Ok(cmd)
+}
+
+pub fn fixture(preset: u8) -> Reply<Value> {
+    if preset == 2 || preset == 3 {
+        let mut cfg: Value = serde_json::from_str(include_str!("../../shanghai.json"))
+            .map_err(|_| "上海预设无效")?;
+        if preset == 3 {
+            let depth = cfg["geometry"]["Lz_m"].as_f64().ok_or("未指定深度")?;
+            for side in ["bc_A", "bc_B"] {
+                for end in ["in", "out"] {
+                    cfg[side][format!("{end}_z_ctr")] = json!(depth / 2.);
+                    cfg[side][format!("{end}_z_w")] = json!(depth);
+                }
+            }
+        }
+        cfg["solver"] = if preset == 2 {
+            json!({"Nx":84,"Ny":24,"Nz":1})
+        } else {
+            json!({"Nx":92,"Ny":14,"Nz":10})
+        };
+        return Ok(cfg);
+    }
+    if preset > 1 {
+        return Err("未知示例".into());
+    }
+    let dim = preset + 2;
+    let raw = fs::read(root().join(format!("examples/cases/air_{dim}d.json"))).map_err(io_error)?;
+    serde_json::from_slice(&raw).map_err(|e| e.to_string())
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Inputs {
+    pub preset: u8,
+    pub nx: usize,
+    pub ny: usize,
+    pub nz: usize,
+    pub ta: f64,
+    pub tb: f64,
+    pub ua: f64,
+    pub ub: f64,
+    pub wall: f64,
+    pub cell: f64,
+}
+impl Inputs {
+    fn apply(&self) -> Reply<Value> {
+        let mut cfg = fixture(self.preset)?;
+        if self.nx == 0
+            || self.ny == 0
+            || self.nz == 0
+            || (self.nz == 1) != (self.preset % 2 == 0)
+            || self.nx.saturating_mul(self.ny).saturating_mul(self.nz) > 2_000_000
+        {
+            return Err(
+                "请输入正整数网格，二维 Nz 固定为 1，三维 Nz 至少为 2；桌面版上限为 200 万单元。"
+                    .into(),
+            );
+        }
+        cfg["solver"] = json!({"Nx":self.nx,"Ny":self.ny,"Nz":self.nz});
+        if [self.ta, self.tb, self.ua, self.ub, self.wall, self.cell]
+            .iter()
+            .any(|v| !v.is_finite() || *v <= 0.)
+            || self.wall >= self.cell
+        {
+            return Err("输入须为正数，壁厚须小于胞元尺寸。".into());
+        }
+        for (side, t, u) in [("fluid_A", self.ta, self.ua), ("fluid_B", self.tb, self.ub)] {
+            cfg[side]["T_in_K"] = json!(t);
+            cfg[side]["u_mps"] = json!(u);
+        }
+        cfg["geometry"]["t_wall_mm"] = json!(self.wall);
+        cfg["geometry"]["L_cell_mm"] = json!(self.cell);
+        Ok(cfg)
+    }
+}
+
+pub struct Worker {
+    child: Child,
+    session: PathBuf,
+    seq: u64,
+    pub hello: Value,
+    job: Value,
+    report: Value,
+    out: PathBuf,
+    connected: bool,
+    _root: Pinned,
+    exchange: Option<Pinned>,
+    live: Option<(String, Layout)>,
+}
+
+impl Worker {
+    pub async fn start() -> Reply<Self> {
+        let ts = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .unwrap()
+            .as_micros();
+        let session = home()
+            .join("runs")
+            .join(format!("{ts}-{}", std::process::id()));
+        fs::create_dir_all(&session).map_err(io_error)?;
+        let log = fs::File::create(session.join("startup.log")).map_err(io_error)?;
+        let tables = session.join("tables");
+        fs::create_dir(&tables).map_err(io_error)?;
+        let base = home().join("exchange");
+        fs::create_dir_all(&base).map_err(io_error)?;
+        let pinned = Pinned::new(base.clone())?;
+        pinned.reclaim();
+        let child = python()?
+            .env("TM1_FIELD_EXCHANGE_ROOT", base)
+            .args(["main.py", "worker", "--job-store"])
+            .arg(session.join("jobs"))
+            .arg("--native-library")
+            .arg(libraries().join("_tm1_solver.pyd"))
+            .arg("--native-table-directory")
+            .arg(tables)
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .stderr(log)
+            .spawn()
+            .map_err(io_error)?;
+        let mut service = Worker {
+            child,
+            session,
+            seq: 0,
+            hello: Value::Null,
+            job: Value::Null,
+            report: Value::Null,
+            out: PathBuf::new(),
+            connected: true,
+            _root: pinned,
+            exchange: None,
+            live: None,
+        };
+        let hello = service
+            .rpc(
+                "protocol.hello",
+                json!({"client":"desktop-poc", "protocols":[PROTOCOL]}),
+            )
+            .await?;
+        let operations = hello["operations"]
+            .as_array()
+            .ok_or("计算服务缺少操作清单")?;
+        if hello["protocol"] != PROTOCOL
+            || [
+                "case.preview_grid",
+                "result.export_field_block",
+                "result.release_block",
+                "model.suggest_grid",
+            ]
+            .iter()
+            .any(|op| !operations.contains(&json!(op)))
+        {
+            return Err("计算协议不匹配".into());
+        }
+        service.exchange = Some(
+            service._root.session(
+                hello["field_exchange_session"]
+                    .as_str()
+                    .ok_or("缺少交换会话")?,
+            )?,
+        );
+        service.hello = json!({"protocol":PROTOCOL,"package_version":hello["package_version"],"native_libraries":hello["native_libraries"]});
+        Ok(service)
+    }
+    async fn rpc(&mut self, method: &str, params: Value) -> Reply<Value> {
+        if !self.connected {
+            return Err("计算服务已断开，请重新打开工作台。".into());
+        }
+        self.seq += 1;
+        let id = self.seq.to_string();
+        let frame =
+            serde_json::to_vec(&json!({"jsonrpc":"2.0","id":id,"method":method,"params":params}))
+                .map_err(|e| e.to_string())?;
+        if frame.len() > MAX_FRAME {
+            return Err("请求超过协议上限".into());
+        }
+        self.connected = false;
+        let exchange = async {
+            let input = self.child.stdin.as_mut().ok_or("计算服务输入已关闭")?;
+            input
+                .write_u32(frame.len() as u32)
+                .await
+                .map_err(io_error)?;
+            input.write_all(&frame).await.map_err(io_error)?;
+            let output = self.child.stdout.as_mut().unwrap();
+            loop {
+                let n = output.read_u32().await.map_err(io_error)? as usize;
+                if n == 0 || n > MAX_FRAME {
+                    return Err("无效的响应长度".to_string());
+                }
+                let mut raw = vec![0; n];
+                output.read_exact(&mut raw).await.map_err(io_error)?;
+                let msg = serde_json::from_slice::<Value>(&raw).map_err(|e| e.to_string())?;
+                if msg["method"] == "job.event"
+                    && msg.get("id").is_none()
+                    && msg["jsonrpc"] == "2.0"
+                {
+                    let event = &msg["params"];
+                    if event["type"] == "warning" && event["job_id"] == self.job["job_id"] {
+                        if let Some(warnings) = self.report["warnings"].as_array_mut() {
+                            warnings.push(json!({"message":event["data"]["message"]}));
+                        }
+                    }
+                    continue;
+                }
+                return Ok(msg);
+            }
+        };
+        let mut reply = timeout(Duration::from_secs(60), exchange)
+            .await
+            .map_err(|_| "计算服务响应超时")??;
+        if reply["id"] != id || reply["jsonrpc"] != "2.0" {
+            return Err("响应编号不匹配".into());
+        }
+        self.connected = true;
+        if let Some(error) = reply.get("error") {
+            let code = error["data"]["code"].as_str().unwrap_or("internal.error");
+            let msg = match code {
+                "input.invalid" => "请检查结构参数、网格数量和入口工况",
+                "block.too_large" => "场数据超过 64 MiB，请减小网格",
+                "result.identity_mismatch" => "结果与指标不匹配",
+                "block.io" => "交换文件读写失败",
+                _ => "计算服务未能完成请求",
+            };
+            return Err(format!("{msg}（{code}）"));
+        }
+        reply
+            .get_mut("result")
+            .map(Value::take)
+            .ok_or_else(|| "计算服务未返回结果".into())
+    }
+    fn active(&self) -> bool {
+        !self.job.is_null()
+            && !matches!(
+                self.job["state"].as_str(),
+                Some("completed" | "paused" | "cancelled" | "failed" | "interrupted")
+            )
+    }
+    pub async fn preview(&mut self, input: Inputs, suggest: bool) -> Reply<Value> {
+        let mut cfg = input.apply()?;
+        if !suggest {
+            if let Some(obj) = cfg.as_object_mut() {
+                obj.remove("fluid_A");
+                obj.remove("fluid_B");
+            }
+            return self.rpc("case.preview_grid", json!({"config":cfg})).await;
+        }
+        let g = &cfg["geometry"];
+        let geom=self.rpc("model.tpms_geometry",json!({"topology":g["tpms"],"geometry_model":"tpms","L_cell_mm":input.cell,"t_wall_mm":input.wall,"k_s_W_mK":g["k_s_W_mK"]})).await?;
+        self.rpc("model.suggest_grid",json!({"dimension":if input.nz>1{3}else{2},"D_h_m":geom["D_h_m"],"L_dom_m":g["L_dom_m"],"H_dom_m":g["H_dom_m"],"Lz_m":g["Lz_m"],"alpha":0.4})).await
+    }
+    pub async fn start_run(&mut self, input: Inputs) -> Reply<Value> {
+        if self.active() {
+            return Err("已有计算任务".into());
+        }
+        self.discard().await?;
+        let cfg = input.apply()?;
+        let report = self.rpc("case.preflight", json!({"config":cfg})).await?;
+        let errors = report["errors"].as_array().ok_or("预检响应无效")?;
+        if !errors.is_empty() {
+            return Err("预检失败，请核查网格与入口条件。".into());
+        }
+        self.report = report;
+        self.submit("run.full", json!({"config":cfg})).await
+    }
+    async fn submit(&mut self, route: &str, mut args: Value) -> Reply<Value> {
+        let key = format!("run-{}", self.seq);
+        let out = self.session.join(&key);
+        args["output_dir"] = json!(out);
+        args["checkpoint_interval_s"] = json!(60);
+        self.job = self
+            .rpc(
+                "job.submit",
+                json!({"route":route,"idempotency_key":key,"cpu_limit":1,"args":args}),
+            )
+            .await?;
+        self.out = out;
+        Ok(self.status())
+    }
+    fn status(&self) -> Value {
+        json!({"id":self.job["job_id"],"state":self.job["state"],"progress":self.job["latest"]["progress"]["data"]["percent"],"error":self.job["error"]["code"], "warnings":self.report["warnings"]})
+    }
+    pub async fn control(&mut self, action: &str) -> Reply<Value> {
+        if self.job.is_null() {
+            return Err("尚无任务".into());
+        }
+        if action == "resume" && self.job["state"] == "paused" {
+            let file = self.job["outputs"]["checkpoint"]
+                .as_str()
+                .ok_or("未找到检查点")?
+                .to_owned();
+            return self
+                .submit("run.resume", json!({"checkpoint_file":file}))
+                .await;
+        }
+        if !matches!(action, "status" | "pause" | "cancel") {
+            return Err("无效的任务操作".into());
+        }
+        if self.active() {
+            self.job = self
+                .rpc(
+                    &format!("job.{action}"),
+                    json!({"job_id":self.job["job_id"]}),
+                )
+                .await?;
+        }
+        Ok(self.status())
+    }
+    async fn release(&mut self, id: &str) -> Reply<()> {
+        self.rpc("result.release_block", json!({"resource_id":id}))
+            .await?;
+        Ok(())
+    }
+    async fn discard(&mut self) -> Reply<()> {
+        if let Some((id, _)) = self.live.take() {
+            self.release(&id).await?
+        }
+        Ok(())
+    }
+    pub async fn describe(&mut self, job: &str) -> Reply<Value> {
+        if self.job["state"] != "completed" || self.job["job_id"] != job {
+            return Err("结果与任务不匹配".into());
+        }
+        self.discard().await?;
+        let folder = Pinned::new(self.out.clone())?;
+        let n = self
+            .out
+            .join("metrics.json")
+            .metadata()
+            .map_err(io_error)?
+            .len();
+        if n > MAX_FRAME as u64 {
+            return Err("指标记录过大".into());
+        }
+        let report: Value = serde_json::from_slice(&folder.read("metrics.json", n as usize)?)
+            .map_err(|_| "指标文件无效")?;
+        let result = report["source_result_id"]
+            .as_str()
+            .ok_or("指标缺少结果标识")?;
+        let design = &report["qualification"]["design"];
+        let mut metrics = json!({});
+        for k in [
+            "Q",
+            "dP_A",
+            "dP_B",
+            "T_out_A",
+            "T_out_B",
+            "energy_imbalance_rel",
+        ] {
+            let m = &report["metrics"][k];
+            metrics[k] = json!({"unit":m["spec"]["unit"],"value":m["value"],"status":m["status"]});
+        }
+        let desc = self
+            .rpc(
+                "result.export_field_block",
+                json!({"job_id":job,"expected_result_id":result}),
+            )
+            .await?;
+        let id = desc["resource_id"]
+            .as_str()
+            .filter(|s| token(s))
+            .ok_or("交换标识无效")?
+            .to_owned();
+        let layout = match Layout::check(&desc, job, result) {
+            Ok(l) => l,
+            Err(e) => {
+                self.release(&id).await?;
+                return Err(e);
+            }
+        };
+        self.live = Some((id, layout));
+        Ok(
+            json!({"descriptor":desc,"metrics":metrics,"status":design["status"],"requirements":design["requirements"],"converged":self.job["summary"]["converged"]}),
+        )
+    }
+    pub async fn consume(&mut self, id: &str, discard: bool) -> Reply<Vec<u8>> {
+        if !self.live.as_ref().is_some_and(|(s, _)| s == id) {
+            return Err("场数据已失效".into());
+        }
+        let (_, layout) = self.live.take().unwrap();
+        let data = if discard {
+            Ok(vec![])
+        } else {
+            self.exchange
+                .as_ref()
+                .ok_or_else(|| "交换已关闭".to_string())
+                .and_then(|p| p.read(&format!("{id}.bin"), layout.bytes))
+                .and_then(|raw| {
+                    layout.validate(&raw)?;
+                    Ok(raw)
+                })
+        };
+        self.release(id).await?;
+        data
+    }
+    pub fn show_files(&self) -> Reply<()> {
+        if self.job["state"] != "completed" {
+            return Err("尚无已完成结果".into());
+        }
+        std::process::Command::new("explorer.exe")
+            .arg(&self.out)
+            .spawn()
+            .map_err(io_error)?;
+        Ok(())
+    }
+    pub async fn shutdown(&mut self) {
+        let _ = self.discard().await;
+        self.exchange.take();
+        if self.connected {
+            let _ = self.rpc("sys.shutdown", json!({})).await;
+        }
+        self.child.stdin.take();
+        let _ = timeout(Duration::from_secs(8), self.child.wait()).await;
+    }
+}
