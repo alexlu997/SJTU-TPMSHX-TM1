@@ -131,9 +131,10 @@ def preview_grid_config(config: dict[str, Any]) -> dict[str, Any]:
     if not isinstance(config, dict):
         raise ValueError('config must be a mapping')
     reject_retired_research_options(config)
-    flags = dict(config.get('flags') or {})
-    if not isinstance(flags, dict):
+    raw_flags = config.get('flags')
+    if raw_flags is not None and not isinstance(raw_flags, dict):
         raise ValueError('flags must be a mapping')
+    flags = dict(raw_flags) if raw_flags is not None else {}
     reject_retired_research_options(flags)
     reject_removed_grid_options(flags, prefix='flags.')
 
@@ -181,14 +182,23 @@ def preview_grid_config(config: dict[str, Any]) -> dict[str, Any]:
         l_cell = _pos_float(geom['L_cell_mm'], 'geometry.L_cell_mm')
         t_wall = _pos_float(geom['t_wall_mm'], 'geometry.t_wall_mm')
         k_s = _pos_float(geom.get('k_s_W_mK', 16.0), 'geometry.k_s_W_mK')
-        try:
-            for item in validate_geometry(L, H, Lz, l_cell, t_wall, ks=k_s, is_3d=is_3d):
-                if item.severity == 'error':
-                    errors_list.append(_diag('geometry.invalid', item.message, message=item.message))
-                else:
-                    warnings_list.append(_diag('geometry.warning', item.message, message=item.message))
-        except ValueError as exc:
-            errors_list.append(_diag('geometry.invalid', str(exc), message=str(exc)))
+        if t_wall >= l_cell:
+            errors_list.append(_diag(
+                'geometry.invalid', 'Use a wall thinner than the cell length.',
+                field='t_wall_mm', detail='t_wall_mm must be smaller than L_cell_mm',
+            ))
+        else:
+            try:
+                for item in validate_geometry(L, H, Lz, l_cell, t_wall, ks=k_s, is_3d=is_3d):
+                    detail = {'detail': item.message}
+                    if getattr(item, 'field', None):
+                        detail['field'] = item.field
+                    if item.severity == 'error':
+                        errors_list.append(_diag('geometry.invalid', item.message, **detail))
+                    else:
+                        warnings_list.append(_diag('geometry.warning', item.message, **detail))
+            except ValueError as exc:
+                errors_list.append(_diag('geometry.invalid', str(exc), detail=str(exc)))
 
     port_a, err_a = _parse_bc(config.get('bc_A'), side='A', is_3d=is_3d, L=L, H=H, Lz=Lz)
     port_b, err_b = _parse_bc(config.get('bc_B'), side='B', is_3d=is_3d, L=L, H=H, Lz=Lz)

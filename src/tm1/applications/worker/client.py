@@ -1,4 +1,5 @@
 import asyncio
+from collections import deque
 from contextlib import suppress
 from uuid import uuid4
 
@@ -16,22 +17,22 @@ class WorkerError(Exception):
         self.diagnostic = diagnostic
 
 class WorkerClient:
-    def __init__(self, process, *, on_event=None):
+    def __init__(self, process, *, on_event=None, max_events=256):
         self.process = process
         self.pending = {}
         self.failure = None
         self.on_event = on_event
-        self.events = []
+        self.events = deque(maxlen=max_events)
         self._catalog = Catalog()
         self.reader = asyncio.create_task(self._receive())
 
     @classmethod
-    async def start(cls, command, *, cwd, env, log, on_event=None):
+    async def start(cls, command, *, cwd, env, log, on_event=None, max_events=256):
         with log.open('ab') as stderr:
             process = await asyncio.create_subprocess_exec(
                 *command, cwd=cwd, env=env, stdin=asyncio.subprocess.PIPE,
                 stdout=asyncio.subprocess.PIPE, stderr=stderr)
-        return cls(process, on_event=on_event)
+        return cls(process, on_event=on_event, max_events=max_events)
 
     async def hello(self):
         return await self.call('protocol.hello', {'client': 'mcp', 'protocols': [VERSION]}, timeout=60)

@@ -128,7 +128,7 @@ class FieldExchange:
             header = load_result_header(result_path, include_model_parameters=False)
             metrics = load_metrics(metrics_path)
         except Exception as exc:
-            raise ProtocolError(-32000, 'result.invalid', f'Failed to read saved result metadata: {exc}', job_id=job_id) from exc
+            raise ProtocolError(-32000, 'result.invalid', 'Failed to read saved result metadata.', job_id=job_id) from exc
 
         result_id = str(header.result_id)
         if expected_result_id is not None and result_id != expected_result_id:
@@ -145,22 +145,28 @@ class FieldExchange:
             )
 
         axis_order = list(header.grid.get('axis_order', ()))
-        if axis_order not in (['x', 'y'], ['x', 'y', 'z']):
-            raise ProtocolError(-32000, 'result.invalid', 'Unsupported result grid axis_order.', job_id=job_id)
+        if axis_order not in (['x', 'y'], ['x', 'y', 'z']) or header.grid.get('length_unit') != 'm':
+            raise ProtocolError(-32000, 'result.invalid', 'Unsupported result grid axis_order or length_unit.', job_id=job_id)
         dimension = len(axis_order)
 
         edge_arrays: list[tuple[str, np.ndarray]] = []
         cell_shape: list[int] = []
         for axis in axis_order:
             widths = np.asarray(header.grid['d' + axis], dtype=np.float64)
+            stored_raw = header.grid.get(axis + '_edges')
+            if stored_raw is None:
+                raise ProtocolError(-32000, 'result.invalid', f'Missing stored grid edges on axis {axis}.', job_id=job_id)
+            stored_edges = np.asarray(stored_raw, dtype='<f8')
             if widths.ndim != 1 or widths.size < 1 or not np.isfinite(widths).all() or np.any(widths <= 0.0):
                 raise ProtocolError(-32000, 'result.invalid', f'Invalid grid spacing on axis {axis}.', job_id=job_id)
-            edges = np.empty(widths.size + 1, dtype='<f8')
-            edges[0] = 0.0
-            np.cumsum(widths, out=edges[1:])
-            if not np.isfinite(edges).all() or not np.all(np.diff(edges) > 0.0):
-                raise ProtocolError(-32000, 'result.invalid', f'Non-increasing grid edges on axis {axis}.', job_id=job_id)
-            edge_arrays.append((axis, edges))
+            if (stored_edges.ndim != 1 or stored_edges.size != widths.size + 1
+                    or not np.isfinite(stored_edges).all() or stored_edges[0] != 0.0
+                    or not np.all(np.diff(stored_edges) > 0.0)):
+                raise ProtocolError(-32000, 'result.invalid', f'Invalid stored grid edges on axis {axis}.', job_id=job_id)
+            reconstructed = np.r_[0.0, np.cumsum(widths)].astype('<f8', copy=False)
+            if not np.array_equal(stored_edges, reconstructed):
+                raise ProtocolError(-32000, 'result.invalid', f'Stored grid edges disagree with widths on axis {axis}.', job_id=job_id)
+            edge_arrays.append((axis, np.ascontiguousarray(stored_edges, dtype='<f8')))
             cell_shape.append(int(widths.size))
 
         for name in REQUIRED_FIELDS:
@@ -187,6 +193,7 @@ class FieldExchange:
         tmp_path = self.session_dir / f'.tmp-{resource_id}.bin'
         final_path = self.session_dir / f'{resource_id}.bin'
         reserved = True
+        linked = False
         try:
             loaded_fields: list[tuple[str, np.ndarray]] = []
             for name in REQUIRED_FIELDS:
@@ -195,11 +202,19 @@ class FieldExchange:
                 except KeyError as exc:
                     raise ProtocolError(-32000, 'result.field_missing', f'Required field {name} is missing.', job_id=job_id, field=name) from exc
                 except Exception as exc:
-                    raise ProtocolError(-32000, 'result.invalid', f'Failed to read field {name}: {exc}', job_id=job_id, field=name) from exc
+                    raise ProtocolError(-32000, 'result.invalid', f'Failed to read field {name}.', job_id=job_id, field=name) from exc
                 if str(sel.source_result_id) != result_id:
                     raise ProtocolError(-32000, 'result.identity_mismatch', f'Field {name} identity disagrees with header.', job_id=job_id, field=name)
                 if sel.unit != 'K' or sel.association != 'cell' or list(sel.axes) != axis_order or list(sel.shape) != cell_shape:
                     raise ProtocolError(-32000, 'result.invalid', f'Field {name} layout disagrees with header.', job_id=job_id, field=name)
+                if (sel.grid.get('length_unit') != 'm'
+                        or list(sel.grid.get('axis_order', ())) != axis_order
+                        or any(
+                            not np.array_equal(np.asarray(sel.grid.get(axis + '_edges'), dtype='<f8'), expected_edges)
+                            or not np.array_equal(np.asarray(sel.grid.get('d' + axis), dtype=np.float64), np.asarray(header.grid['d' + axis], dtype=np.float64))
+                            for axis, expected_edges in edge_arrays
+                        )):
+                    raise ProtocolError(-32000, 'result.invalid', f'Field {name} grid edges disagree with header.', job_id=job_id, field=name)
                 arr = np.ascontiguousarray(sel.values, dtype='<f8')
                 if not np.isfinite(arr).all():
                     raise ProtocolError(-32000, 'result.invalid', f'Field {name} contains non-finite values.', job_id=job_id, field=name)
@@ -229,9 +244,10 @@ class FieldExchange:
                 if offset != total_bytes or tmp_path.stat().st_size != total_bytes:
                     raise OSError('Written field block length does not match descriptor.')
                 os.link(tmp_path, final_path)
+                linked = True
                 tmp_path.unlink()
             except OSError as exc:
-                raise ProtocolError(-32000, 'block.io', f'Failed to publish field block: {exc}', job_id=job_id) from exc
+                raise ProtocolError(-32000, 'block.io', 'Failed to publish field block.', job_id=job_id) from exc
 
             with self._lock:
                 self._blocks[resource_id] = _BlockEntry(
@@ -262,12 +278,19 @@ class FieldExchange:
                 except OSError:
                     pass
             if reserved:
-                if final_path.exists():
+                released_capacity = True
+                if linked and final_path.exists():
                     try:
                         final_path.unlink()
                     except OSError:
-                        return
-                self._unreserve(total_bytes)
+                        released_capacity = False
+                        with self._lock:
+                            self._blocks[resource_id] = _BlockEntry(
+                                path=final_path, byte_length=total_bytes, job_id=job_id,
+                                result_id=result_id, failed_unlink=True,
+                            )
+                if released_capacity:
+                    self._unreserve(total_bytes)
 
     def release(self, resource_id: str) -> dict[str, bool]:
         if not isinstance(resource_id, str) or not _HEX32_RE.match(resource_id):
@@ -281,7 +304,7 @@ class FieldExchange:
                     entry.path.unlink()
             except OSError as exc:
                 entry.failed_unlink = True
-                raise ProtocolError(-32000, 'block.io', f'Failed to unlink field block: {exc}') from exc
+                raise ProtocolError(-32000, 'block.io', 'Failed to unlink field block.') from exc
             self._reserved_bytes = max(0, self._reserved_bytes - entry.byte_length)
             del self._blocks[resource_id]
             return {'released': True}

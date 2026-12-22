@@ -324,3 +324,78 @@ def test_async_worker_client_handles_job_events_and_field_block_wire(tmp_path):
 
     token = asyncio.run(scenario())
     assert not (exchange_root / token).exists()
+
+
+def test_preview_grid_geometry_diagnostics_and_flags_validation(monkeypatch):
+    # Reproduces Astra's High finding: Shanghai 2D L_cell_mm=50.0 (> 42 mm) emits geometry.invalid without TypeError.
+    inv_cell_cfg = _shanghai_config(is_3d=False).to_dict()
+    inv_cell_cfg['geometry']['L_cell_mm'] = 50.0
+    out_inv_cell = preview_grid_config(inv_cell_cfg)
+    assert out_inv_cell['actual_shape'] is None
+    assert any(e['code'] == 'geometry.invalid' and 'detail' in e['details'] for e in out_inv_cell['errors'])
+
+    # Geometry warning case (e.g. ~2.5 cells across 42 mm domain) emits geometry.warning cleanly.
+    warn_cfg = _shanghai_config(is_3d=False).to_dict()
+    warn_cfg['geometry']['L_cell_mm'] = 18.0
+    out_warn = preview_grid_config(warn_cfg)
+    assert out_warn['errors'] == [] and out_warn['actual_shape'] == [84, 24]
+    assert any(w['code'] == 'geometry.warning' and 'detail' in w['details'] for w in out_warn['warnings'])
+
+    # Invalid geometry (wall >= cell) returns structured geometry.invalid error.
+    inv_cfg = _shanghai_config(is_3d=False).to_dict()
+    inv_cfg['geometry']['t_wall_mm'] = 8.0
+    out_inv = preview_grid_config(inv_cfg)
+    assert out_inv['actual_shape'] is None and any(e['code'] == 'geometry.invalid' for e in out_inv['errors'])
+
+    # Exception branch from validate_geometry also maps cleanly to geometry.invalid.
+    import tm1.preprocess.grid_preview as gp_mod
+    monkeypatch.setattr(gp_mod, 'validate_geometry', lambda *a, **kw: (_ for _ in ()).throw(ValueError('synthetic geom error')))
+    out_exc = preview_grid_config(_shanghai_config(is_3d=False).to_dict())
+    assert out_exc['actual_shape'] is None and any(e['code'] == 'geometry.invalid' and e['message'] == 'synthetic geom error' for e in out_exc['errors'])
+
+    # Non-mapping flags rejected before coercion.
+    for bad_flags in ([], 123, 'invalid'):
+        cfg = _shanghai_config(is_3d=False).to_dict()
+        cfg['flags'] = bad_flags
+        with pytest.raises(ValueError, match='flags must be a mapping'):
+            preview_grid_config(cfg)
+
+
+def test_field_exchange_edge_mismatch_collision_and_safe_errors(tmp_path, monkeypatch):
+    import tm1.applications.worker.field_exchange as fe_mod
+    res_path, met_path = _save_reference_pair(tmp_path)
+    ex = FieldExchange(tmp_path / 'exchange')
+    snap = {'job_id': 'j1', 'route': 'run.full', 'state': 'completed',
+            'outputs': {'result': str(res_path), 'metrics': str(met_path)}}
+    try:
+        # Reject field snapshot whose stored edges differ from header even with same shape & result_id.
+        orig_load = fe_mod.load_result_field
+
+        def shifted_edges(path, name):
+            sel = orig_load(path, name)
+            if name == 'Tb':
+                bad_grid = dict(sel.grid, x_edges=np.array([0.0, 0.015, 0.03], dtype=np.float64))
+                return replace(sel, grid=bad_grid)
+            return sel
+
+        monkeypatch.setattr(fe_mod, 'load_result_field', shifted_edges)
+        with pytest.raises(ProtocolError) as edge_err:
+            ex.export_job(snap)
+        assert edge_err.value.data['code'] == 'result.invalid'
+        assert ex._reserved_bytes == 0
+        monkeypatch.setattr(fe_mod, 'load_result_field', orig_load)
+
+        # Publication collision must preserve pre-existing file, raise block.io without leaking paths, and release capacity.
+        fixed_id = 'a' * 32
+        sentinel = ex.session_dir / f'{fixed_id}.bin'
+        sentinel.write_bytes(b'keep-me')
+        monkeypatch.setattr(fe_mod.secrets, 'token_hex', lambda n: fixed_id)
+        with pytest.raises(ProtocolError) as col_err:
+            ex.export_job(snap)
+        assert col_err.value.data['code'] == 'block.io'
+        assert str(ex.session_dir) not in col_err.value.data['message']
+        assert sentinel.read_bytes() == b'keep-me'
+        assert ex._reserved_bytes == 0
+    finally:
+        ex.close()
+
