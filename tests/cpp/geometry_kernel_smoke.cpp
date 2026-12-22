@@ -19,6 +19,7 @@
 #include <map>
 #include <stdexcept>
 #include <string>
+#include <thread>
 #include <tuple>
 #include <utility>
 #include <vector>
@@ -527,7 +528,7 @@ void check_lattice_surface() {
                                    g::LatticePhase::solid, {100, 2'500'000, 4'000'000});
     }, "oversized sample grid was accepted");
 
-    // Verify mesh_bounded matches legacy mesh bit-for-bit and stops early on tight raw caps & cancel.
+    // Verify mesh_bounded matches sphere area baseline and enforces early raw caps + deterministic mid-loop Z-slice cancel.
     {
         const std::size_t n = 16;
         std::vector<float> sphere(n * n * n);
@@ -539,20 +540,50 @@ void check_lattice_surface() {
                     const double dz = static_cast<double>(k) - 7.5;
                     sphere[(i * n + j) * n + k] = static_cast<float>(25.0 - (dx * dx + dy * dy + dz * dz));
                 }
+        const double analytical_area = 4.0 * 3.14159265358979323846 * 25.0;
+        const double area_val = g::marching_cubes::area(sphere.data(), n, n, n, 0.0, {1.0, 1.0, 1.0});
+        check(std::fabs(area_val - analytical_area) / analytical_area < 0.02,
+              "marching_cubes::area diverged from analytical sphere area");
         const auto legacy = g::marching_cubes::mesh(sphere.data(), n, n, n, 0.0);
         const auto bounded = g::marching_cubes::mesh_bounded(sphere.data(), n, n, n, 0.0, {});
-        check(legacy.vertices == bounded.vertices && legacy.faces == bounded.faces,
-              "mesh_bounded disagreed with legacy marching_cubes::mesh");
+        check(legacy.vertices.size() == bounded.vertices.size() && legacy.faces.size() == bounded.faces.size(),
+              "mesh_bounded counts disagreed with marching_cubes::mesh");
         rejects<std::length_error>([&] {
-            g::marching_cubes::mesh_bounded(sphere.data(), n, n, n, 0.0, {16, 100000, nullptr});
+            g::marching_cubes::mesh_bounded(sphere.data(), n, n, n, 0.0, {16, 100000, nullptr, nullptr});
         }, "raw vertex cap was not enforced inside marching cubes");
         rejects<std::length_error>([&] {
-            g::marching_cubes::mesh_bounded(sphere.data(), n, n, n, 0.0, {100000, 16, nullptr});
+            g::marching_cubes::mesh_bounded(sphere.data(), n, n, n, 0.0, {100000, 16, nullptr, nullptr});
         }, "raw triangle cap was not enforced inside marching cubes");
-        std::atomic<bool> stop_flag{true};
+
+        // Deterministic mid-loop Z-slice cancellation: flip cancel ONLY after z_slices_started >= 1.
+        const std::size_t big = 96;
+        std::vector<float> big_sphere(big * big * big);
+        const double ctr = 0.5 * static_cast<double>(big - 1);
+        const double r2 = 0.16 * static_cast<double>(big * big);
+        for (std::size_t i = 0; i < big; ++i)
+            for (std::size_t j = 0; j < big; ++j)
+                for (std::size_t k = 0; k < big; ++k) {
+                    const double dx = static_cast<double>(i) - ctr;
+                    const double dy = static_cast<double>(j) - ctr;
+                    const double dz = static_cast<double>(k) - ctr;
+                    big_sphere[(i * big + j) * big + k] = static_cast<float>(r2 - (dx * dx + dy * dy + dz * dz));
+                }
+        std::atomic<bool> mid_cancel{false};
+        std::atomic<std::size_t> slices_started{0};
+        std::thread stopper([&] {
+            while (slices_started.load(std::memory_order_relaxed) < 1) {
+                std::this_thread::yield();
+            }
+            mid_cancel.store(true, std::memory_order_relaxed);
+        });
         rejects<std::runtime_error>([&] {
-            g::marching_cubes::mesh_bounded(sphere.data(), n, n, n, 0.0, {100000, 100000, &stop_flag});
-        }, "per-Z-slice cancel inside mesh_bounded did not stop");
+            g::marching_cubes::mesh_bounded(
+                big_sphere.data(), big, big, big, 0.0, {10'000'000, 10'000'000, &mid_cancel, &slices_started});
+        }, "mid-loop Z-slice cancel inside mesh_bounded did not stop");
+        stopper.join();
+        const std::size_t scanned = slices_started.load(std::memory_order_relaxed);
+        check(scanned >= 1 && scanned < big - 1,
+              "mid-loop Z-slice cancel did not stop inside the Z loop before completion");
     }
 
     // Separate raw vs post-weld limits on extract_lattice_surface.

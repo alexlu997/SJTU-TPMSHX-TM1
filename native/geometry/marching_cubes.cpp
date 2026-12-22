@@ -87,6 +87,9 @@ struct Cell {
         center_ready=true;
     }
     void add_edge(int edge) {
+        if (faces.size() >= max_face_indices) {
+            throw std::length_error("marching cubes raw triangle count exceeds limit");
+        }
         const int slot=cache_index(edge);
         int vertex=layer[slot];
         if (edge==12 && !center_ready) calculate_center();
@@ -114,9 +117,6 @@ struct Cell {
             vertex=static_cast<int>(vertices.size());
             vertices.push_back({static_cast<float>(point[0]),static_cast<float>(point[1]),static_cast<float>(point[2])});
             layer[slot]=vertex;
-        }
-        if (faces.size() >= max_face_indices) {
-            throw std::length_error("marching cubes raw triangle count exceeds limit");
         }
         faces.push_back(vertex);
     }
@@ -202,6 +202,8 @@ Mesh mesh_bounded(const float* volume, std::size_t Nx, std::size_t Ny, std::size
     for (int z=0; z<nz-1; ++z) {
         if (bounds.cancel && bounds.cancel->load(std::memory_order_relaxed))
             throw std::runtime_error("lattice surface extraction cancelled");
+        if (bounds.z_slices_started)
+            bounds.z_slices_started->fetch_add(1, std::memory_order_relaxed);
         cell.new_z_value();
         for (int y=0; y<ny-1; ++y)
             for (int x=0; x<nx-1; ++x) {

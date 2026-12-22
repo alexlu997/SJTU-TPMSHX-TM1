@@ -19,6 +19,7 @@ struct MeshBounds {
     std::size_t max_vertices = std::numeric_limits<std::size_t>::max();
     std::size_t max_triangles = std::numeric_limits<std::size_t>::max();
     const std::atomic<bool>* cancel = nullptr;
+    std::atomic<std::size_t>* z_slices_started = nullptr;
 };
 
 // Input layout: NumPy C-order shape (Nx, Ny, Nz), with Nz contiguous.
