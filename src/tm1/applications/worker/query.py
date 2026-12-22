@@ -38,14 +38,13 @@ def geometry(topology, L_cell_mm, t_wall_mm, k_s_W_mK, geometry_model):
         result = calculate(topology, L_cell_mm, t_wall_mm, k_s_W_mK)
     return {name: result[key] for key, name in GEOMETRY_KEYS.items()}
 
-def suggest_grid(dimension, L_dom_m, H_dom_m, D_h_m, *, alpha=None, Lz_m=None, port_wall_refine=False, ports=()):
+def suggest_grid(dimension, L_dom_m, H_dom_m, D_h_m, *, alpha=None, Lz_m=None):
     if dimension == 2:
         from tm1.physical_models.tpms_calc import adaptive_grid
         nx, ny = adaptive_grid(L_dom_m, H_dom_m, D_h_m, alpha)
         return dict(Nx=nx, Ny=ny, Nz=1)
     from tm1.physical_models.grid import suggest_grid_3d
-    ports = [{k.removesuffix('_m'): v for k, v in port.items()} for port in ports]
-    nx, ny, nz = suggest_grid_3d(L_dom_m, H_dom_m, Lz_m, D_h_m, port_wall_refine=port_wall_refine, ports=ports)
+    nx, ny, nz = suggest_grid_3d(L_dom_m, H_dom_m, Lz_m, D_h_m)
     return dict(Nx=nx, Ny=ny, Nz=nz)
 
 def tpms_point(topology, L_cell_mm, t_wall_mm, u_mps, T_in_K, P_in_Pa, k_s_W_mK, fluid,
@@ -66,7 +65,10 @@ def tpms_point(topology, L_cell_mm, t_wall_mm, u_mps, T_in_K, P_in_Pa, k_s_W_mK,
 
 def _config(data):
     from tm1.data_types.compute_config import ComputeConfig, _decode_canonical_settings
-    return ComputeConfig(**_decode_canonical_settings(ComputeConfig, data, prepared_grid=False))
+    try:
+        return ComputeConfig(**_decode_canonical_settings(ComputeConfig, data, prepared_grid=False))
+    except ValueError as exc:
+        raise ProtocolError(-32000, 'input.invalid', str(exc), field='config') from exc
 
 def resolve_inlet_flow(config, include_mass_flows=False):
     from tm1.preprocess.api import prepare_inlet_mass_capacities, resolve_inlet_flow_config

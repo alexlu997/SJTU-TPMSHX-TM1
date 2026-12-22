@@ -64,7 +64,7 @@ template<class Archive,class Value> void walk(Archive& archive,Value& value,Mode
 template<class Archive,class Value> void walk(Archive& archive,Value& value,Full3DControl*) {
     FIELD(max_outer) FIELD(initial_simple_iterations) FIELD(warm_simple_iterations) FIELD(thermal_iterations) FIELD(outer_temperature_tolerance)
     FIELD(thermal_relaxation) FIELD(pressure_shooting) FIELD(variable_rho_cp) FIELD(conservative) FIELD(strict_mass_balance)
-    FIELD(force_cell_centered) FIELD(refined_port_energy) FIELD(red_black_energy) FIELD(sco2_local_pressure_a) FIELD(coarse_bootstrap)
+    FIELD(force_cell_centered) FIELD(red_black_energy) FIELD(sco2_local_pressure_a) FIELD(coarse_bootstrap)
     FIELD(coarse_iterations)
     FIELD(envelope_mode) FIELD(simple) FIELD(enthalpy)
     FIELD(initial_solid_temperature) FIELD(model_h_iterations)

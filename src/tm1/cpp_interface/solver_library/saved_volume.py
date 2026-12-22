@@ -116,7 +116,7 @@ def run_controls(options, cfg):
     if vrho in ('0', '1'): options['variable_rho_cp'] = vrho == '1'
     elif 'variable_rho_cp' in cfg: options['variable_rho_cp'] = bool(cfg['variable_rho_cp'])
     for target, src in (('conservative', 'conservative_ltne'), ('strict_mass_balance', 'strict_mass_balance'),
-                        ('force_cell_centered', 'force_cc_ltne'), ('refined_port_energy', 'port_wall_refine'),
+                        ('force_cell_centered', 'force_cc_ltne'),
                         ('coarse_bootstrap', 'use_coarse_bootstrap'), ('adaptive_pressure_tolerance', 'use_adaptive_amg_tol'),
                         ('track_momentum', 'track_momentum_residual')):
         if src in cfg: options[target] = bool(cfg[src])

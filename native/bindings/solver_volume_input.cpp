@@ -196,7 +196,6 @@ void VolumeInputHolder::options(nb::dict data) {
     o.energy_equation_tolerance = scalar("energy_equation_tolerance");
     o.pressure_shooting = flag_opt("pressure_shooting");
     o.strict_mass_balance = flag_opt("strict_mass_balance");
-    o.refined_port_energy = flag_opt("refined_port_energy");
     o.sco2_local_pressure_a = flag_opt("sco2_local_pressure_a");
     o.coarse_bootstrap = flag_opt("coarse_bootstrap");
     o.adaptive_pressure_tolerance = flag_opt("adaptive_pressure_tolerance");

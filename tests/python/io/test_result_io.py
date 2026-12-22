@@ -4,9 +4,12 @@ import json
 import numpy as np
 import pytest
 
+from tm1.data_types.case_data import CaseData
+from tm1.data_types.compute_config import ComputeConfig
 from tm1.data_types.field_result import FieldResult
 from tm1.data_types.metric_spec import MetricSpec
 from tm1.data_types.performance_result import MetricValue, PerformanceResult
+from tm1.file_io.case_io import load_case
 from tm1.file_io.metrics_io import load_metrics, save_metrics
 from tm1.file_io.result_io import (
     ArrayDescriptor,
@@ -46,6 +49,32 @@ def test_result_file_rejects_conflicting_physical_declarations(tmp_path, change)
         save_result(result, tmp_path / 'invalid.h5')
     with pytest.raises(ValueError, match='unit|dimension'):
         evaluate(result)
+
+@pytest.mark.parametrize('dimension', [2, 3])
+def test_removed_grid_flags_do_not_block_archived_fields_or_metrics(tmp_path, dimension):
+    result = archived_native_result(dimension)
+    snapshot = {'flags': {'port_wall_refine': False}}
+    parameters = {'run_settings': snapshot} if dimension == 2 else snapshot['flags']
+    case = CaseData(result.case_id, config_snapshot=snapshot, grid=result.grid, parameters=parameters)
+    archived = replace(result, metadata={**result.metadata, 'parameters': parameters})
+    case_path, result_path = tmp_path / 'case.h5', tmp_path / 'result.h5'
+    write_record(case_path, case, 'CaseData')
+    write_record(result_path, archived, 'FieldResult')
+    before = case_path.read_bytes(), result_path.read_bytes()
+
+    loaded = load_case(case_path)
+    assert loaded.config_snapshot == snapshot
+    with pytest.raises(ValueError, match='port_wall_refine'):
+        ComputeConfig.from_dict(dict(loaded.config_snapshot), prepared_grid=True)
+    header = load_result_header(result_path)
+    assert header.case_id == loaded.case_id and header.metadata['parameters'] == parameters
+    selected = load_result_field(result_path, 'Ta')
+    assert not selected.values.flags.writeable
+    np.testing.assert_array_equal(selected.values, result.fields['Ta'])
+    metrics = evaluate(load_result(result_path)).metrics
+    assert metrics == evaluate(archived).metrics
+    assert metrics['Q'].value == 10.
+    assert (case_path.read_bytes(), result_path.read_bytes()) == before
 
 def test_nonconverged_result_is_preserved_and_cancelled_archive_rejected(tmp_path):
     result = FieldResult('result', 'synthetic', 'fixture', grid=sample_case().grid,

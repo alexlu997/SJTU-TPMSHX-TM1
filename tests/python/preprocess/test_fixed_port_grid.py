@@ -32,20 +32,11 @@ def test_only_explicit_input_selects_the_grid():
         assert not errors
         return source.base
 
-    for refine in (False, True):
-        cfg.flags.port_wall_refine = refine
-        assert cfg.to_dict()['flags'] == dict(port_wall_refine=refine, variable_rho_cp=True, temp_unit='K')
-        base = packed()
-        assert 'fixed_port_x_cells' not in base and base['port_wall_refine'] is refine
-    cfg.flags.port_wall_refine = False
+    assert cfg.to_dict()['flags'] == dict(variable_rho_cp=True, temp_unit='K')
+    assert 'fixed_port_x_cells' not in packed()
     cfg.flags.fixed_port_x_cells = (2, 3, 5, 3, 2)
     assert packed()['fixed_port_x_cells'] == cfg.flags.fixed_port_x_cells
     assert ComputeConfig.from_dict(json.loads(json.dumps(cfg.to_dict()))) == cfg
-    cfg.flags.port_wall_refine = True
-    with pytest.raises(ValueError, match='port_wall_refine'):
-        api.prepare_inlet_mass_capacities(cfg)
-    assert preflight.preflight_config(cfg).errors
-    cfg.flags.port_wall_refine = False
     cfg.solver.Nz = 1
     with pytest.raises(ValueError, match='requires 3D'):
         cfg.validate()
@@ -58,20 +49,12 @@ def test_invalid_segments_are_not_normalized(bad):
     with pytest.raises(ValueError, match='fixed_port_x_cells'):
         ComputeConfig.from_dict(doc)
 
-def _reference_wall(n, length, *, depth=False):
-    layers = 56e-6 * 3.24**np.arange(4)
-    count = max(n, 18) if depth else n
-    bulk = np.full(count-8, (.042 - 2*layers.sum()) / (count-8))
-    widths = np.r_[layers, bulk, layers[::-1]]
-    if count != n:
-        widths = np.diff(np.interp(np.linspace(0, count, n+1), np.arange(count+1), np.r_[0., widths.cumsum()]))
-    return widths * (length/.042)
-
 @pytest.mark.parametrize('cells, ny, nz, lengths', [
     ((2, 12, 24, 12, 2), 24, 9, (.182, .042, .042)),
     ((2, 11, 22, 11, 2), 22, 10, (1., .25, .25)),
     ((4, 22, 44, 22, 4), 40, 18, (1., .27, .23)),
     ((2, 2, 2, 2, 2), 10, 9, (.24, .036, .056)),
+    ((2, 12, 24, 12, 2), 6, 4, (.182, .042, .042)),
 ])
 def test_port_edges_move_without_reallocation(monkeypatch, cells, ny, nz, lengths):
     cfg = _config(cells, ny, nz, lengths)
@@ -99,8 +82,8 @@ def test_port_edges_move_without_reallocation(monkeypatch, cells, ny, nz, length
                           cfg.bc_B.in_ctr-width/2, cfg.bc_B.in_ctr+width/2, length])
         np.testing.assert_allclose(np.cumsum(dx)[np.cumsum(cells)-1], edges[1:], rtol=1e-12, atol=0.)
         np.testing.assert_allclose(dx, np.repeat(np.diff(edges)/cells, cells), rtol=1e-12, atol=0.)
-        np.testing.assert_allclose(dy, _reference_wall(ny, height), rtol=1e-12, atol=0.)
-        np.testing.assert_allclose(dz, _reference_wall(nz, depth, depth=True), rtol=1e-12, atol=0.)
+        np.testing.assert_array_equal(dy, np.full(ny, height / ny))
+        np.testing.assert_array_equal(dz, np.full(nz, depth / nz))
         for name, segment in [('inlet', 3), ('outlet', 1)]:
             opening = case.parameters['prepared']['openings']['B'][name]
             expected = np.zeros((sum(cells), nz))
@@ -143,6 +126,8 @@ def test_saved_grid_and_reprepared_input_agree(tmp_path):
     path = tmp_path / 'fixed.yaml'
     save_case(case, path)
     saved = load_case(path)
+    with pytest.raises(ValueError, match=r'parameters\.port_wall_refine'):
+        validate_saved_case(replace(saved, parameters=dict(saved.parameters, port_wall_refine=False)))
     shape, *_ = validate_saved_case(replace(saved, config_snapshot={}))
     assert shape == (52, 24, 10)
     snapshot = mutable_data(saved.config_snapshot)
@@ -150,7 +135,6 @@ def test_saved_grid_and_reprepared_input_agree(tmp_path):
     replay = api.prepare_case(ComputeConfig.from_dict(snapshot), case_id='replay')
     for other in (saved, replay):
         assert tuple(other.parameters['fixed_port_x_cells']) == cfg.flags.fixed_port_x_cells
-        assert other.parameters['port_wall_refine'] is False
         for key in ('dx', 'dy', 'dz', 'x_edges', 'y_edges', 'z_edges'):
             np.testing.assert_array_equal(case.grid[key], other.grid[key])
         for side in 'AB':
@@ -174,10 +158,9 @@ def test_invalid_windows_never_select_another_grid(changes):
     with pytest.raises(ValueError, match='fixed'):
         api.prepare_inlet_mass_capacities(cfg)
 
-@pytest.mark.parametrize('ny,nz,limit', [(9, 9, 1000000), (24, 8, 1000000), (24, 9, 52*24*9-1)])
-def test_counts_and_cap_apply_in_preflight_and_preparation(monkeypatch, ny, nz, limit):
-    cfg = _config(ny=ny, nz=nz)
-    monkeypatch.setenv('TPMSHX_MAX_CELLS_3D', str(limit))
+def test_cap_applies_in_preflight_and_preparation(monkeypatch):
+    cfg = _config()
+    monkeypatch.setenv('TPMSHX_MAX_CELLS_3D', str(52*24*9-1))
     assert preflight.preflight_config(cfg).errors
     with pytest.raises(ValueError, match='cells|cell cap'):
         api.prepare_case(cfg, case_id='invalid')

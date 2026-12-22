@@ -96,7 +96,6 @@ prep::CaseInput2D unpack_case_input_2d(nb::handle obj) {
         strict_number<double>(req_key(d, "H_dom_m")),
         strict_number<std::size_t>(req_key(d, "Nx")),
         strict_number<std::size_t>(req_key(d, "Ny")),
-        strict_bool(req_key(d, "port_wall_refine")),
     };
     out.geometry = {
         static_cast<tpmshx::Topology>(strict_number<std::uint32_t>(req_key(d, "topology"))),
@@ -226,7 +225,6 @@ prep::CaseInput3D unpack_case_input_3d(nb::handle obj) {
         out.grid.counts[i] = strict_number<std::size_t>(counts[i]);
     }
     out.grid.max_cells = strict_number<std::size_t>(req_key(d, "max_cells"));
-    out.grid.port_wall_refine = strict_bool(req_key(d, "port_wall_refine"));
     if (const auto fixed_x = opt_key(d, "fixed_port_x_cells"); !fixed_x.is_none()) {
         auto cells = nb::cast<nb::tuple>(fixed_x, false);
         auto& segments = out.grid.fixed_port_x_cells.emplace();

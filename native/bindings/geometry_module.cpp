@@ -355,24 +355,10 @@ void bind_grid(nb::module_& module) {
     module.def("grid_aligned", [](std::size_t count, const std::vector<double>& bounds, const Output& out) {
         return call<Family::geometry>([&] { fill(grid::aligned(count, bounds).widths, out); });
     }, "count"_a.noconvert(), "bounds"_a, "out"_a.noconvert());
-    module.def("grid_wall", [](double length, std::size_t bulk, std::size_t layers, double first, double growth,
-                               const Output& out) {
-        return call<Family::geometry>([&] { fill(grid::wall(length, bulk, layers, first, growth), out); });
-    }, "length"_a, "bulk"_a.noconvert(), "layers"_a.noconvert(), "first"_a, "growth"_a, "out"_a.noconvert());
-    module.def("grid_port_edges", [](const std::vector<double>& lengths, const std::vector<PortValue>& values,
-                                     std::size_t axis) {
-        return call<Family::geometry>([&] { return grid::port_edges(lengths, ports(values), axis); });
-    }, "lengths"_a, "ports"_a.noconvert(), "axis"_a.noconvert());
     module.def("grid_breaks_2d", [](const std::vector<double>& lengths, const std::vector<PortValue>& values,
                                     std::size_t axis) {
         return call<Family::geometry>([&] { return grid::breaks_2d(lengths, ports(values), axis); });
     }, "lengths"_a, "ports"_a.noconvert(), "axis"_a.noconvert());
-    module.def("grid_wall_spec", [](std::size_t dimensions, std::size_t knots) {
-        return call<Family::geometry>([&] {
-            const auto value = grid::wall_spec(dimensions, knots);
-            return std::make_tuple(value.layers, value.first, value.growth, value.minimum);
-        });
-    }, "dimensions"_a.noconvert(), "knots"_a.noconvert());
     module.def("grid_fixed_port", [](const grid::Values& lengths, const std::array<std::size_t, 3>& counts,
                                      const std::vector<PortValue>& values, const grid::PortSegments& cells,
                                      std::size_t max_cells) {
@@ -380,14 +366,6 @@ void bind_grid(nb::module_& module) {
             return grid::fixed_port_grid(lengths, counts, ports(values), cells, max_cells);
         });
     }, "lengths"_a, "counts"_a.noconvert(), "ports"_a.noconvert(), "cells"_a.noconvert(), "max_cells"_a.noconvert());
-    module.def("grid_port_wall_axis", [](std::size_t dimensions, std::size_t axis, std::size_t count,
-                                         const std::vector<double>& bounds, const std::vector<double>& bulk,
-                                         const Output& out) {
-        return call<Family::geometry>([&] {
-            std::size_t minimum = 0;
-            fill(grid::port_wall_axis(dimensions, count, bounds, bulk, minimum, axis), out);
-        });
-    }, "dimensions"_a.noconvert(), "axis"_a.noconvert(), "count"_a.noconvert(), "bounds"_a, "bulk"_a, "out"_a.noconvert());
     module.def("grid_suggest", [](const std::vector<double>& lengths, double diameter, std::size_t budget,
                                   const std::array<std::size_t, 3>& minimum) {
         return call<Family::geometry>([&] { return grid::suggest_grid(lengths, diameter, budget, minimum); });
@@ -529,7 +507,7 @@ void bind_fields(nb::module_& module) {
 }
 
 void bind_geometry(nb::module_& module) {
-    module.attr("INTERFACE_VERSION") = 3;
+    module.attr("INTERFACE_VERSION") = 4;
     module.attr("BUILD_ID") = TPMSHX_BINDING_BUILD_ID;
     bind_cells(module);
     bind_sides(module);

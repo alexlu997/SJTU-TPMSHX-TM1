@@ -57,7 +57,7 @@ def admit_volume_flow(use_anderson: object) -> None: ...
 
 def check_volume_mesh(widths: Sequence[Annotated[NDArray[numpy.float64], dict(order='C', device='cpu', writable=False)]], edges: Sequence[Annotated[NDArray[numpy.float64], dict(order='C', device='cpu', writable=False)]], geometry: Sequence[float], fields: Sequence[Annotated[NDArray[numpy.float64], dict(order='C', device='cpu', writable=False)]], sides: Sequence[Annotated[NDArray[numpy.float64], dict(order='C', device='cpu', writable=False)]], axes: Sequence[Sequence[int] | None]) -> bool: ...
 
-INTERFACE_VERSION: int = 2
+INTERFACE_VERSION: int = 3
 
 BUILD_ID: str
 

@@ -237,14 +237,15 @@ def test_current_solver_controls_are_visible_and_roundtrip(win):
     from tm1.applications.gui.ui.shell.window_config import config_from_window
     win.combo_dim.setCurrentIndex(1); win._select_param_page(2); QApplication.processEvents()
     assert win.spin_cpu_cores.isVisibleTo(win) and win.combo_grid.isVisibleTo(win) and win.chk_allow_extrap.isVisibleTo(win)
-    for name in ('chk_wall_refine_3d', 'chk_var_rhocp', 'chk_port_wall_refine', 'chk_uniform_inletA_2d', 'chk_uniform_inletB_2d'):
+    for name in ('chk_var_rhocp', 'chk_uniform_inletA_2d', 'chk_uniform_inletB_2d'):
         assert not hasattr(win, name)
     assert 'advanced_flags' not in win._ia_sections
-    win.combo_grid.setCurrentIndex(win.combo_grid.findData(False)); win.chk_allow_extrap.setChecked(False)
+    assert win.combo_grid.count() == 1 and win.combo_grid.currentText() == '常规网格'
+    win.chk_allow_extrap.setChecked(False)
     before = config_from_window(win)
     preset = win.case_files.capture_current_preset('current settings')
-    assert not before.flags.port_wall_refine and before.flags.variable_rho_cp and before.bc_A.uniform_inlet_2d and before.bc_B.uniform_inlet_2d
-    win.combo_dim.setCurrentIndex(0); win.combo_grid.setCurrentIndex(win.combo_grid.findData(True)); win.chk_allow_extrap.setChecked(True)
+    assert before.flags.fixed_port_x_cells is None and before.flags.variable_rho_cp and before.bc_A.uniform_inlet_2d and before.bc_B.uniform_inlet_2d
+    win.combo_dim.setCurrentIndex(0); win.chk_allow_extrap.setChecked(True)
     win.case_files.apply_user_preset(preset)
     after = config_from_window(win)
     assert after.flags == before.flags and after.extrap == before.extrap

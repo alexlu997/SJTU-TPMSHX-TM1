@@ -55,6 +55,12 @@ def test_json_roundtrip_canonical():
     assert cfg2.fluid_A.u_mps == pytest.approx(12.3) and cfg2.fluid_B.type == 'water' and cfg2.geometry.tpms == 'Diamond'
     assert cfg2.geometry.Lz_m == pytest.approx(0.05) and cfg2.solver.Nz == 10 and cfg2.solver.T_s_init_K == pytest.approx(350.0) and cfg2.is_3d
 
+@pytest.mark.parametrize('key', ['port_wall_refine', 'wall_refine_3d'])
+@pytest.mark.parametrize('value', [True, False])
+def test_removed_wall_refinement_flags_are_not_ignored(key, value):
+    with pytest.raises(ValueError, match=rf'Wall refinement was removed\. Remove .*flags\.{key}'):
+        ComputeConfig.from_dict({'flags': {key: value}})
+
 def test_json_legacy_shanghai_baseline_layout():
     cfg = _from_tmp_json({'_meta': {'case_name': 'unit test'},
                           'geometry': {'tpms': 'Gyroid', 'L_cell_mm': 7.0, 't_wall_mm': 0.6, 'k_s_W_mK': 16.0},
@@ -116,13 +122,13 @@ def test_c4_new_dataclasses_have_safe_defaults():
     bc, zn, fl, ex = PartialBCConfig(), ZoneInputConfig(), FeatureFlags(), ExtrapPolicy()
     assert (bc.dir, bc.in_w, bc.in_ctr, bc.in_z_ctr, bc.out_z_w) == (0, 0.0, 0.0, None, None)
     assert (zn.enabled, zn.axis, zn.grid, zn.pareto_x_decision) == (False, 'y', None, None)
-    assert (fl.port_wall_refine, fl.variable_rho_cp, fl.temp_unit, ex.allow) == (False, True, 'K', False)
+    assert (fl.fixed_port_x_cells, fl.variable_rho_cp, fl.temp_unit, ex.allow) == (None, True, 'K', False)
 
 def test_read_feature_flags_use_current_gui_transport_policy():
     from types import SimpleNamespace
     from tm1.applications.gui.ui.shell.window_config import _read_feature_flags
-    flags = _read_feature_flags(SimpleNamespace(combo_grid=SimpleNamespace(currentData=lambda: True)))
-    assert flags.variable_rho_cp and flags.port_wall_refine
+    flags = _read_feature_flags(SimpleNamespace())
+    assert flags.variable_rho_cp and flags.fixed_port_x_cells is None
 
 def test_c4_compute_config_default_has_new_fields():
     cfg = ComputeConfig()
@@ -195,22 +201,22 @@ def test_c4_config_from_window_extrap_default_when_widget_absent():
 def test_c4_config_from_window_reads_feature_flags():
     w = _StubWindow(); w._temp_unit = 'C'
     fl = config_from_window(w).flags
-    assert (fl.port_wall_refine, fl.temp_unit) == (False, 'C')
+    assert fl.temp_unit == 'C'
 
 def test_c4_feature_flags_default_when_widgets_absent():
     fl = config_from_window(_StubWindow()).flags
-    assert (fl.port_wall_refine, fl.temp_unit) == (False, 'K')
+    assert fl.temp_unit == 'K'
 
 def test_c4_json_roundtrip_includes_new_fields():
     cfg2 = _from_tmp_json(ComputeConfig(
         bc_A=PartialBCConfig(dir=0, in_ctr=0.021, in_w=0.02, out_ctr=0.021, out_w=0.02),
         bc_B=PartialBCConfig(dir=3, in_ctr=0.091, in_w=0.08, out_ctr=0.091, out_w=0.08, uniform_inlet_2d=True),
         zones=ZoneInputConfig(enabled=True, axis='x', pareto_y_trans_inlet=0.18),
-        flags=FeatureFlags(port_wall_refine=True, temp_unit='C'), extrap=ExtrapPolicy(allow=True),
+        flags=FeatureFlags(temp_unit='C'), extrap=ExtrapPolicy(allow=True),
     ))
     assert (cfg2.bc_A.dir, cfg2.bc_B.dir, cfg2.bc_B.uniform_inlet_2d) == (0, 3, True)
     assert cfg2.bc_A.in_ctr == pytest.approx(0.021) and cfg2.zones.pareto_y_trans_inlet == pytest.approx(0.18)
-    assert (cfg2.zones.enabled, cfg2.zones.axis, cfg2.flags.port_wall_refine, cfg2.flags.temp_unit, cfg2.extrap.allow) == (True, 'x', True, 'C', True)
+    assert (cfg2.zones.enabled, cfg2.zones.axis, cfg2.flags.temp_unit, cfg2.extrap.allow) == (True, 'x', 'C', True)
 
 def test_uniform_inlet_rejects_text_boolean():
     with pytest.raises(ValueError, match='uniform_inlet_2d must be boolean'): ComputeConfig(bc_B=PartialBCConfig(uniform_inlet_2d='false')).validate()

@@ -13,7 +13,6 @@ using Values=std::vector<double>;
 struct End { std::optional<double> center,width,center2,width2; };
 struct Port { int direction; bool active; std::array<End,2> ends; };
 struct Aligned { Values widths; Values lengths; double total; std::vector<std::int64_t> counts; };
-struct WallSpec {std::size_t layers,minimum;double first,growth;};
 // Scalar configuration quotients reject a zero divisor, as Python float division does.
 struct ZeroDivision : std::domain_error {
     ZeroDivision() : std::domain_error("float division by zero") {}
@@ -28,12 +27,7 @@ using PortSegments=std::array<std::size_t,5>;
 std::array<Values,3> fixed_port_grid(const Values& lengths,const std::array<std::size_t,3>& counts,
     const std::vector<Port>& ports,const PortSegments& x_cells,std::size_t max_cells);
 Values uniform(std::size_t count,double length);
-Values wall(double width,std::size_t bulk,std::size_t layers,double first,double growth);
-WallSpec wall_spec(std::size_t dimensions,std::size_t knots);
 Values cumulative_widths(ArrayView<const double> widths);
-Values port_edges(const Values& lengths,const std::vector<Port>& ports,std::size_t axis);
-Values port_wall_axis(std::size_t dimensions,std::size_t count,const Values& outer_bounds,
-                      const Values& bulk_bounds,std::size_t& minimum,std::size_t axis=0);
 Values breaks_2d(const Values& lengths,const std::vector<Port>& ports,std::size_t axis);
 std::array<std::size_t,3> suggest_grid(const Values& lengths,double diameter,std::size_t budget,
                                      std::array<std::size_t,3> minimum);

@@ -150,8 +150,6 @@ struct Packed2D {
     bool has_partial=false;
     Packed2D(const tpmshx_preparation_case_2d_v1& p,const PlaneRequest& request,
              const PlaneControl& control,const SavedPlane& saved):shape{p.nx,p.ny} {
-        if (p.abi_version!=TPMSHX_PREPARATION_CASE_ABI_VERSION || p.struct_size!=sizeof(p))
-            throw std::invalid_argument("prepared stage ABI version or struct size is invalid");
         if (!p.nx || !p.ny) throw std::invalid_argument("prepared stage requires nonempty physical axes");
         const auto cells=boundary::product(p.nx,p.ny);
         const bool spatial=p.input.geometry_mode==1 || p.input.geometry_mode==2;
@@ -382,6 +380,9 @@ SavedPlaneRun::SavedPlaneRun(const SavedPlane& saved, const PlaneRequest& reques
     const PlaneControl& control, const RunStateRecord* state) : saved_(saved), result_id_(control.result_id) {
     if (!control.cpu_threads) throw std::invalid_argument("stage run requires a positive CPU limit and result label");
     const auto& prepared = *saved.prepared;
+    if (prepared.abi_version != TPMSHX_PREPARATION_CASE_ABI_VERSION || prepared.struct_size != sizeof(prepared)
+        || prepared.input.abi_version != TPMSHX_PREPARATION_CASE_ABI_VERSION || prepared.input.struct_size != sizeof(prepared.input))
+        throw std::invalid_argument("prepared stage ABI version or struct size is invalid");
     if (prepared.input.df_mode == 1) {
         const auto& settings = saved.experiment;
         admit_plane_experiment(settings);

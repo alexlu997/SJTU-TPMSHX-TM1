@@ -19,7 +19,7 @@ struct VolumeRequest {
     tpmshx_stage_double_option_v1 outer_tol_K, thermal_relaxation, simple_velocity_relaxation;
     tpmshx_stage_double_option_v1 mom_tol, mass_local_tol, mass_global_tol, solid_seed_K;
     VolumeUintOption pressure_shooting, variable_rho_cp, conservative;
-    VolumeUintOption strict_mass_balance, force_cell_centered, refined_port_energy;
+    VolumeUintOption strict_mass_balance, force_cell_centered;
     VolumeUintOption sco2_local_pressure_a, coarse_bootstrap, adaptive_pressure_tolerance, track_momentum;
     VolumeUintOption envelope_mode;
     const char* convergence_mode;

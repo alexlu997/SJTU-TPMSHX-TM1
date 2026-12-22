@@ -81,7 +81,7 @@ void outer_iteration(void* context, std::size_t done, std::size_t total) {
 }
 Full3DControl controls(const VolumeControl& c, const VolumeCallbacks* callbacks) {
     for (auto flag : {c.pressure_shooting, c.variable_rho_cp, c.conservative, c.strict_mass_balance, c.force_cell_centered,
-        c.refined_port_energy, c.red_black_energy, c.sco2_local_pressure_a, c.coarse_bootstrap, c.has_initial_solid_temperature,
+        c.red_black_energy, c.sco2_local_pressure_a, c.coarse_bootstrap, c.has_initial_solid_temperature,
         c.simple.ideal_gas, c.simple.massflux_inlet, c.simple.second_order_upwind, c.simple.adaptive_pressure_tolerance, c.simple.track_momentum})
         if (flag > 1) throw std::invalid_argument("full 3D boolean control must be 0 or 1");
     if (c.envelope_mode > 2 || c.simple.ordering > 1)
@@ -92,7 +92,7 @@ Full3DControl controls(const VolumeControl& c, const VolumeCallbacks* callbacks)
     r.outer_temperature_tolerance = c.outer_temperature_tolerance; r.thermal_relaxation = c.thermal_relaxation;
     r.pressure_shooting = c.pressure_shooting; r.variable_rho_cp = c.variable_rho_cp; r.conservative = c.conservative;
     r.strict_mass_balance = c.strict_mass_balance; r.force_cell_centered = c.force_cell_centered;
-    r.refined_port_energy = c.refined_port_energy; r.red_black_energy = c.red_black_energy;
+    r.red_black_energy = c.red_black_energy;
     r.sco2_local_pressure_a = c.sco2_local_pressure_a; r.coarse_bootstrap = c.coarse_bootstrap;
     r.coarse_iterations = c.coarse_iterations;
     r.envelope_mode = static_cast<int>(c.envelope_mode);

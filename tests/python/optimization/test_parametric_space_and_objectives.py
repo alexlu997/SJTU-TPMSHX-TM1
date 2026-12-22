@@ -42,7 +42,7 @@ def _air_air_3d_config(
                                 L_dom_m=L_dom_m, H_dom_m=H_dom_m, Lz_m=Lz_m, delta_levelset=delta_levelset),
         solver=SolverConfig(Nx=grid[0], Ny=grid[1], Nz=grid[2]),
         bc_A=_full_bc(0, H_dom_m, Lz_m), bc_B=_full_bc(3, L_dom_m, Lz_m),
-        extrap=ExtrapPolicy(allow=True), flags=FeatureFlags(port_wall_refine=False, variable_rho_cp=True),
+        extrap=ExtrapPolicy(allow=True), flags=FeatureFlags(variable_rho_cp=True),
         envelope_mode='raise', df_mode=df_mode,
     )
 
@@ -221,7 +221,7 @@ def test_fixed_envelope_5_variable_space_passes_analytic_checks():
             geometry=GeometryConfig(tpms='Gyroid', L_dom_m=L, H_dom_m=H, Lz_m=Lz, L_cell_mm=7.0, t_wall_mm=0.6, k_s_W_mK=16.0, delta_levelset=0.0),
             fluid_A=FluidConfig(type='air', T_in_K=t_a, P_in_Pa=p_a, u_mps=10.0),
             fluid_B=FluidConfig(type='water', T_in_K=t_b, P_in_Pa=p_b, u_mps=0.15),
-            solver=SolverConfig(Nx=nx, Ny=ny, Nz=nz), flags=replace(base.flags, port_wall_refine=False, fixed_port_x_cells=fpx),
+            solver=SolverConfig(Nx=nx, Ny=ny, Nz=nz), flags=replace(base.flags, fixed_port_x_cells=fpx),
             df_mode='experimental'), ma, mb) for cid, (t_a, p_a, t_b, p_b), ma, mb in rows]
         space = ps.build_parametric_space(
             conds, variables=vars5, bounds=bounds5, port_template=_PARTIAL_SHANGHAI_TPL,

@@ -37,7 +37,7 @@ def test_hello_and_queries_match_the_owners(tmp_path):
         assert not any(name.startswith(('child.', 'sys.')) for name in answer['operations'])
         paths = {name: extensions._path(name, None) for name in ('geometry', 'preparation', 'result')}
         paths['solver'] = Path(resolve_control(RunControl()).native_library)
-        versions = dict(geometry=3, preparation=4, solver=2, result=3)
+        versions = dict(geometry=4, preparation=5, solver=3, result=3)
         for row in answer['native_libraries']:
             name = row['name']
             revision = None
@@ -59,12 +59,9 @@ def test_hello_and_queries_match_the_owners(tmp_path):
                 'D_h_m': direct['D_h'], 'K_ss_W_mK': direct['K_ss']}
         nx, ny = tpms_calc.adaptive_grid(.182, .042, .003, .4)
         assert client.call('model.suggest_grid', GRID) == dict(Nx=nx, Ny=ny, Nz=1)
-        port = dict(dir=0, in_ctr=.021, in_w=.042, out_ctr=.021, out_w=.042)
-        wire_port = {(k if k == 'dir' else k + '_m'): v for k, v in port.items()}
-        grid3 = dict(dimension=3, L_dom_m=.182, H_dom_m=.042, Lz_m=.042, D_h_m=.003,
-                     ports=[wire_port, wire_port], port_wall_refine=True)
+        grid3 = dict(dimension=3, L_dom_m=.182, H_dom_m=.042, Lz_m=.042, D_h_m=.003)
         assert client.call('model.suggest_grid', grid3) == dict(zip(('Nx', 'Ny', 'Nz'),
-               suggest_grid_3d(.182, .042, .042, .003, ports=[port, port], port_wall_refine=True), strict=True))
+               suggest_grid_3d(.182, .042, .042, .003), strict=True))
         direct = tpms_calc.compute('Gyroid', 7., .6, 12., 365., 101325., 16.)
         result = client.call('model.tpms_point', POINT)
         assert result.pop('re_window') == list(nu_re_window('air'))
@@ -95,6 +92,17 @@ def test_warm_query_reuses_its_geometry_cache():
     query.geometry(**GEOMETRY)
     after = compute_geometry.cache_info()
     assert warm.misses > 0 and after.misses == warm.misses and after.hits > warm.hits
+
+def test_removed_wall_refinement_is_a_config_error_on_worker_wire(tmp_path):
+    with worker(tmp_path) as client:
+        for method in ('case.preflight', 'case.resolve_inlet_flow'):
+            for name, value in [('port_wall_refine', True), ('port_wall_refine', False), ('wall_refine_3d', True)]:
+                params = {'config': {'flags': {name: value}}}
+                error = client.response(client.send(method, params))['error']
+                assert (error['code'], error['data']['code']) == (-32000, 'input.invalid')
+                assert error['data']['details']['field'] == 'config'
+                assert f'flags.{name}' in error['message']
+        client.call('sys.shutdown', {})
 
 def test_geometry_and_inlet_domain_errors_on_worker_wire(tmp_path):
     geometry, point = 'model.tpms_geometry', 'model.tpms_point'

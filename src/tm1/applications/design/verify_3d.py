@@ -11,7 +11,7 @@ from uuid import uuid4
 from tm1.data_types.compute_config import (
     ComputeConfig, ExtrapPolicy, FeatureFlags, FluidConfig, GeometryConfig, PartialBCConfig, SolverConfig,
 )
-from tm1.physical_models.grid import SHANGHAI_GRID_3D, build_port_wall_grid, port_wall_min_counts, suggest_grid_3d
+from tm1.physical_models.grid import SHANGHAI_GRID_3D, suggest_grid_3d
 from tm1.physical_models.tpms_calc import geometry as tpms_geometry
 from tm1.postprocess.api import evaluate
 from tm1.postprocess.claims import EXPERIMENTAL_VALIDATION_NOT_ESTABLISHED, claim_fields
@@ -45,7 +45,6 @@ METER_SCALE_COARSE_GRID, METER_SCALE_FINE_GRID = (32, 16, 16), (64, 32, 32)
 SHANGHAI_COARSE_GRID, SHANGHAI_FINE_GRID = SHANGHAI_GRID_3D, (156, 26, 18)
 COARSE_FULL_OPEN_BUDGET, FINE_FULL_OPEN_BUDGET = 8192, 65536
 COARSE_PARTIAL_BUDGET, FINE_PARTIAL_BUDGET = 12880, 73008
-PORT_WALL_REFINE_MIN_FIRST_CELL_RATIO, PORT_WALL_REFINE_MAX_STRETCH_RATIO = 5e-4, 500.0
 _SHANGHAI_PORT_RATIOS = {'in_ctr_frac': 154.0 / 182.0, 'in_w_frac': 42.0 / 182.0,
                          'out_ctr_frac': 28.0 / 182.0, 'out_w_frac': 42.0 / 182.0}
 RECOMMENDATION_LABELS_ZH = {
@@ -197,39 +196,13 @@ def _build_port_bcs(arrangement: str, L_dom: float, H_dom: float, Lz: float,
         return side_bcs[0], side_bcs[1]
     return bc_a, bc_b
 
-def _ports_for_grid(bc_a: PartialBCConfig, bc_b: PartialBCConfig) -> tuple[dict[str, Any], dict[str, Any]]:
-    def _one(bc: PartialBCConfig) -> dict[str, Any]:
-        return {'dir': bc.dir, 'in_ctr': bc.in_ctr, 'in_w': bc.in_w, 'out_ctr': bc.out_ctr, 'out_w': bc.out_w,
-                **{k: v for k in ('in_z_ctr', 'in_z_w', 'out_z_ctr', 'out_z_w') if (v := getattr(bc, k)) is not None}}
-    return _one(bc_a), _one(bc_b)
-
-def inspect_port_wall_refine(lengths: tuple[float, float, float], counts: tuple[int, int, int],
-                             ports: Sequence[Mapping[str, Any]]) -> dict[str, Any]:
-    min_counts = port_wall_min_counts(lengths, ports)
-    probe_counts = tuple(max(c, m) for c, m in zip(counts, min_counts))
-    widths = build_port_wall_grid(lengths, probe_counts, ports)
-    axes: dict[str, dict[str, float]] = {}
-    warnings_list: list[str] = []
-    for axis, length, arr in zip('xyz', lengths, widths):
-        min_cell, max_cell = float(arr.min()), float(arr.max())
-        first_ratio, stretch = min_cell / length, max_cell / min_cell
-        axes[axis] = {'length_m': float(length), 'min_cell_m': min_cell, 'max_cell_m': max_cell,
-                      'first_cell_ratio': first_ratio, 'stretch_ratio': stretch}
-        if first_ratio < PORT_WALL_REFINE_MIN_FIRST_CELL_RATIO or stretch > PORT_WALL_REFINE_MAX_STRETCH_RATIO:
-            warnings_list.append(f'{axis}-axis port_wall_refine has first_cell/L={first_ratio:.3e} '
-                                 f'(stretch {stretch:.1f}x) from fixed 3D wall layer width')
-    return {'probe_counts': list(probe_counts), 'min_required_counts': list(min_counts),
-            'axes': axes, 'stretch_warning': bool(warnings_list), 'warnings': warnings_list}
-
 def _refine_grid_counts(coarse: tuple[int, int, int], lengths: tuple[float, float, float], D_h: float,
-                        ports: Sequence[Mapping[str, Any]], *, port_wall_refine: bool, fine_budget: int) -> tuple[int, int, int]:
+                        *, fine_budget: int) -> tuple[int, int, int]:
     min_fine = tuple(c + 1 for c in coarse)
-    if port_wall_refine:
-        min_fine = tuple(max(f, m) for f, m in zip(min_fine, port_wall_min_counts(lengths, ports)))
     if fine_budget < (min_cells := int(math.prod(min_fine))):
         raise ValueError(f'fine_max_cells={fine_budget} is too small to strictly refine coarse grid {coarse} '
                          f'in every direction (minimum required: {min_cells} cells for {min_fine})')
-    suggested = suggest_grid_3d(*lengths, D_h, max_cells=fine_budget, port_wall_refine=port_wall_refine, ports=ports)
+    suggested = suggest_grid_3d(*lengths, D_h, max_cells=fine_budget)
     if 2 * math.prod(coarse) <= math.prod(suggested) <= fine_budget and all(f > c for f, c in zip(suggested, coarse)):
         return suggested
     scale = min((fine_budget / max(math.prod(coarse), 1)) ** (1.0 / 3.0), 2.0)
@@ -245,24 +218,15 @@ def _refine_grid_counts(coarse: tuple[int, int, int], lengths: tuple[float, floa
     _validate_strict_refinement(coarse, result)
     return result
 
-def _check_explicit_grid(grid: tuple[int, int, int], name: str, max_cells: int | None,
-                         use_pwr: bool = False, lengths: tuple[float, float, float] | None = None,
-                         ports: Sequence[Mapping[str, Any]] = ()) -> None:
+def _check_explicit_grid(grid: tuple[int, int, int], name: str, max_cells: int | None) -> None:
     if max_cells is not None and math.prod(grid) > max_cells:
         raise ValueError(f'{name} {grid} ({math.prod(grid)} cells) exceeds {name.replace("_grid", "_max_cells")}={max_cells}')
-    if use_pwr and lengths is not None:
-        mins = port_wall_min_counts(lengths, ports)
-        if any(c < m for c, m in zip(grid, mins)):
-            raise ValueError(f'{name} {grid} is below port_wall_refine minimum counts {mins}')
 
 def select_verification_grids(
-    L_dom: float, H_dom: float, Lz: float, D_h: float, ports: Sequence[Mapping[str, Any]], *,
-    port_template_kind: str = 'full_open', port_wall_refine: bool | str = 'auto',
+    L_dom: float, H_dom: float, Lz: float, D_h: float, *, port_template_kind: str = 'full_open',
     coarse_grid: Sequence[int] | None = None, fine_grid: Sequence[int] | None = None,
     coarse_max_cells: int | None = None, fine_max_cells: int | None = None, require_fine: bool = True,
 ) -> dict[str, Any]:
-    if port_wall_refine not in ('auto', True, False):
-        raise ValueError("port_wall_refine must be 'auto', True, or False")
     lengths = (float(L_dom), float(H_dom), float(Lz))
     explicit_coarse, explicit_fine = _validate_grid_tuple(coarse_grid, 'coarse_grid'), _validate_grid_tuple(fine_grid, 'fine_grid')
     for val, name in ((coarse_max_cells, 'coarse_max_cells'), (fine_max_cells, 'fine_max_cells')):
@@ -273,31 +237,16 @@ def select_verification_grids(
     is_meter_open = (port_template_kind == 'full_open' and math.isclose(L_dom, 1.0, rel_tol=1e-6)
                      and math.isclose(H_dom, 0.5, rel_tol=1e-6) and math.isclose(Lz, 0.5, rel_tol=1e-6))
 
-    pwr_check: dict[str, Any] | None = None
-    if port_wall_refine == 'auto':
-        if port_template_kind == 'full_open':
-            use_pwr = False
-        else:
-            try:
-                pwr_check = inspect_port_wall_refine(lengths, SHANGHAI_COARSE_GRID if is_shanghai else (56, 14, 10), ports)
-                use_pwr = not pwr_check['stretch_warning']
-            except ValueError as exc:
-                pwr_check, use_pwr = {'stretch_warning': True, 'warnings': [str(exc)]}, False
-    else:
-        use_pwr = bool(port_wall_refine)
-
     if explicit_coarse is not None:
-        _check_explicit_grid(explicit_coarse, 'coarse_grid', coarse_max_cells, use_pwr, lengths, ports)
+        _check_explicit_grid(explicit_coarse, 'coarse_grid', coarse_max_cells)
         coarse, tier = explicit_coarse, 'explicit'
-    elif is_shanghai and use_pwr and coarse_max_cells is None:
-        coarse, tier = SHANGHAI_COARSE_GRID, 'shanghai_staggered_verified'
-    elif is_meter_open and not use_pwr and coarse_max_cells is None:
+    elif is_shanghai and coarse_max_cells is None:
+        coarse, tier = SHANGHAI_COARSE_GRID, 'shanghai_staggered_uniform'
+    elif is_meter_open and coarse_max_cells is None:
         coarse, tier = METER_SCALE_COARSE_GRID, 'meter_full_open_verified'
     else:
         budget = (COARSE_FULL_OPEN_BUDGET if port_template_kind == 'full_open' else COARSE_PARTIAL_BUDGET) if coarse_max_cells is None else coarse_max_cells
-        if use_pwr and budget < int(math.prod(mins := port_wall_min_counts(lengths, ports))):
-            raise ValueError(f'coarse_max_cells={budget} is below the port_wall_refine minimum grid ({int(math.prod(mins))} cells for {mins})')
-        coarse = suggest_grid_3d(*lengths, D_h, max_cells=budget, port_wall_refine=use_pwr, ports=ports)
+        coarse = suggest_grid_3d(*lengths, D_h, max_cells=budget)
         if math.prod(coarse) > budget:
             raise ValueError(f'coarse_max_cells={budget} is below the minimum valid 3D grid ({math.prod(coarse)} cells for {coarse})')
         tier = 'suggested_full_open' if port_template_kind == 'full_open' else 'suggested_partial'
@@ -307,21 +256,18 @@ def select_verification_grids(
         if explicit_fine is not None:
             fine = explicit_fine
             _validate_strict_refinement(coarse, fine)
-            _check_explicit_grid(fine, 'fine_grid', fine_max_cells, use_pwr, lengths, ports)
-        elif is_shanghai and use_pwr and coarse == SHANGHAI_COARSE_GRID and fine_max_cells is None:
+            _check_explicit_grid(fine, 'fine_grid', fine_max_cells)
+        elif is_shanghai and coarse == SHANGHAI_COARSE_GRID and fine_max_cells is None:
             fine = SHANGHAI_FINE_GRID
-        elif is_meter_open and not use_pwr and coarse == METER_SCALE_COARSE_GRID and fine_max_cells is None:
+        elif is_meter_open and coarse == METER_SCALE_COARSE_GRID and fine_max_cells is None:
             fine = METER_SCALE_FINE_GRID
         else:
             fine_budget = (FINE_FULL_OPEN_BUDGET if port_template_kind == 'full_open' else FINE_PARTIAL_BUDGET) if fine_max_cells is None else fine_max_cells
-            fine = _refine_grid_counts(coarse, lengths, D_h, ports, port_wall_refine=use_pwr, fine_budget=fine_budget)
+            fine = _refine_grid_counts(coarse, lengths, D_h, fine_budget=fine_budget)
         _validate_strict_refinement(coarse, fine)
 
-    if use_pwr:
-        pwr_check = inspect_port_wall_refine(lengths, coarse, ports)
     return {'tier': tier, 'coarse_grid': coarse, 'fine_grid': fine, 'coarse_cells': int(math.prod(coarse)),
-            'fine_cells': int(math.prod(fine)) if fine is not None else None,
-            'port_wall_refine': use_pwr, 'port_wall_refine_check': pwr_check}
+            'fine_cells': int(math.prod(fine)) if fine is not None else None}
 
 def select_top_k_candidates(designs: Sequence[Design], top_k: int = DEFAULT_TOP_K) -> list[Design]:
     k = _validate_positive_int(top_k, 'top_k', minimum=1)
@@ -331,7 +277,7 @@ def select_top_k_candidates(designs: Sequence[Design], top_k: int = DEFAULT_TOP_
 
 def build_3d_config(
     design: Design, case: DesignCase, *, grid: tuple[int, int, int],
-    port_template: str | Mapping[str, Any] = 'full_open', port_wall_refine: bool = False,
+    port_template: str | Mapping[str, Any] = 'full_open',
     k_s: float = K_STEEL, df_mode: str = 'cfd_smooth',
 ) -> ComputeConfig:
     template = normalize_port_template(port_template)
@@ -349,7 +295,7 @@ def build_3d_config(
         geometry=GeometryConfig(tpms=design.topo, L_cell_mm=float(design.l), t_wall_mm=float(design.t),
                                 k_s_W_mK=float(k_s), L_dom_m=L_dom, H_dom_m=H_dom, Lz_m=Lz, delta_levelset=0.0),
         solver=SolverConfig(Nx=nx, Ny=ny, Nz=nz), bc_A=bc_a, bc_B=bc_b, extrap=ExtrapPolicy(allow=True),
-        flags=FeatureFlags(port_wall_refine=bool(port_wall_refine), variable_rho_cp=True), envelope_mode='raise', df_mode=df_mode)
+        flags=FeatureFlags(variable_rho_cp=True), envelope_mode='raise', df_mode=df_mode)
 
 def _extract_optional_metric(metrics: Mapping[str, Any], name: str) -> tuple[float | None, str | None]:
     if (item := metrics.get(name)) is None:
@@ -425,7 +371,7 @@ def _fallback_drag_sources(field_result: Any, prepared: Any, eligibility: Mappin
     return {side: entry for side in ('A', 'B') if (entry := _drag_source_entry(side, da.get(side), dm.get(side), dm.get('mode') or df_mode))}
 
 def _condition_record(
-    case: DesignCase, config: ComputeConfig, grid: tuple[int, int, int], port_wall_refine: bool, df_mode: str, *,
+    case: DesignCase, config: ComputeConfig, grid: tuple[int, int, int], df_mode: str, *,
     status: str, stage: str, failure_kind: str | None, reason: str, case_id: str, result_id: str | None,
     prepared: Any, timings: dict[str, float], metrics: dict[str, Any] | None, missing_metrics: dict[str, str],
     constraints: dict[str, Any], eligibility: dict[str, Any], claims: Mapping[str, Any] | None,
@@ -434,7 +380,7 @@ def _condition_record(
     row: dict[str, Any] = {
         'case': case.case, 'hot_fluid': case.hot_fluid, 'cold_fluid': case.cold_fluid, 'status': status,
         'stage': stage, 'failure_kind': failure_kind, 'reason': reason, 'case_id': case_id, 'result_id': result_id,
-        'grid': {'Nx': grid[0], 'Ny': grid[1], 'Nz': grid[2], 'port_wall_refine': bool(port_wall_refine)},
+        'grid': {'Nx': grid[0], 'Ny': grid[1], 'Nz': grid[2]},
         'df_mode': df_mode, 'ports': {'A': asdict(config.bc_A), 'B': asdict(config.bc_B)},
         'timings_s': timings, 'metrics': metrics, 'missing_metrics': missing_metrics, 'constraints': constraints,
         'eligibility': eligibility, 'claims': claims,
@@ -451,7 +397,7 @@ def _condition_record(
 
 def evaluate_3d_condition(
     design: Design, case: DesignCase, *, grid: tuple[int, int, int],
-    port_template: str | Mapping[str, Any] = 'full_open', port_wall_refine: bool = False,
+    port_template: str | Mapping[str, Any] = 'full_open',
     k_s: float = K_STEEL, df_mode: str = 'cfd_smooth', allow_low_re_corners: bool = False,
     max_low_re_heat_share: float = DEFAULT_MAX_LOW_RE_HEAT_SHARE, allow_df_speed_admission: bool = False,
     allow_calibration_transfer: bool | None = None, control: RunControl | None = None,
@@ -462,7 +408,7 @@ def evaluate_3d_condition(
     allow_calibration_transfer = _resolve_admission_flags(
         df_mode, allow_low_re_corners, max_low_re_heat_share, allow_df_speed_admission, allow_calibration_transfer)
     config = build_3d_config(design, case, grid=grid, port_template=port_template,
-                             port_wall_refine=port_wall_refine, k_s=k_s, df_mode=df_mode)
+                             k_s=k_s, df_mode=df_mode)
     case_id, stage, t_start = str(uuid4()), 'prepare', perf_counter()
     prepared = field_result = t_prepare = t_solve = t_post = partial_metrics = qualification = claims = eligibility = None
     missing_metrics: dict[str, str] = {}
@@ -512,7 +458,7 @@ def evaluate_3d_condition(
                 **eligibility, 'formal_eligible': False, 'exploration_eligible': False,
                 'unapproved_rejects': list(dict.fromkeys([*eligibility['unapproved_rejects'], *(f'missing_metric:{k}' for k in missing_metrics)]))}
             return _condition_record(
-                case, config, grid, port_wall_refine, df_mode, status='failed', stage='postprocess',
+                case, config, grid, df_mode, status='failed', stage='postprocess',
                 failure_kind='missing_metrics', reason=f"3D metrics unavailable: {'; '.join(f'{k} ({v})' for k, v in missing_metrics.items())}",
                 case_id=prepared.case_id, result_id=field_result.result_id, prepared=prepared, timings=timings,
                 metrics=partial_metrics, missing_metrics=missing_metrics, constraints=constraints,
@@ -529,7 +475,7 @@ def evaluate_3d_condition(
             'low_re_heat_share': {'A': None, 'B': None},
             'drag_sources': _fallback_drag_sources(field_result, prepared, eligibility, df_mode)}
         return _condition_record(
-            case, config, grid, port_wall_refine, df_mode, status='failed', stage=stage,
+            case, config, grid, df_mode, status='failed', stage=stage,
             failure_kind=_failure_kind_for(stage, exc), reason=f'{type(exc).__name__}: {exc}',
             case_id=prepared.case_id if prepared is not None else case_id,
             result_id=field_result.result_id if field_result is not None else None, prepared=prepared,
@@ -548,7 +494,7 @@ def evaluate_3d_condition(
         saved_files = {'case': str(out_dir / 'case.yaml'), 'result': str(out_dir / 'results.h5'), 'metrics': str(out_dir / 'metrics.json')}
 
     return _condition_record(
-        case, config, grid, port_wall_refine, df_mode, status='completed', stage='completed', failure_kind=None,
+        case, config, grid, df_mode, status='completed', stage='completed', failure_kind=None,
         reason='', case_id=prepared.case_id, result_id=field_result.result_id, prepared=prepared, timings=timings,
         metrics=partial_metrics, missing_metrics={}, constraints=constraints, eligibility=eligibility,
         claims=claims, qualification=qualification, artifacts=saved_files)
@@ -577,7 +523,7 @@ def _approx_summary_for(design: Design) -> dict[str, Any]:
 def verify_candidates_3d(
     designs: Sequence[Design], cases: Sequence[DesignCase], *, top_k: int = DEFAULT_TOP_K,
     df_mode: str = 'cfd_smooth', port_template: str | Mapping[str, Any] = 'full_open',
-    port_wall_refine: bool | str = 'auto', coarse_grid: Sequence[int] | None = None,
+    coarse_grid: Sequence[int] | None = None,
     fine_grid: Sequence[int] | None = None, coarse_max_cells: int | None = None,
     fine_max_cells: int | None = None, fine_check: bool = True, max_fine_checks: int | None = None,
     fine_metric_tol: float = FINE_METRIC_TOL, fine_dp_metric_tol: float = FINE_DP_METRIC_TOL,
@@ -615,7 +561,7 @@ def verify_candidates_3d(
 
     shortlist_input = select_top_k_candidates(designs, top_k=top_k)
     policy = {
-        'top_k': top_k, 'df_mode': df_mode, 'port_template': template, 'port_wall_refine': port_wall_refine,
+        'top_k': top_k, 'df_mode': df_mode, 'port_template': template,
         'fine_check': fine_check, 'fine_metric_tol': tol, 'fine_dp_metric_tol': dp_tol,
         'allow_low_re_corners': allow_low_re_corners, 'max_low_re_heat_share': float(max_low_re_heat_share),
         'allow_df_speed_admission': allow_df_speed_admission, 'allow_calibration_transfer': allow_calibration_transfer,
@@ -636,9 +582,9 @@ def verify_candidates_3d(
         return _build_report('no_feasible_candidates', study_drag_sources=[], drag_basis_consistent=True,
                              track='none', final_checked=True, rec_entry=None, rec_summary=None, candidates=[])
 
-    def _run_stage(design: Design, grid: tuple[int, int, int], use_pwr: bool, stage_dir: Path | None) -> list[dict[str, Any]]:
+    def _run_stage(design: Design, grid: tuple[int, int, int], stage_dir: Path | None) -> list[dict[str, Any]]:
         return [evaluate_3d_condition(
-            design, case, grid=grid, port_template=template, port_wall_refine=use_pwr, k_s=k_s, df_mode=df_mode,
+            design, case, grid=grid, port_template=template, k_s=k_s, df_mode=df_mode,
             allow_low_re_corners=allow_low_re_corners, max_low_re_heat_share=max_low_re_heat_share,
             allow_df_speed_admission=allow_df_speed_admission, allow_calibration_transfer=allow_calibration_transfer,
             control=control, artifact_dir=(stage_dir / f'case_{case.case}' if stage_dir is not None else None)) for case in cases]
@@ -648,13 +594,12 @@ def verify_candidates_3d(
     for index, design in enumerate(shortlist_input):
         control.check_cancelled()
         lengths = _design_lengths(design)
-        ports = _ports_for_grid(*_build_port_bcs(design.arrangement, *lengths, template))
         D_h = float(tpms_geometry(design.topo, design.l, design.t, k_s)['D_h'])
         grid_plan = select_verification_grids(
-            *lengths, D_h, ports, port_template_kind=template['kind'], port_wall_refine=port_wall_refine,
+            *lengths, D_h, port_template_kind=template['kind'],
             coarse_grid=coarse_grid, coarse_max_cells=coarse_max_cells, require_fine=False)
         c_dir = Path(artifact_dir) / f'cand_{index:02d}_{cid(design)}' / 'coarse' if artifact_dir is not None else None
-        coarse_conditions = _run_stage(design, grid_plan['coarse_grid'], grid_plan['port_wall_refine'], c_dir)
+        coarse_conditions = _run_stage(design, grid_plan['coarse_grid'], c_dir)
         entry = {
             'screening_rank': index + 1, 'config_id': cid(design), 'topology': design.topo,
             'L_cell_mm': float(design.l), 't_wall_mm': float(design.t), 'arrangement': design.arrangement,
@@ -667,7 +612,7 @@ def verify_candidates_3d(
         }
         entries.append(entry)
         meta_by_id[id(entry)] = {'design': design, 'coarse_grid': grid_plan['coarse_grid'],
-                                 'use_pwr': grid_plan['port_wall_refine'], 'lengths': lengths, 'D_h': D_h, 'ports': ports}
+                                 'lengths': lengths, 'D_h': D_h}
 
     _, study_drag_sources, drag_basis_consistent, study_drag_sigs = _collect_per_side_drag_sources(
         [row for entry in entries for row in entry['coarse_conditions']])
@@ -702,8 +647,8 @@ def verify_candidates_3d(
             meta = meta_by_id[id(entry)]
             try:
                 fine_plan = select_verification_grids(
-                    *meta['lengths'], meta['D_h'], meta['ports'], port_template_kind=template['kind'],
-                    port_wall_refine=meta['use_pwr'], coarse_grid=meta['coarse_grid'], fine_grid=fine_grid,
+                    *meta['lengths'], meta['D_h'], port_template_kind=template['kind'],
+                    coarse_grid=meta['coarse_grid'], fine_grid=fine_grid,
                     coarse_max_cells=coarse_max_cells, fine_max_cells=fine_max_cells, require_fine=True)
             except ValueError as exc:
                 unchecked_remaining, unchecked_formal = True, unchecked_formal or entry['coarse_summary']['formal_eligible']
@@ -713,7 +658,7 @@ def verify_candidates_3d(
             entry['grid_plan']['fine_grid'], entry['grid_plan']['fine_cells'] = list(fine_plan['fine_grid']), fine_plan['fine_cells']
             checks_done += 1
             f_dir = Path(artifact_dir) / f'rank_{entry["rank_3d"]:02d}_{entry["config_id"]}' / 'fine' if artifact_dir is not None else None
-            fine_conditions = _run_stage(meta['design'], fine_plan['fine_grid'], meta['use_pwr'], f_dir)
+            fine_conditions = _run_stage(meta['design'], fine_plan['fine_grid'], f_dir)
             fine_summary = summarize_stage_conditions(fine_conditions)
             comparison = compare_coarse_fine_metrics(entry['coarse_conditions'], fine_conditions, rel_tol=tol, dp_rel_tol=dp_tol)
             coarse_s = entry['coarse_summary']
@@ -764,7 +709,7 @@ def verify_candidates_3d(
 
 def measure_three_grid_levels(
     design: Design, case: DesignCase, grids: Sequence[tuple[int, int, int]], *,
-    port_template: str | Mapping[str, Any] = 'full_open', port_wall_refine: bool = False,
+    port_template: str | Mapping[str, Any] = 'full_open',
     k_s: float = K_STEEL, df_mode: str = 'cfd_smooth', allow_low_re_corners: bool = False,
     max_low_re_heat_share: float = DEFAULT_MAX_LOW_RE_HEAT_SHARE, control: RunControl | None = None,
 ) -> dict[str, Any]:
@@ -783,11 +728,11 @@ def measure_three_grid_levels(
     levels = [
         {'grid': list(grid), 'cells': int(math.prod(grid)),
          'result': evaluate_3d_condition(
-             design, case, grid=grid, port_template=template, port_wall_refine=port_wall_refine, k_s=k_s,
+             design, case, grid=grid, port_template=template, k_s=k_s,
              df_mode=df_mode, allow_low_re_corners=allow_low_re_corners,
              max_low_re_heat_share=max_low_re_heat_share, control=control)} for grid in ordered]
     finest = levels[-1]['result']
     for item in levels:
         item['vs_finest'] = compare_coarse_fine_metrics([item['result']], [finest])
     return {'config_id': cid(design), 'case': case.case, 'port_template': template,
-            'port_wall_refine': bool(port_wall_refine), 'df_mode': df_mode, 'levels': levels}
+            'df_mode': df_mode, 'levels': levels}

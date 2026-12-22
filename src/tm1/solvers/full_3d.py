@@ -3,7 +3,7 @@ from uuid import uuid4
 import numpy as np
 from tm1.cpp_interface import full_3d_stage
 from tm1.data_types.case_data import resolved_input_record
-from tm1.data_types.compute_config import Sco2NuConfig, reject_retired_research_options
+from tm1.data_types.compute_config import Sco2NuConfig, reject_removed_grid_options, reject_retired_research_options
 from tm1.data_types.field_result import FieldResult, execution_record
 from tm1.data_types.model_refs import freeze_value
 from tm1.data_types.persistence_validation import (
@@ -68,6 +68,7 @@ def validate_saved_case(case, checked_shape=None):
     validate_case_air_pressures(case)
     cfg = case.parameters
     reject_retired_research_options(cfg)
+    reject_removed_grid_options(cfg, prefix='parameters.')
     if missing := {'thermal_geometry', 'df_application'} - cfg.keys():
         raise ValueError(f'incomplete prepared 3D execution data: {sorted(missing)}')
     shape = checked_shape

@@ -60,8 +60,6 @@ def route_values(argv=None):
                     help="3D 复核单一阻力口径 (默认继承 --df-mode)")
     ap.add_argument("--verify-ports", choices=["full_open", "shanghai_staggered"], default="full_open",
                     help="3D 复核端口布置模板 (默认 full_open)")
-    ap.add_argument("--verify-port-wall-refine", choices=["auto", "on", "off"], default="auto",
-                    help="3D 复核端口壁面加密 (默认 auto: 自动核验米级首层比例)")
     ap.add_argument("--verify-no-fine-check", action="store_true",
                     help="跳过细网终验 (结果仅标为待核，不可作为正式或探索推荐)")
     ap.add_argument("--verify-allow-low-re-corners", action="store_true",
@@ -128,13 +126,11 @@ def route_values(argv=None):
                 f"--df-mode {a.df_mode} cannot be paired with --verify-df-mode {verify_df_mode}; "
                 "Quick Design screening and 3D verification must use the same drag basis"
             )
-        pwr_map = {'auto': 'auto', 'on': True, 'off': False}
         verify_spec = dict(
             enabled=True,
             top_k=a.verify_top_k,
             df_mode=verify_df_mode,
             port_template=a.verify_ports,
-            port_wall_refine=pwr_map[a.verify_port_wall_refine],
             fine_check=not a.verify_no_fine_check,
             allow_low_re_corners=a.verify_allow_low_re_corners,
             max_low_re_heat_share=a.verify_max_low_re_heat_share,

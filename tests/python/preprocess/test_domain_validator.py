@@ -30,33 +30,6 @@ def test_suggest_grid_3d_rejects_budget_below_required_minimum():
     with pytest.raises(ValueError, match='required minimum'):
         suggest_grid_3d(.1, .1, .1, .005, max_cells=100)
 
-@pytest.mark.parametrize('direction', range(6))
-def test_port_wall_suggestion_uses_real_axis_and_opening_minima(direction):
-    import math
-    import numpy as np
-    from tm1.physical_models.grid import build_port_wall_grid, port_wall_min_counts
-    lengths = (.182, .042, .030)
-    cross = [i for i in range(3) if i != direction // 2]
-    port = {'dir': direction}
-    for axis, suffix in zip(cross, ('', '_z')):
-        for end in ('in', 'out'):
-            port[end + suffix + '_ctr'] = lengths[axis] * .5
-            port[end + suffix + '_w'] = lengths[axis] * .4
-    minimum = port_wall_min_counts(lengths, (port,))
-    assert minimum[direction // 2] == 10
-    assert all(minimum[i] == 30 for i in cross)
-    counts = suggest_grid_3d(*lengths, .02, port_wall_refine=True, ports=(port,))
-    widths = build_port_wall_grid(lengths, counts, (port,))
-    assert tuple(map(len, widths)) == counts
-    assert math.prod(counts) <= 50_000
-    for width, length in zip(widths, lengths):
-        assert np.all(width > 0)
-        assert width.sum() == pytest.approx(length)
-    too_small = list(counts)
-    too_small[cross[0]] = minimum[cross[0]] - 1
-    with pytest.raises(ValueError, match='at least 30'):
-        build_port_wall_grid(lengths, too_small, (port,))
-
 def test_validate_geometry_clean_passes():
     warns = validate_geometry(
         L_dom=0.080, H_dom=0.040, Lz_dom=0.020,

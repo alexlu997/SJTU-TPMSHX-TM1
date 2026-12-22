@@ -292,7 +292,7 @@ Report effective_settings(const SavedVolume& saved, const VolumeResultView& resu
          {"coarse_iterations", c.coarse_iterations}, {"strict_mass_balance", bool(c.strict_mass_balance)}},
         {{"method", result.evidence.thermal_mode}, {"algorithm", text(run.algorithm)}, {"variable_rho_cp", bool(c.variable_rho_cp)},
          {"conservative", bool(c.conservative)}, {"force_cell_centered", bool(c.force_cell_centered)},
-         {"refined_port_energy", bool(c.refined_port_energy)}, {"red_black", bool(run.red_black)},
+         {"red_black", bool(run.red_black)},
          {"outer_iterations", c.max_outer}, {"outer_temperature_tolerance_K", c.outer_temperature_tolerance},
          {"main", std::move(main)}, {"water_startup", std::move(startup)},
          {"post_flow_after_last_thermal", bool(raw.post_after_last_thermal)}, {"duty_unit", "W"}});

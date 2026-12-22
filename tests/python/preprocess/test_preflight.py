@@ -10,18 +10,12 @@ def _shanghai_B_partial():
     return FluidCfg(dir=3, in_ctr=0.154, in_w=0.042,
                     out_ctr=0.028, out_w=0.042)
 
-def test_port_wall_counts_match_the_actual_grid():
-    for nx, ny, nz in ((84, 24, 1), (92, 14, 10)):
-        report = compute_preflight(L=.182, H=.042, Lz=.042, Nx=nx, Ny=ny, Nz=nz,
-            is_3d=nz > 1, port_wall_refine=True,
-            fluid_A=_shanghai_A(), fluid_B=_shanghai_B_partial())
-        assert not report.errors, report.errors
-        assert not report.warnings, report.warnings
-        assert any(f'{nx} × {ny}' in s and 'port/wall' in s for s in report.info)
-    invalid = compute_preflight(L=.182, H=.042, Lz=.042, Nx=8, Ny=8, Nz=3,
-        is_3d=True, port_wall_refine=True,
-        fluid_A=_shanghai_A(), fluid_B=_shanghai_B_partial())
-    assert any('at least' in s for s in invalid.errors)
+def test_shanghai_3d_reports_the_uniform_grid_and_short_stream_axis():
+    report = compute_preflight(L=.182, H=.042, Lz=.042, Nx=92, Ny=14, Nz=10,
+        is_3d=True, fluid_A=_shanghai_A(), fluid_B=_shanghai_B_partial())
+    assert not report.errors, report.errors
+    assert any('92 × 14 × 10 = 12,880 cells (uniform)' in s for s in report.info)
+    assert any('stream axis y has only 14 cells' in s for s in report.warnings)
 
 def test_failed_port_grid_keeps_bounds_checks_without_coverage_claims():
     A = _shanghai_A()
@@ -31,18 +25,16 @@ def test_failed_port_grid_keeps_bounds_checks_without_coverage_claims():
     B.in_ctr = .19
     report = compute_preflight(
         L=.182, H=.042, Lz=.042, Nx=92, Ny=14, Nz=10,
-        is_3d=True, port_wall_refine=True,
+        is_3d=True, fixed_port_x_cells=(2, 22, 44, 22, 2),
         fluid_A=A, fluid_B=B, T_inA=300., T_inB=422.)
 
-    assert any('at least 20 cells on z axis' in s and 'got 10' in s
-               and '30 mm (2 segments)' in s and 'Increase Nz' in s
-               for s in report.errors)
+    assert any('fixed' in s for s in report.errors)
     assert any('exceeds x domain' in s for s in report.errors)
     assert any('B is the hot side' in s for s in report.info)
     assert not any('Effective grid' in s or 'covers' in s
                    for s in report.info + report.warnings + report.errors)
 
-def test_shanghai_2d_partial_no_refine():
+def test_shanghai_2d_partial_ports():
     r = compute_preflight(
         L=0.182, H=0.042, Lz=0.0,
         Nx=100, Ny=50, Nz=1, is_3d=False,
@@ -50,10 +42,8 @@ def test_shanghai_2d_partial_no_refine():
     assert not r.errors, f"unexpected errors: {r.errors}"
     assert any("port-aligned" in s for s in r.info), r.info
     assert any(f"{100} × {50}" in s for s in r.info), r.info
-    print("test_shanghai_2d_partial_no_refine PASS")
 
-@pytest.mark.parametrize('zone_axis', [None, 'continuous'])
-def test_full_width_2d_activates_refine(zone_axis):
+def test_full_width_2d_keeps_requested_counts():
     A = FluidCfg(dir=0, in_ctr=0.021, in_w=0.042,
                  out_ctr=0.021, out_w=0.042)
     B = FluidCfg(dir=3, in_ctr=0.091, in_w=0.182,
@@ -61,11 +51,9 @@ def test_full_width_2d_activates_refine(zone_axis):
     r = compute_preflight(
         L=0.182, H=0.042, Lz=0.0,
         Nx=100, Ny=50, Nz=1, is_3d=False,
-        fluid_A=A, fluid_B=B, zone_axis=zone_axis)
+        fluid_A=A, fluid_B=B)
     assert not r.errors, r.errors
-    assert any("wall-refined" in s for s in r.info), r.info
-    assert any("116 × 66" in s for s in r.info), r.info
-    print("test_full_width_2d_activates_refine PASS")
+    assert any('100 × 50 = 5,000 cells (uniform)' in s for s in r.info)
 
 def test_3d_uniform_grid_keeps_requested_counts():
     r = compute_preflight(
@@ -76,18 +64,15 @@ def test_3d_uniform_grid_keeps_requested_counts():
     assert any("30 × 20 × 5" in s for s in r.info), r.info
     print("test_3d_uniform_grid_keeps_requested_counts PASS")
 
-def test_3d_small_domain_refine_errors():
+def test_3d_small_domain_keeps_requested_counts():
     r = compute_preflight(
         L=0.004, H=0.004, Lz=0.004,
-        Nx=10, Ny=10, Nz=10, is_3d=True, port_wall_refine=True,
+        Nx=10, Ny=10, Nz=10, is_3d=True,
         fluid_A=FluidCfg(dir=0, in_ctr=0.002, in_w=0.004,
                          out_ctr=0.002, out_w=0.004),
         fluid_B=None)
-    assert r.errors, "expected at least one error"
-    assert any("refinement" in s and "exceeds" in s for s in r.errors), r.errors
-    assert not any("Effective grid" in s or "covers" in s
-                   for s in r.info + r.warnings + r.errors)
-    print("test_3d_small_domain_refine_errors PASS")
+    assert not r.errors, r.errors
+    assert any('10 × 10 × 10 = 1,000 cells (uniform)' in s for s in r.info)
 
 def test_inlet_outside_domain_errors():
     bad_A = FluidCfg(dir=0, in_ctr=0.03, in_w=0.040,
@@ -131,7 +116,7 @@ def test_stream_axis_too_coarse_warns():
 def test_clean_pass_no_dialog():
     r = compute_preflight(
         L=0.182, H=0.042, Lz=0.042,
-        Nx=60, Ny=40, Nz=20, is_3d=True, port_wall_refine=True,
+        Nx=60, Ny=40, Nz=20, is_3d=True,
         fluid_A=_shanghai_A(),
         fluid_B=FluidCfg(dir=3, in_ctr=0.091, in_w=0.182,
                          out_ctr=0.091, out_w=0.182))
@@ -159,10 +144,10 @@ def test_t_in_normal_no_warn():
     print("test_t_in_normal_no_warn PASS")
 
 if __name__ == '__main__':
-    test_shanghai_2d_partial_no_refine()
-    test_full_width_2d_activates_refine(None)
+    test_shanghai_2d_partial_ports()
+    test_full_width_2d_keeps_requested_counts()
     test_3d_uniform_grid_keeps_requested_counts()
-    test_3d_small_domain_refine_errors()
+    test_3d_small_domain_keeps_requested_counts()
     test_inlet_outside_domain_errors()
     test_inlet_too_narrow_warns()
     test_richardson_huge_grid_warns()
@@ -197,14 +182,12 @@ def test_each_port_span_is_checked(direction, end, second_axis, failure):
 @pytest.mark.parametrize('direction', [0, 4])
 @pytest.mark.parametrize('end', ['in', 'out'])
 @pytest.mark.parametrize('missing', ['ctr', 'w', 'both'])
-@pytest.mark.parametrize('graded', [False, True])
-def test_second_transverse_span_requires_a_complete_pair(direction, end, missing, graded):
+def test_second_transverse_span_requires_a_complete_pair(direction, end, missing):
     cfg = FluidCfg(direction, .021, .02, .021, .02,
                    z_in_ctr=.021, z_in_w=.02, z_out_ctr=.021, z_out_w=.02)
     for field in (('ctr', 'w') if missing == 'both' else (missing,)):
         setattr(cfg, f'z_{end}_{field}', None)
-    report = compute_preflight(.182, .042, .042, 30, 30, 30, True, cfg,
-                               port_wall_refine=graded)
+    report = compute_preflight(.182, .042, .042, 30, 30, 30, True, cfg)
     if missing == 'both':
         assert not report.errors, report.errors
     else:
@@ -215,21 +198,20 @@ def test_second_transverse_span_requires_a_complete_pair(direction, end, missing
         assert not any(f'Fluid A {label} covers' in info and f'{axis} axis' in info
                        for info in report.info)
 
-@pytest.mark.parametrize('zone_axis', ['x', 'y', 'grid'])
-def test_discrete_zones_keep_requested_full_face_grid(zone_axis):
+def test_small_full_face_grid_keeps_requested_counts():
     report = compute_preflight(
         .06, .03, .03, 8, 6, 1, False,
         FluidCfg(0, .015, .03, .015, .03),
-        FluidCfg(2, .03, .06, .03, .06), zone_axis=zone_axis)
+        FluidCfg(2, .03, .06, .03, .06))
     assert not report.errors, report.errors
     assert any('8 × 6 = 48 cells' in info for info in report.info)
 
-def test_port_wall_coverage_uses_actual_nonuniform_cells():
+def test_port_coverage_uses_actual_uniform_cells():
     report = compute_preflight(
         .06, .042, .042, 10, 22, 10, True,
-        FluidCfg(0, .003, .006, .003, .006), port_wall_refine=True)
+        FluidCfg(0, .003, .006, .003, .006))
     assert not report.errors, report.errors
-    assert any('Fluid A inlet covers 10 cells on y axis' in info for info in report.info)
+    assert any('Fluid A inlet covers 4 cells on y axis' in info for info in report.info)
 
 def test_near_full_face_port_keeps_formal_segment_boundaries():
     width = .03 * .995
@@ -255,15 +237,14 @@ def test_insufficient_aligned_grid_has_no_effective_grid_or_coverage():
     assert not any('Effective grid' in message or 'covers' in message
                    for message in report.info + report.warnings + report.errors)
 
-def test_2d_refinement_rejection_preserves_preparation_fallback():
+def test_2d_small_domain_uses_uniform_cells():
     import numpy as np
     from tm1.physical_models.grid import build_grid_2d
 
-    dx, dy, x_breaks, y_breaks, error = build_grid_2d(.004, .004, 8, 6, ())
+    dx, dy, x_breaks, y_breaks = build_grid_2d(.004, .004, 8, 6, ())
     np.testing.assert_array_equal(dx, np.full(8, .004 / 8))
     np.testing.assert_array_equal(dy, np.full(6, .004 / 6))
     assert x_breaks == y_breaks == ()
-    assert 'refinement' in error and 'exceeds' in error
     report = compute_preflight(.004, .004, .03, 8, 6, 1, False)
-    assert report.errors == [error]
-    assert not report.info and not report.warnings
+    assert not report.errors
+    assert any('8 × 6 = 48 cells (uniform)' in s for s in report.info)

@@ -21,7 +21,6 @@ def test_partial_import_preserves_unsupplied_physical_inputs(win, tmp_path, monk
     win.le_TinA.setText('148.85')
     win.le_TinB.setText('26.85')
     win.combo_df_mode.setCurrentIndex(win.combo_df_mode.findData('experimental'))
-    win.combo_grid.setCurrentIndex(win.combo_grid.findData(True))
     before = win.case_files.capture_current_preset('before')
     path = tmp_path / 'partial.json'
     path.write_text(json.dumps(payload))
@@ -30,7 +29,7 @@ def test_partial_import_preserves_unsupplied_physical_inputs(win, tmp_path, monk
     assert config.fluid_A.T_in_K == pytest.approx(410 if 'temp_unit' in payload else 422)
     assert config.fluid_B.T_in_K == pytest.approx(300)
     assert win.combo_df_mode.currentData() == 'experimental'
-    assert win.combo_grid.currentData() is True
+    assert config.flags.fixed_port_x_cells is None
     assert win._temp_unit == payload.get('temp_unit', 'C')
     after = win.case_files.capture_current_preset('before')
     for section in ('combos', 'checks', 'sco2_nu_parameters', 'zone_inputs',

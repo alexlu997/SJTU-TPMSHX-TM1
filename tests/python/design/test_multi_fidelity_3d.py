@@ -29,6 +29,25 @@ def _air_water_case() -> DesignCase:
     )
 
 
+def test_shanghai_grid_plan_keeps_counts_and_uniform_spacing():
+    import numpy as np
+    from tm1.applications.design.verify_3d import select_verification_grids
+    from tm1.preprocess.api import prepare_case
+    from tests.python.support.cases_3d import air_air_config
+
+    config = air_air_config()
+    lengths = (config.geometry.L_dom_m, config.geometry.H_dom_m, config.geometry.Lz_m)
+    plan = select_verification_grids(*lengths, .0034, port_template_kind='shanghai_staggered')
+    assert plan['coarse_grid'] == (92, 14, 10)
+    assert plan['fine_grid'] == (156, 26, 18)
+    for level in ('coarse_grid', 'fine_grid'):
+        counts = plan[level]
+        config.solver.Nx, config.solver.Ny, config.solver.Nz = counts
+        case = prepare_case(config, case_id=level)
+        for axis, n, length in zip('xyz', counts, lengths):
+            np.testing.assert_array_equal(case.grid['d' + axis], np.full(n, length / n))
+
+
 def test_multi_fidelity_custom_partial_port_l0_l1():
     case = _air_water_case()
     custom_ports = {
@@ -43,7 +62,6 @@ def test_multi_fidelity_custom_partial_port_l0_l1():
         arrangement='cross',
         cell=('Gyroid', 7.0, 0.6),
         coarse_grid=(12, 12, 8),
-        port_wall_refine=False,
         resize_iterations=2,
         fine_check=False,
     )

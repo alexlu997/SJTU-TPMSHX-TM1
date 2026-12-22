@@ -21,7 +21,7 @@ namespace {
 
 p::CaseInput2D base_input() {
     p::CaseInput2D value{};
-    value.grid = {.12, .06, 8, 6, false};
+    value.grid = {.12, .06, 8, 6};
     value.geometry = {tpmshx::Topology::diamond, 6., .4, 16., 0.};
     value.sides[0] = {tpmshx::Fluid::air, 5., 450., 2e5, {0, .03, .02, .03, .02, false}, std::nullopt};
     value.sides[1] = {tpmshx::Fluid::air, 4., 310., 2e5, {2, .03, .02, .03, .02, false}, std::nullopt};
@@ -87,7 +87,7 @@ int check_uniform_and_callbacks() {
     CallbackLog log;
     const auto cb = make_callbacks(log);
     const auto out = p::prepare_flow_case_2d({cfg, std::nullopt}, allow, cb);
-    CHECK(out.prepared.grid.nx >= 8 && out.prepared.grid.ny >= 6);
+    CHECK(out.prepared.grid.nx == 8 && out.prepared.grid.ny == 6);
     const std::size_t cells = out.prepared.grid.nx * out.prepared.grid.ny;
     CHECK(out.prepared.cell_length.size() == cells);
     CHECK(out.prepared.total_porosity.size() == cells);
@@ -109,12 +109,15 @@ int check_uniform_and_callbacks() {
     }
     CHECK(half_window_rejected);
 
-    // Port/wall refined uniform grid exercises refinement and warning/progress path.
-    auto refined_cfg = base_input();
-    refined_cfg.grid = {.12, .06, 32, 32, true};
-    refined_cfg.offset_scope = true;
-    const auto refined_out = p::prepare_flow_case_2d({refined_cfg, std::nullopt}, allow);
-    CHECK(refined_out.prepared.grid.nx >= 32 && refined_out.prepared.grid.ny >= 32);
+    auto uniform_cfg = base_input();
+    uniform_cfg.grid = {.12, .06, 32, 32};
+    uniform_cfg.sides[0].port = {0, .03, .06, .03, .06, false};
+    uniform_cfg.sides[1].port = {2, .06, .12, .06, .12, false};
+    uniform_cfg.offset_scope = true;
+    const auto uniform_out = p::prepare_flow_case_2d({uniform_cfg, std::nullopt}, allow);
+    CHECK(uniform_out.prepared.grid.nx == 32 && uniform_out.prepared.grid.ny == 32);
+    for (double dx : uniform_out.prepared.grid.dx) CHECK(dx == .12 / 32);
+    for (double dy : uniform_out.prepared.grid.dy) CHECK(dy == .06 / 32);
 
     // Abort from callback unwinds cleanly.
     CallbackLog abort_log;

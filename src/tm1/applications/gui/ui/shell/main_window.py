@@ -54,9 +54,9 @@ class Main_Menu(ZonePanelMixin, UIBuilderMixin, FluidInputMixin, QMainWindow):
         "le_TinB": "<b>Fluid B inlet temperature <i>T<sub>in,B</sub></i></b><br/>内部计算使用 K；可在“更多”菜单中切换 K/°C 显示。",
         "le_PinA": "<b>Fluid A inlet absolute pressure <i>P<sub>in,A</sub></i></b> [Pa]<br/>101 325 = 1 atm. Gauge + atm." + _AIR_PRESSURE_HELP + _CO2_PRESSURE_HELP,
         "le_PinB": "<b>Fluid B inlet absolute pressure <i>P<sub>in,B</sub></i></b> [Pa]" + _AIR_PRESSURE_HELP + _CO2_PRESSURE_HELP,
-        "le_Nx": "<b>Grid count along <i>x</i></b><br/>端口与壁面加密方案中，输入格数包含全部加密单元；实际网格及端口覆盖情况见计算前的网格检查。",
-        "le_Ny": "<b>Grid count along <i>y</i></b><br/>端口与壁面加密方案中，输入格数包含全部加密单元；实际网格及端口覆盖情况见计算前的网格检查。",
-        "le_Nz": "<b>Grid count along <i>z</i></b> (3D only)<br/>端口与壁面加密方案中，输入格数包含全部加密单元；内部开口边缘会分段，每段均需足够单元，具体要求见网格检查。",
+        "le_Nx": "X 方向网格总数。使用固定端口分段时，须与各段单元数之和一致。",
+        "le_Ny": "Y 方向网格总数。二维局部开口按端口边缘分段。",
+        "le_Nz": "Z 方向网格总数，仅用于三维计算。",
     }
     _MAX_RECENT_RUNS = 5
 
@@ -185,8 +185,6 @@ class Main_Menu(ZonePanelMixin, UIBuilderMixin, FluidInputMixin, QMainWindow):
                         grid["Lz_m"] = float(self.le_Lz.text())
                     except ValueError:
                         grid["Lz_m"] = 0.02
-                    grid["port_wall_refine"] = bool(self.combo_grid.currentData())
-                    grid["ports"] = [{(k if k == "dir" else k + "_m"): v for k, v in self._fluid_config(s).items()} for s in "AB"]
                 else:
                     grid["alpha"] = 0.4
             except ValueError:

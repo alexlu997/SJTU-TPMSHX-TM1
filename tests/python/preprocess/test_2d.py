@@ -1,7 +1,7 @@
 import subprocess
 import sys
 
-def test_prepare_refined_and_partial_cases_in_clean_process():
+def test_prepare_uniform_and_partial_cases_in_clean_process():
     code = '''
 import sys
 import numpy as np
@@ -10,12 +10,13 @@ from tm1.preprocess.prepare_2d import prepare_case
 config = ComputeConfig()
 config.solver.Nx, config.solver.Ny = 20, 40
 case = prepare_case(config, case_id="full-port")
-assert len(case.grid["dx"]) == 36 and len(case.grid["dy"]) == 56
+np.testing.assert_array_equal(case.grid["dx"], np.full(20, config.geometry.L_dom_m / 20))
+np.testing.assert_array_equal(case.grid["dy"], np.full(40, config.geometry.H_dom_m / 40))
 np.testing.assert_allclose(case.grid["x_edges"][-1], config.geometry.L_dom_m)
 np.testing.assert_allclose(case.grid["y_edges"][-1], config.geometry.H_dom_m)
 assert case.parameters["L_cell_m"] == config.geometry.L_cell_mm * 1e-3
 assert len(case.model_refs) == 4
-assert case.design_fields["eps_arr"].shape == (36, 56)
+assert case.design_fields["eps_arr"].shape == (20, 40)
 np.testing.assert_allclose(np.dot(case.grid["dy"], case.parameters["boundary_openings"]["A"]["in_geom_frac"]), config.geometry.H_dom_m, rtol=1e-13)
 config.bc_A = PartialBCConfig(dir=0, in_ctr=0.02, in_w=0.01, out_ctr=0.02, out_w=0.01)
 partial = prepare_case(config, case_id="partial-port")

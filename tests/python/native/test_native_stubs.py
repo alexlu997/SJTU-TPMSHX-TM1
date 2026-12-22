@@ -35,9 +35,9 @@ def test_native_stub_matches_loaded_extension_exports(stage: str):
     assert stub_names == live_names
 
 
-def test_preparation_v4_unified_entries():
+def test_preparation_v5_unified_entries():
     mod = extensions.load('preparation').module
-    assert mod.INTERFACE_VERSION == 4
+    assert mod.INTERFACE_VERSION == 5
     assert callable(mod.prepare_2d)
     assert callable(mod.prepare_3d)
     legacy = [n for n in dir(mod) if n.startswith(('prepare_2d_', 'prepare_3d_'))]

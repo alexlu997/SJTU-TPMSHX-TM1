@@ -9,9 +9,7 @@ from tm1.data_types.compute_config import (
     ComputeConfig, bc_to_dict, validate_air_inlet_pressure, validate_fixed_port_grid,
 )
 from tm1.data_types.validator import cross_axes_for_dir, validate_geometry
-from tm1.physical_models.grid import (
-    build_fixed_port_grid, build_grid_2d, build_port_wall_grid,
-)
+from tm1.physical_models.grid import build_fixed_port_grid, build_grid_2d
 
 _STREAM_MIN_CELLS = 20
 _PORT_MIN_CELLS = 3
@@ -63,8 +61,6 @@ def compute_preflight(
     fluid_B: Optional[FluidCfg] = None,
     T_inA: Optional[float] = None,
     T_inB: Optional[float] = None,
-    port_wall_refine: bool = False,
-    zone_axis: Optional[str] = None,
     fixed_port_x_cells: tuple[int, ...] | None = None,
 ) -> Preflight:
     out = Preflight()
@@ -87,42 +83,32 @@ def compute_preflight(
         ports.append(port)
 
     grid_edges = {}
-    refine_tag = 'uniform (no refine)'
+    grid_kind = 'uniform'
     try:
         if fixed_port_x_cells is not None:
-            validate_fixed_port_grid(fixed_port_x_cells, nx=Nx, is_3d=is_3d, port_wall_refine=port_wall_refine)
+            validate_fixed_port_grid(fixed_port_x_cells, nx=Nx, is_3d=is_3d)
             widths = build_fixed_port_grid((L, H, Lz), (Nx, Ny, Nz), ports, fixed_port_x_cells)
-            refine_tag = 'fixed x segments with graded y and z walls'
+            grid_kind = 'fixed x segments, uniform y and z'
         elif not is_3d:
-            dx, dy, x_breaks, y_breaks, refinement_error = build_grid_2d(
-                L, H, Nx, Ny, ports, zone_axis=zone_axis, port_wall_refine=port_wall_refine)
-            if refinement_error:
-                raise ValueError(refinement_error)
+            dx, dy, x_breaks, y_breaks = build_grid_2d(L, H, Nx, Ny, ports)
             widths = (dx, dy)
-            if (len(dx), len(dy)) != (Nx, Ny):
-                refine_tag = 'wall-refined'
-            elif x_breaks or y_breaks:
-                refine_tag = 'port-aligned (no wall refine)'
-        elif port_wall_refine:
-            widths = build_port_wall_grid(
-                (L, H, Lz), (Nx, Ny, Nz), ports)
+            if x_breaks or y_breaks:
+                grid_kind = 'port-aligned'
         else:
             widths = tuple(np.full(n, span / n) for span, n in zip((L, H, Lz), (Nx, Ny, Nz)))
         grid_edges = {axis: np.r_[0., np.cumsum(w)] for axis, w in zip('xyz', widths)}
     except ValueError as error:
         out.errors.append(str(error))
-    if port_wall_refine:
-        refine_tag = "port/wall graded; counts include refinement"
     grid_available = bool(grid_edges)
     Nx_r, Ny_r, Nz_r = (len(grid_edges[axis]) - 1 if axis in grid_edges else 1 for axis in 'xyz')
     if grid_available and is_3d:
         out.info.append(
             f"Effective grid: {Nx_r} × {Ny_r} × {Nz_r} "
-            f"= {Nx_r * Ny_r * Nz_r:,} cells ({refine_tag}).")
+            f"= {Nx_r * Ny_r * Nz_r:,} cells ({grid_kind}).")
     elif grid_available:
         out.info.append(
             f"Effective grid: {Nx_r} × {Ny_r} "
-            f"= {Nx_r * Ny_r:,} cells ({refine_tag}).")
+            f"= {Nx_r * Ny_r:,} cells ({grid_kind}).")
 
     for side, cfg in [('A', fluid_A), ('B', fluid_B)]:
         if cfg is None:
@@ -132,7 +118,7 @@ def compute_preflight(
         cross_axes = [axis.lower() for axis in cross_axes_for_dir(d)]
 
         N_stream = {'x': Nx_r, 'y': Ny_r, 'z': Nz_r}[stream]
-        if grid_available and N_stream < _STREAM_MIN_CELLS and not port_wall_refine:
+        if grid_available and N_stream < _STREAM_MIN_CELLS:
             out.warnings.append(
                 f"Fluid {side}: stream axis {stream} has only {N_stream} "
                 f"cells (< {_STREAM_MIN_CELLS}). SIMPLE may be "
@@ -217,9 +203,7 @@ def preflight_config(config: ComputeConfig) -> Preflight:
         L=geometry.L_dom_m, H=geometry.H_dom_m, Lz=geometry.Lz_m,
         Nx=solver.Nx, Ny=solver.Ny, Nz=solver.Nz,
         is_3d=config.is_3d,
-        port_wall_refine=config.flags.port_wall_refine,
         fixed_port_x_cells=config.flags.fixed_port_x_cells,
-        zone_axis=config.zones.axis if config.zones.enabled else None,
         fluid_A=port_config(config.bc_A), fluid_B=port_config(config.bc_B),
         T_inA=config.fluid_A.T_in_K, T_inB=config.fluid_B.T_in_K)
     for warning in geometry_warnings:

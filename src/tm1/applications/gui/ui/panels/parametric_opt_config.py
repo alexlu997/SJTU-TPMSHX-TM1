@@ -96,7 +96,7 @@ def _case_condition_signature(cfg) -> dict[str, Any]:
     return {
         **sides, "is_3d": bool(cfg.is_3d),
         "geometry": [str(g.tpms), float(g.L_cell_mm), float(g.t_wall_mm), float(g.L_dom_m), float(g.H_dom_m), None if g.Lz_m is None else float(g.Lz_m), float(g.delta_levelset)],
-        "grid": [int(sv.Nx), int(sv.Ny), int(sv.Nz), bool(fg.port_wall_refine), None if fg.fixed_port_x_cells is None else [int(x) for x in fg.fixed_port_x_cells]],
+        "grid": [int(sv.Nx), int(sv.Ny), int(sv.Nz), None if fg.fixed_port_x_cells is None else [int(x) for x in fg.fixed_port_x_cells]],
         **{f"bc_{s}": [int(bc.dir), float(bc.in_ctr), float(bc.in_w), None if bc.in_z_ctr is None else float(bc.in_z_ctr), None if bc.in_z_w is None else float(bc.in_z_w)] for s in "AB" for bc in (getattr(cfg, f"bc_{s}"),)},
     }
 
@@ -115,8 +115,8 @@ def _validate_case_signature(sig: Any, row_num: int) -> None:
     _require(
         type(sig["is_3d"]) is bool and "velocity" in modes and isinstance(geom, list) and len(geom) == 7 and isinstance(geom[0], str)
         and all(_is_finite_num(geom[i]) for i in (1, 2, 3, 4, 6)) and (geom[5] is None or _is_finite_num(geom[5]))
-        and isinstance(grid, list) and len(grid) == 5 and all(type(grid[i]) is int for i in (0, 1, 2)) and type(grid[3]) is bool
-        and (grid[4] is None or (isinstance(grid[4], list) and all(type(x) is int for x in grid[4])))
+        and isinstance(grid, list) and len(grid) == 4 and all(type(grid[i]) is int for i in (0, 1, 2))
+        and (grid[3] is None or (isinstance(grid[3], list) and all(type(x) is int for x in grid[3])))
         and all(isinstance(bc := sig[s], list) and len(bc) == 5 and type(bc[0]) is int and _is_finite_num(bc[1]) and _is_finite_num(bc[2]) and all(bc[i] is None or _is_finite_num(bc[i]) for i in (3, 4)) for s in ("bc_A", "bc_B")),
         err,
     )

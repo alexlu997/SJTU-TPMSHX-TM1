@@ -83,12 +83,12 @@ def load_verified_condition(window, design, case, condition, policy):
     grid = condition["grid"]
     config = build_3d_config(
         design, case, grid=(grid["Nx"], grid["Ny"], grid["Nz"]),
-        port_template=policy["port_template"], port_wall_refine=grid["port_wall_refine"],
+        port_template=policy["port_template"],
         df_mode=policy["df_mode"], k_s=policy["k_s_W_mK"],
     )
     combos = {
         "combo_dim": 1, "combo_zone_axis": 0, "combo_tpms": window.combo_tpms.findText(config.geometry.tpms),
-        "combo_grid": window.combo_grid.findData(config.flags.port_wall_refine),
+        "combo_grid": 0,
         "combo_df_mode": window.combo_df_mode.findData(config.df_mode),
         "combo_sco2_nu_mode": window.combo_sco2_nu_mode.findData(config.sco2_nu.mode),
     }
