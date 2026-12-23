@@ -12,6 +12,7 @@
 #include <algorithm>
 #include <array>
 #include <atomic>
+#include <chrono>
 #include <cmath>
 #include <cstdint>
 #include <cstring>
@@ -555,8 +556,8 @@ void check_lattice_surface() {
             g::marching_cubes::mesh_bounded(sphere.data(), n, n, n, 0.0, {100000, 16, nullptr, nullptr});
         }, "raw triangle cap was not enforced inside marching cubes");
 
-        // Deterministic mid-loop Z-slice cancellation: flip cancel ONLY after z_slices_started >= 1.
-        const std::size_t big = 96;
+        // Deterministic mid-loop Z-slice cancellation: wait until stopper is live, then flip cancel after z_slices_started >= 1.
+        const std::size_t big = 160;
         std::vector<float> big_sphere(big * big * big);
         const double ctr = 0.5 * static_cast<double>(big - 1);
         const double r2 = 0.16 * static_cast<double>(big * big);
@@ -568,20 +569,46 @@ void check_lattice_surface() {
                     const double dz = static_cast<double>(k) - ctr;
                     big_sphere[(i * big + j) * big + k] = static_cast<float>(r2 - (dx * dx + dy * dy + dz * dz));
                 }
+        std::atomic<bool> worker_ready{false};
         std::atomic<bool> mid_cancel{false};
+        std::atomic<bool> stop_done{false};
+        std::atomic<bool> timed_out{false};
         std::atomic<std::size_t> slices_started{0};
-        std::thread stopper([&] {
-            while (slices_started.load(std::memory_order_relaxed) < 1) {
-                std::this_thread::yield();
+        struct ThreadGuard {
+            std::atomic<bool>& done;
+            std::thread worker;
+            ~ThreadGuard() {
+                done.store(true, std::memory_order_release);
+                if (worker.joinable()) worker.join();
             }
-            mid_cancel.store(true, std::memory_order_relaxed);
-        });
+        } guard{stop_done, std::thread([&] {
+            worker_ready.store(true, std::memory_order_release);
+            const auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(5);
+            unsigned spins = 0;
+            while (slices_started.load(std::memory_order_relaxed) < 1
+                   && !stop_done.load(std::memory_order_acquire)) {
+                if ((++spins & 4095U) == 0U && std::chrono::steady_clock::now() >= deadline) {
+                    timed_out.store(true, std::memory_order_release);
+                    return;
+                }
+            }
+            if (slices_started.load(std::memory_order_acquire) >= 1
+                && !stop_done.load(std::memory_order_acquire)) {
+                mid_cancel.store(true, std::memory_order_release);
+            }
+        })};
+        while (!worker_ready.load(std::memory_order_acquire)) {
+            std::this_thread::yield();
+        }
         rejects<std::runtime_error>([&] {
             g::marching_cubes::mesh_bounded(
                 big_sphere.data(), big, big, big, 0.0, {10'000'000, 10'000'000, &mid_cancel, &slices_started});
         }, "mid-loop Z-slice cancel inside mesh_bounded did not stop");
-        stopper.join();
-        const std::size_t scanned = slices_started.load(std::memory_order_relaxed);
+        stop_done.store(true, std::memory_order_release);
+        guard.worker.join();
+        check(!timed_out.load(std::memory_order_acquire),
+              "mid-loop Z-slice cancel stopper timed out before observing slice 0");
+        const std::size_t scanned = slices_started.load(std::memory_order_acquire);
         check(scanned >= 1 && scanned < big - 1,
               "mid-loop Z-slice cancel did not stop inside the Z loop before completion");
     }

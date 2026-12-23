@@ -34,15 +34,27 @@ def _pid_alive(pid: int) -> bool:
         from ctypes import wintypes
 
         kernel32 = ctypes.WinDLL('kernel32', use_last_error=True)
+        kernel32.OpenProcess.argtypes = [wintypes.DWORD, wintypes.BOOL, wintypes.DWORD]
+        kernel32.OpenProcess.restype = wintypes.HANDLE
+        kernel32.GetExitCodeProcess.argtypes = [wintypes.HANDLE, ctypes.POINTER(wintypes.DWORD)]
+        kernel32.GetExitCodeProcess.restype = wintypes.BOOL
+        kernel32.CloseHandle.argtypes = [wintypes.HANDLE]
+        kernel32.CloseHandle.restype = wintypes.BOOL
+
         PROCESS_QUERY_LIMITED_INFORMATION = 0x1000
+        ERROR_INVALID_PARAMETER = 87
         STILL_ACTIVE = 259
         handle = kernel32.OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, False, int(pid))
         if not handle:
-            return False
+            err = ctypes.get_last_error()
+            if err == ERROR_INVALID_PARAMETER:
+                return False
+            raise OSError(err, f'OpenProcess failed for pid {pid}')
         try:
             code = wintypes.DWORD(0)
             if not kernel32.GetExitCodeProcess(handle, ctypes.byref(code)):
-                return False
+                err = ctypes.get_last_error()
+                raise OSError(err, f'GetExitCodeProcess failed for pid {pid}')
             return code.value == STILL_ACTIVE
         finally:
             kernel32.CloseHandle(handle)
@@ -162,6 +174,7 @@ def test_worker_strict_pause_resume_and_midrun_cancel_3d(tmp_path):
         assert running_snap['state'] == 'running'
         pause_pid = _spawned_child_pid(client, job_id)
         assert pause_pid is not None
+        assert _pid_alive(pause_pid)
 
         client.call('job.pause', {'job_id': job_id})
         paused_snap = client.wait_state(job_id, ('paused', 'completed', 'failed'), timeout=60)
@@ -206,6 +219,7 @@ def test_worker_strict_pause_resume_and_midrun_cancel_3d(tmp_path):
         assert running_c['state'] == 'running'
         cancel_pid = _spawned_child_pid(client, c_job)
         assert cancel_pid is not None
+        assert _pid_alive(cancel_pid)
 
         client.call('job.cancel', {'job_id': c_job})
         settled = client.wait_state(c_job, ('cancelled', 'completed', 'failed'), timeout=60)
