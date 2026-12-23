@@ -23,26 +23,6 @@
   max-height: calc(100% - 24px);
   pointer-events: none;
 }
-.scene-frame .scale.shared {width: 144px; padding-left: 67px;}
-.delta {position: absolute; height: 100%; left: -49px; color: #a74522;}
-.delta.B {left: -21px; color: #086ca3;}
-.delta small {
-  position: absolute; top: 50%; left: -12px; white-space: nowrap;
-  transform: translate(-50%, -50%) rotate(-90deg); font-size: 11px; font-weight: 600;
-}
-.delta i {position: absolute; border-left: 1.5px solid;}
-.delta b, .delta em {position: absolute; transform: translate(-45%, -50%);}
-.delta em, .delta b[data-direction="0"] {width: 6px; height: 6px; border-radius: 50%; background: currentColor;}
-.delta b[data-direction="1"] {transform: translateX(-45%); border: 4px solid transparent; border-bottom: 7px solid; border-top: none;}
-.delta b[data-direction="-1"] {transform: translate(-45%, -100%); border: 4px solid transparent; border-top: 7px solid; border-bottom: none;}
-.scene-frame .hint {
-  position: absolute; bottom: 10px; right: 12px; height: 28px; margin: 0;
-  padding: 0 8px; border-radius: 6px; background: #ffffffac; pointer-events: none;
-  transition: opacity .45s ease;
-}
-.scene-frame .hint button {pointer-events: auto; padding: 0 4px;}
-.hint.faded {opacity: 0;}
-@media (prefers-reduced-motion: reduce) {.scene-frame .hint {transition: none;}}
 .scene .surface {
   position: absolute;
   inset: 0;
@@ -195,7 +175,4 @@
   .gizmo {display: grid; grid-template-columns: auto auto; gap: 2px;}
   .gizmo-dial {grid-column: 1 / 3; justify-self: center;}
   .gizmo > button {padding-inline: 4px;}
-}
-@container frame (920px <= width < 1300px) {
-  .clip-controls ~ .hint {max-width: calc(50% - 226px); height: auto; min-height: 28px; font-size: 11px;}
 }

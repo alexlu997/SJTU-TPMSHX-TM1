@@ -129,8 +129,11 @@ def probe_dpi(ui):
           left=port('x_min').cx.baseVal.value,right=port('x_max').cx.baseVal.value,
           top=port('y_max').cy.baseVal.value,bottom=port('y_min').cy.baseVal.value;
           hit('.surface canvas',(left+(right-left)*19.5/48)/s[1],(bottom-(bottom-top)*14.5/24)/s[2])}''')
-        ui.until("q('.hint button')")
-        xyz = ui.js("text('.hint')")
+        ui.until("q('.readings h3 button')&&q('.scale .pointer')")
+        xyz = ui.js("text('.readings')")
+        assert ui.js("q('.pointer').dataset.kelvin===q('.reading').dataset.exact&&!q('.scene-frame .hint')")
+        ui.js("q('.readings button').click()")
+        ui.until("!q('.pointer,.reading,.readings button,.surface .probe:not([hidden])')")
         ui.js("click('二维')")
         ui.until("q('.plot canvas')?.hasAttribute('height')")
         # The plot and its backing store have separate ResizeObservers. Sample one settled frame.
@@ -142,10 +145,10 @@ def probe_dpi(ui):
         ui.js("hit('.plot canvas',.47,.53)")
         ui.until("q('.hint button')")
         xy = ui.js("text('.hint')")
-        assert ui.js("q('.pointer').dataset.kelvin===q('.reading').dataset.exact&&!q('.delta')")
+        assert ui.js("q('.pointer').dataset.kelvin===q('.reading').dataset.exact")
         rows.append(dict(factor=factor, xyz=xyz, xy=xy, size3=size3, size2=size2))
         print(rows[-1], flush=True)
-        assert '(19, 14, 23)' in xyz and '22，11，12' in xy, (xyz, xy)
+        assert '单元索引（从 0 起）19，14，23' in xyz and '22，11，12' in xy, (xyz, xy)
         assert abs(size2[3]-size2[0]*size2[1])<=2 and abs(size2[4]-size2[0]*size2[2])<=2
         ui.js("click('三维')")
         ui.until("q('.scene[data-ready=true]')")
@@ -244,8 +247,12 @@ def check_drawers(ui):
         ui.until(f"innerWidth==={width}&&!!q('.history-trigger')==={str(width < 1120).lower()}")
         ui.js('new Promise(done=>requestAnimationFrame(()=>requestAnimationFrame(()=>done(true))))')
         assert ui.js('''(()=>{const frame=q('.scene-frame').getBoundingClientRect(),
-          boxes=['.clip-controls','.gizmo','.scale','.hint'].map(s=>q('.scene-frame '+s).getBoundingClientRect());
-          return q('.gizmo-dial').offsetWidth===88&&q('.gizmo-dial').offsetHeight===88&&
+          boxes=['.clip-controls','.gizmo','.scale'].map(s=>q('.scene-frame '+s).getBoundingClientRect()),
+          tick=getComputedStyle(q('.scale span'));
+          return !q('.scene-frame .hint,.scale > div > div')&&boxes[2].width===92&&
+            tick.color==='rgb(15, 23, 42)'&&tick.fontSize==='12.5px'&&tick.fontWeight==='600'&&
+            tick.fontFamily.includes('Segoe UI')&&tick.fontVariantNumeric==='tabular-nums'&&
+            q('.gizmo-dial').offsetWidth===88&&q('.gizmo-dial').offsetHeight===88&&
             Math.abs(boxes[0].bottom-frame.bottom+(frame.width<920?46:10))<1&&
             Math.abs(boxes[0].left+boxes[0].right-frame.left-frame.right)<1&&
             boxes.every((a,i)=>boxes.slice(i+1).every(b=>a.right<=b.left||a.left>=b.right||a.bottom<=b.top||a.top>=b.bottom))})()''')
@@ -255,11 +262,17 @@ def check_drawers(ui):
             assert ui.js("!!q('nav')&&!!q('aside')&&!q('.drawer')")
             continue
         assert canvas >= 890 and ui.js("!q('nav')&&!q('aside')")
+        ui.js("hit('.surface canvas',.5,.5)")
+        ui.until("q('.scale .pointer')&&!q('aside')")
         for trigger, target in [('.history-trigger', '.setup'), ('.status button', '.verdict'),
                                 ('header>button:last-child', '.verdict')]:
             ui.js(f"q('{trigger}').focus();q('{trigger}').click()")
             ui.until(f"q('dialog:modal')&&document.activeElement===q('{target}')")
             assert ui.js("!!q('nav')!==!!q('aside')")
+            if trigger == '.status button':
+                assert ui.js("q('.scale .pointer').dataset.kelvin===q('.reading').dataset.exact")
+                ui.js("q('.readings h3 button').click()")
+                ui.until("!q('.pointer,.reading,.readings button,.surface .probe:not([hidden])')")
             for event in ('keyDown', 'keyUp'):
                 ui.js(dict(method='Input.dispatchKeyEvent', params=dict(type=event, key='Escape', code='Escape',
                                                                         windowsVirtualKeyCode=27)))
@@ -293,11 +306,7 @@ def check_settings(ui):
     ui.until("!q('aside')")
     ui.js("q('.status button').click()")
     ui.until("document.activeElement===q('.verdict')")
-    ui.until("getComputedStyle(q('.hint')).opacity==='1'")
-    for event, dx, buttons in [('mousePressed', 0, 1), ('mouseMoved', 38, 1), ('mouseReleased', 38, 0)]:
-        ui.js(dict(method='Input.dispatchMouseEvent', params=dict(type=event, x=540+dx, y=370, button='left',
-                                                                 buttons=buttons, clickCount=1)))
-    ui.until("getComputedStyle(q('.hint')).opacity==='0'")
+    assert ui.js("!q('.scene-frame .hint,.readings button')")
 
 
 def pause_resume(ui):

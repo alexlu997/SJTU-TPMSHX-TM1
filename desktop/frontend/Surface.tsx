@@ -22,7 +22,7 @@ type Props=Source & {
 }
 export default function Surface(props:Props){
   const {grid,f,field,onPick,probe,map=defaultMap,independent}=props
-  const [ports,setShowPorts]=useState(true),[dismissed,dismiss]=useState(false)
+  const [ports,setShowPorts]=useState(true)
   const target=useRef<HTMLDivElement>(null),view=useRef<ReturnType<typeof viewport>>(undefined)
   const [failed,setFailed]=useState(false),mode=props.mode??1
   const [setupPhase,setPhase]=useState(2),[setupDetail,setDetail]=useState(0)
@@ -41,14 +41,14 @@ export default function Surface(props:Props){
     }
   },[f,field,onPick])
   useLayoutEffect(()=>{
-    const v=viewport(target.current!,grid,h=>hit.current(h),()=>setFailed(true),()=>dismiss(true),f,props.setup)
+    const v=viewport(target.current!,grid,h=>hit.current(h),()=>setFailed(true),f,props.setup)
     if(!v){setFailed(true);return}
     view.current=v
     return ()=>{v.dispose();view.current=undefined}
   },[grid,f,props.setup])
   useLayoutEffect(()=>{
     view.current?.measure();view.current?.mark(probe?.world)
-  },[probe,grid,clipping,independent,dismissed,props.settingsOpen])
+  },[probe,grid,clipping,props.settingsOpen])
   const surface=useRef<{obj:T.Mesh<T.BufferGeometry,T.ShaderMaterial>;field?:string}>(undefined)
   const planeField=hasMesh?undefined:field
   useLayoutEffect(()=>{
@@ -120,9 +120,6 @@ export default function Surface(props:Props){
         <button title="复位视角和缩放" onClick={()=>view.current?.orient('reset')}><RotateCcw size={13} aria-hidden/>复位</button>
       </div>
       {props.legend}
-      {f&&<div className={'hint'+(dismissed&&!probe?' faded':'')}>{probe?.world?<>
-        <span>单元 ({probe.join(', ')}) · {probe.world.map(v=>+(1000*v).toFixed(4)).join('，')} mm</span>
-        <button onClick={()=>onPick?.(null)}>清除</button></>:'拖动旋转 · 滚轮缩放 · 点击读取三相单元原值'}</div>}
     </div>
     {failed?<div className="scene-status">当前设备无法使用 WebGL 2，{f?'请切换到二维切片。':'请使用端口布局或求解网格。'}</div>:
       hasMesh&&status&&<div className="scene-status" role={error?'alert':'status'}>{status}</div>}

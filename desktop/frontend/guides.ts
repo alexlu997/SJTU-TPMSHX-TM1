@@ -104,9 +104,9 @@ export function portLeaders(helpers:ReturnType<typeof guides>,offset:T.Vector3,f
     if(!show){for(const {g} of ports)g.toggleAttribute('hidden',true);return}
     const anchors=ports.map(item=>{
       const {origin,end,inlet,flow,name}=item,[x,y]=project(origin),[u,v]=project(end)
-      const symbol=flowSymbol(u-x,v-y,flow.dot(camera.position)>0,item.symbol)
-      if(symbol!==item.symbol){
-        item.g.removeAttribute('hidden');item.symbol=symbol;item.title.textContent=caption(name,symbol,inlet)
+      const symbol=setup?'':flowSymbol(u-x,v-y,flow.dot(camera.position)>0,item.symbol)
+      if(!item.width||symbol!==item.symbol){
+        item.g.removeAttribute('hidden');item.symbol=symbol;item.title.textContent=setup?name:caption(name,symbol,inlet)
         const {width,height,y}=item.text.getBBox()
         item.width=width;item.height=height;item.baseline=-y-height/2
       }

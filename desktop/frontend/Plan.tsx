@@ -1,7 +1,7 @@
 import {lazy, Suspense, useMemo, useState} from 'react'
 import type {Case,Input} from './data'
 import {period,section} from './sections'
-import {arrowPath,caption,flowSymbol,leaders,portArrow,portColors} from './leaders'
+import {arrowPath,leaders,portArrow,portColors} from './leaders'
 const Surface=lazy(()=>import('./Surface'))
 
 type Diagnostic={code:string; details:Record<string,string|number>}
@@ -82,11 +82,11 @@ function Diagram({p,mesh,c,input}:{p:Preview;mesh:boolean;c:Case;input:Input}){
     <g className="port-leaders">{p.ports.map(({side,role},i)=>{
       const slot=slots[i]
       if(!slot)return null
-      const {x,y,dx,dy,inlet}=anchors[i],{k,e}=slot
+      const {x,y,inlet}=anchors[i],{k,e}=slot
       return <g key={side+role}>
         <polyline points={`${x},${y} ${k} ${e}`}/>
         <circle cx={x} cy={y} r="3.5" fill="#ffffff" stroke="currentColor" strokeWidth="1.5"/>
-        <text x={slot.tx} y={k[1]+4} textAnchor={slot.align}>{caption(`${side} ${inlet?'入口':'出口'} · ${fluid(c,side)}`,flowSymbol(dx,dy,false),inlet)}</text>
+        <text x={slot.tx} y={k[1]+4} textAnchor={slot.align}>{side} {inlet?'入口':'出口'} · {fluid(c,side)}</text>
       </g>
     })}</g>
     <g transform="translate(66,365)" fontWeight="600" fontSize="13">

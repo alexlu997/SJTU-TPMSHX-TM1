@@ -125,7 +125,7 @@ export async function run(replay:()=>Promise<Field>){
       report.shell=await rotate()
       q('.gizmo [data-view="+Z"]')!.click();await frame()
       const canvas=q('.surface canvas')!,rect=canvas.getBoundingClientRect()
-      report.probeMs=await latency(()=>canvas.dispatchEvent(new MouseEvent('click',{bubbles:true,clientX:rect.left+.47*rect.width,clientY:rect.top+.53*rect.height})),()=>q('.hint button'))
+      report.probeMs=await latency(()=>canvas.dispatchEvent(new MouseEvent('click',{bubbles:true,clientX:rect.left+.47*rect.width,clientY:rect.top+.53*rect.height})),()=>q('.readings button'))
       report.cachedFieldMs=await latency(()=>click('流体 A','.tools'),()=>scene(0,'Ta'))
       report.mesh=await lattice('Ta')
       report.meshSpans=await sample()

@@ -186,7 +186,7 @@ function App() {
     <div className="tools"><PanelRight/><strong>检查器</strong><div className="grow"/>
       <button aria-label="收起面板" onClick={narrow ? close : () => setPanel('')}><X/></button>
     </div>
-    <div className="scroll">{selection ? <RunInspector selection={selection} probe={probe}/> : session &&
+    <div className="scroll">{selection ? <RunInspector selection={selection} probe={probe} onClear={() => setProbe(null)}/> : session &&
       <SetupInspector session={session} preset={preset} form={form} suggested={draft.suggested} locked={locked}
         paused={paused} suggest={draft.suggest} reset={() => reset(preset)} change={draft.change}/>}
     </div>

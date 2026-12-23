@@ -53,7 +53,7 @@ test('each arrow stays outside the frame on its physical port centerline',()=>{
 test('leaders clear the bottom clip bar and adjacent controls',()=>{
   for(const w of [894,1073,640,629,721,1962]){
     const h=417,d=w<920?150:202,y=h-(w<920?46:10)
-    const reserved=[[12,h-(w<720?125:98),w<720?102:w<760?202:210,h-10],[w/2-d,y-41,w/2+d,y],[w-264,h-38,w-12,h-10]]
+    const reserved=[[12,h-(w<720?125:98),w<720?102:w<760?202:210,h-10],[w/2-d,y-41,w/2+d,y],[w-104,.17*h,w-12,.83*h]]
     assert.ok(reserved.every((r,i)=>!reserved.slice(i+1).some(b=>overlap(r,b))))
     const ports=[{x:w/2,y:290,dx:0,dy:20,inlet:false,height:32}]
     const [slot]=leaders(ports,w,h,[[0,0],[w,300]],reserved)

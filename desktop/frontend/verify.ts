@@ -25,7 +25,12 @@ function choose(group:string,item:string){
   if(!button)throw Error(`${group}: ${item}`)
   button.click()
 }
+function checkSetupLabels(){
+  const labels=[...document.querySelectorAll('.plan .port-leaders text')]
+  assert(labels.length===4&&labels.every(el=>/^[AB] (入口|出口) · (空气|水)$/.test(el.textContent!)),'setup port labels')
+}
 function checkPortArrows(){
+  checkSetupLabels()
   const frame=q('.plan > svg')!,arrows=[...frame.querySelectorAll<SVGPathElement>('path[data-flow]')]
   const faces=[...frame.querySelectorAll(':scope > g:not([data-face]) > polygon')].map(p=>p.getBoundingClientRect())
   const openings=frame.querySelectorAll('[data-face] polygon')
@@ -47,10 +52,10 @@ function checkLeaders(hasLegend:boolean,view='等轴'){
   }
   const obstacles=Array.from(document.querySelectorAll('.scene-frame .gizmo,.scene-frame .scale,.clip-controls'),bounds)
   assert(obstacles.length===1+Number(hasLegend)+Number(!!q('.scene[data-mode="2"]')),'missing scene overlay')
-  const hint=q('.scene-frame .hint:not(.faded)')
-  if(hint)obstacles.push(bounds(hint))
+  assert(!q('.scene-frame .hint'),'unexpected floating hint')
   for(const [i,a] of obstacles.entries())assert(!obstacles.slice(i+1).some(b=>overlap(a,b)),'overlapping controls')
   if(!hasLegend){
+    checkSetupLabels()
     const guide=q('.setup-guides')!
     assert(guide.querySelectorAll(':scope > path:not([hidden])').length===4&&guide.textContent?.includes('mm'),'setup annotations')
     obstacles.push(...Array.from(guide.querySelectorAll(':scope > path:not([hidden]),.dimensions:not([hidden])'),bounds))
@@ -64,7 +69,7 @@ function checkLeaders(hasLegend:boolean,view='等轴'){
     const points=lines[i]
     const dot=bounds(tag.querySelector('circle')!)
     assert(box[2]>box[0]&&box[0]>=0&&box[1]>=0&&box[2]<=origin.width&&box[3]<=origin.height,'clipped port')
-    if(hasLegend)assert(tag.querySelectorAll('tspan').length===2,'missing temperature')
+    if(hasLegend)assert(tag.querySelectorAll('tspan').length===2&&tag.textContent?.match(/[←→↑↓⊙⊗]/g)?.length===1,'result port caption')
     assert(points.length===3&&Math.abs(Math.abs(points[2][0]-points[1][0])-14)<.001&&points[1][1]===points[2][1]&&others.every(b=>!overlap(box,b)&&!overlap(dot,b)&&
       !crosses(points[0],points[1],b)&&!crosses(points[1],points[2],b)),'port collision: '+view+tag.getAttribute('data-port'))
     for(const [a,k,e] of lines.slice(0,i)){
@@ -194,6 +199,10 @@ async function checkClip(solid:Awaited<ReturnType<typeof capture>>,frontY:number
 }
 async function checkScene(){
   const shell=await capture(0,'S','Ts'),shellProbe=await probe3D(shell)
+  const clear=q('.readings h3 button') as HTMLButtonElement
+  assert(clear.textContent==='清除','inspector probe control')
+  clear.click()
+  await wait(()=>!q('.readings button,.pointer,[data-probe],.surface .probe:not([hidden])'),'clear probe')
   choose('三维模式','晶格')
   const solid=await capture(1,'S','Ts'),meshProbe=await probe3D(solid,true)
   const clip=await checkClip(solid,meshProbe.world[1])
@@ -215,7 +224,7 @@ async function checkScene(){
     }
     await new Promise(requestAnimationFrame)
     checkToolbar()
-    assert(palette.offsetWidth===width&&!!q('.delta')===(text('.scale small')==='统一温标'),'settings changed layout or arrows')
+    assert(palette.offsetWidth===width&&q('.scale')!.getBoundingClientRect().width===92&&!q('.scale > div > div'),'scale layout')
     const shot=await capture(1,'S','Ts')
     for(const k of ['described','opened','consumed','geometryRebuilds','recolorCount','displayHash'] as const)
       assert(shot.transfers[k]===solid.transfers[k],'scale changed mesh: '+k)
@@ -329,7 +338,7 @@ export async function verify(){
       const isDiamond=ordinal===4,label=isDiamond?'Diamond 3D':presets[i],shape=shapes[i],dim3=shape.length===3
       ;(q('.project>button') as HTMLElement).click();await wait(()=>q('.menu button'),'presets');(document.querySelectorAll('.menu button')[i] as HTMLElement).click()
       await wait(()=>text('.project').includes(presets[i])&&text('footer').includes(shape.join(' × '))&&q('.plan > svg'),label+' preview')
-      assert(document.querySelectorAll('[data-face]').length===4&&document.querySelectorAll('.plan .port-leaders text').length===4,'ports')
+      assert(document.querySelectorAll('[data-face]').length===4,'ports')
       assert(document.querySelectorAll('.plan pattern path').length===(dim3?6:2),'CAD sections')
       checkPortArrows()
       if(i>=2){
@@ -392,7 +401,6 @@ export async function verify(){
           const ports=[...document.querySelectorAll('.port-leaders text')]
           for(const [name,temp] of [['入口',inletsK[j]],['出口',outlet]] as const)
             assert(ports.some(el=>el.textContent!.includes(side+' '+name)&&el.lastChild?.textContent===`${temp.toFixed(1)} K`),'port temperature')
-          assert(text('.delta.'+side).includes(Math.abs(outlet-inletsK[j]).toFixed(1)),'wrong temperature change')
         }
         report[label+' scene']=await checkScene()
         click('二维')
@@ -406,7 +414,7 @@ export async function verify(){
       const canvas=q('.plot canvas') as HTMLCanvasElement,box=canvas.getBoundingClientRect()
       assert(Math.abs(box.width/box.height-(i===1?2:182/42))<.01,'aspect ratio')
       checkToolbar()
-      assert(!q('.delta')&&document.querySelectorAll('.plot').length===3,'phase count')
+      assert(document.querySelectorAll('.plot').length===3,'phase count')
       assert(text('aside').includes(shape.join(' × '))&&text('footer').includes(dim3?'W':'W/m'),'grid and units')
       const pixel=()=>canvas.getContext('2d')!.getImageData(0,0,canvas.width,canvas.height).data
       if(ordinal===0)report.initialPixels=await plots()

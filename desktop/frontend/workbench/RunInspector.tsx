@@ -25,7 +25,7 @@ function Readings({f, probe}: {f: Field; probe: Probe}) {
   </>
 }
 
-export function RunInspector({selection, probe}: {selection: Selection; probe: Probe | null}) {
+export function RunInspector({selection, probe, onClear}: {selection: Selection; probe: Probe | null; onClear: () => void}) {
   const {field: f, run: {job: {warnings}}} = selection
   const energy = f.metrics.energy_imbalance_rel.value
   const {physical, applicability} = f.requirements
@@ -51,7 +51,7 @@ export function RunInspector({selection, probe}: {selection: Selection; probe: P
     </section>
     <section className="readings" data-probe={probe?.world && '__TM1_SELF_CHECK__' in window ?
       JSON.stringify({world: probe.world, index: probe.slice(), vertex: probe.vertex}) : undefined}>
-      <h3>定点读数</h3>
+      <h3>定点读数{probe && <button onClick={onClear}>清除</button>}</h3>
       {probe ? <Readings f={f} probe={probe}/> : <p>点击场图或切片，读取原始单元温度。</p>}
     </section>
     <section><h3>计算网格</h3>

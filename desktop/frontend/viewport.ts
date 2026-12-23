@@ -43,7 +43,7 @@ function pixels(r:T.WebGLRenderer){
 }
 declare global {interface Window {tm1Rotate?:()=>number;tm1Pixels?:()=>ReturnType<typeof pixels>;tm1GPU?:()=>{geometries:number;textures:number}}}
 
-export function viewport(target:HTMLDivElement,grid:Preview,onHit:(hit?:T.Intersection)=>void,onLost:()=>void,onNavigate:()=>void,f?:Field,setup?:Case){
+export function viewport(target:HTMLDivElement,grid:Preview,onHit:(hit?:T.Intersection)=>void,onLost:()=>void,f?:Field,setup?:Case){
   const r=sharedRenderer()
   if(!r||r.getContext().isContextLost())return
   const canvas=r.domElement
@@ -83,7 +83,7 @@ export function viewport(target:HTMLDivElement,grid:Preview,onHit:(hit?:T.Inters
   }
   function measure(){
     const rect=target.getBoundingClientRect()
-    const overlays=Array.from(target.parentElement!.querySelectorAll('.gizmo, .scale, .clip-controls, .hint:not(.faded)'))
+    const overlays=Array.from(target.parentElement!.querySelectorAll('.gizmo, .scale, .clip-controls'))
     const settings=target.closest('article')?.querySelector('.palette [role=dialog]')
     if(settings)overlays.push(settings)
     const scaleIndex=overlays.findIndex(el=>el.classList.contains('scale'))
@@ -118,18 +118,12 @@ export function viewport(target:HTMLDivElement,grid:Preview,onHit:(hit?:T.Inters
   }
   let down:number[]|undefined
   function start(e:PointerEvent){down=[e.clientX,e.clientY]}
-  // Only dismiss after OrbitControls changes the view during user input.
-  function navigate(e:PointerEvent|WheelEvent){
-    if(e.isTrusted&&(e.type==='wheel'||e.buttons))controls.addEventListener('change',onNavigate)
-  }
-  function finish(){controls.removeEventListener('change',onNavigate)}
   function click(e:MouseEvent){
     const start=down;down=undefined
     if(start&&Math.hypot(start[0]-e.clientX,start[1]-e.clientY)>4)return
     onHit(intersect(e))
   }
-  controls.addEventListener('change',render);controls.addEventListener('end',finish)
-  canvas.addEventListener('pointermove',navigate,true);canvas.addEventListener('wheel',navigate,true)
+  controls.addEventListener('change',render)
   canvas.addEventListener('pointerdown',start,true);canvas.addEventListener('click',click)
   canvas.addEventListener('webglcontextlost',onLost)
   orient('reset');resize()
@@ -149,8 +143,7 @@ export function viewport(target:HTMLDivElement,grid:Preview,onHit:(hit?:T.Inters
     mark(p?:number[]){point=p?new T.Vector3().fromArray(p).add(root.position):undefined;render()},
     dispose(){
       delete window.tm1Pixels
-      delete window.tm1Rotate;layout.disconnect();finish();controls.removeEventListener('end',finish);unobserve();controls.removeEventListener('change',render);controls.dispose()
-      canvas.removeEventListener('pointermove',navigate,true);canvas.removeEventListener('wheel',navigate,true)
+      delete window.tm1Rotate;layout.disconnect();unobserve();controls.removeEventListener('change',render);controls.dispose()
       canvas.removeEventListener('pointerdown',start,true);canvas.removeEventListener('click',click)
       shadow.geometry.dispose();shadow.material.dispose()
       canvas.removeEventListener('webglcontextlost',onLost)

@@ -55,23 +55,11 @@ function Palette({map,select,independent,toggle,display,change,lattice,open,setO
   </div>
 }
 
-function Delta({side,start,end,limits}:{side:string;start:number;end:number|null;limits:Limits}){
-  if(end===null)return null
-  const a=scalePoint(start,limits),b=scalePoint(end,limits),delta=end-start
-  const label=side+(delta===0?' 恒温':` ${delta>0?'升':'降'} ${Math.abs(delta).toFixed(1)} K`)
-  const note=[a.outside&&'入口'+a.outside,b.outside&&'出口'+b.outside].filter(Boolean).join('、')
-  return <div className={'delta '+side} title={`${start} K → ${end} K`}>
-    <i style={{top:`${Math.min(a.y,b.y)}%`,height:`${Math.abs(a.y-b.y)}%`}}/>
-    <em style={{top:`${a.y}%`}}/><b data-direction={Math.sign(delta)} style={{top:`${b.y}%`}}/>
-    <small>{label}{note&&` · ${note}`}</small>
-  </div>
-}
-function Scale({map,independent,limits,small=false,f,value}:Colors & {limits:Limits;small?:boolean;f?:Field;value?:number}){
+function Scale({map,independent,limits,small=false,value}:Colors & {limits:Limits;small?:boolean;value?:number}){
   const [lo,hi]=limits,table=tables[map],steps=lo===hi?0:small?2:4
-  return <div className={'scale'+(small?' compact':'')+(f&&!independent?' shared':'')}>
+  return <div className={small?'scale compact':'scale'}>
     <b>T / K</b><small>{independent?'独立温标':'统一温标'}</small>
     <div style={{background:lo===hi?table.css[128]:table.gradient}}>
-      {f&&!independent&&['A','B'].map((side,i)=><Delta key={side} side={side} start={f.inletsK[i]} end={f.metrics['T_out_'+side].value} limits={limits}/>)}
       {value!==undefined&&<i className="pointer" data-kelvin={value} style={{top:`${scalePoint(value,limits).y}%`}}/>}
       {Array.from({length:steps+1},(_,i)=>{
         const t=steps?i/steps:.5
@@ -191,7 +179,7 @@ export function Fields({f,probe,onPick}:{f:Field;probe:Probe|null;onPick:(p:Prob
     <div className="field-body" ref={bounds}>
       {surface?<Suspense fallback={<p>正在准备三维视图…</p>}>
         <Surface grid={f.grid} f={f} field={phase} mode={mode} display={display} settingsOpen={open} onPick={onPick} probe={probe} {...colors}
-          legend={<Scale {...colors} limits={limits} f={f} value={value}/>}/>
+          legend={<Scale {...colors} limits={limits} value={value}/>}/>
       </Suspense>:
       <div className="plots" style={{width:w}}>
         {phases.map((_,i)=>(sel===-1||sel===i)&&<Grid key={i} smooth={smooth} p={i} f={f} k={k} probe={probe} onPick={onPick} {...colors} multi={n===3} width={w} ports={display.ports}/>)}

@@ -462,11 +462,13 @@ aside {
 .scale {
   height: clamp(130px, 100%, 360px);
   position: absolute;
-  width: 88px;
+  width: 92px;
   left: calc(100% + 24px);
   top: 50%;
   transform: translateY(-50%);
-  color: var(--text-secondary);
+  color: #0f172a;
+  font-family: "Segoe UI", system-ui, -apple-system, sans-serif;
+  font-variant-numeric: tabular-nums;
   font-size: 12px;
   padding: 9px 11px 16px;
   border: 1px solid var(--border-divider);
@@ -474,12 +476,13 @@ aside {
   background: white;
   box-shadow: var(--shadow-panel);
 }
-.scale > small {display: block; margin: 3px 0 11px; color: var(--text-muted); font-size: 11px;}
+.scale > b {font-size: 13px; font-weight: 700; color: #0f172a;}
+.scale > small {display: block; margin: 3px 0 11px; color: #334155; font-size: 11.5px; font-weight: 500;}
 .scale > div {
   position: relative;
   height: calc(100% - 48px);
   width: 15px;
-  border: 1px solid #334155;
+  border: 1px solid #1e293b;
 }
 .scale .pointer {
   position: absolute; right: 100%; transform: translateY(-50%);
@@ -493,7 +496,9 @@ aside {
   position: absolute;
   left: 23px;
   transform: translateY(-50%);
-  font: 12px var(--font-mono);
+  font: 600 12.5px/1 "Segoe UI", system-ui, -apple-system, sans-serif;
+  font-variant-numeric: tabular-nums;
+  color: #0f172a;
 }
 .scale span:before {
   content: '';
@@ -501,7 +506,7 @@ aside {
   width: 6px;
   top: 50%;
   left: -10px;
-  border-bottom: 1px solid #334155;
+  border-bottom: 1px solid #1e293b;
 }
 .surface canvas {
   cursor: grab;
