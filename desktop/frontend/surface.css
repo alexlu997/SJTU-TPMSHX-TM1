@@ -7,7 +7,7 @@
   min-height: 0;
 }
 .field-body .scene {
-  right: 80px;
+  right: 117px;
 }
 .scene + .scale {
   left: auto;
@@ -22,6 +22,9 @@
   min-height: 0;
   display: block;
   isolation: isolate;
+  border-radius: 10px;
+  background: radial-gradient(ellipse at 44% 36%, #fff, #f1f5f5);
+  box-shadow: inset 0 0 0 1px #dfe6e6;
   overflow: hidden;
 }
 .surface canvas {
@@ -83,39 +86,41 @@
   position: absolute;
   left: 0;
   top: 0;
-  font-size: 11px;
+  font-size: 12px;
   font-weight: 600;
   pointer-events: none;
   white-space: nowrap;
+  background: #fffffff5;
+  color: #263d4b;
+  line-height: 23px;
+  padding: 0 7px;
+  border: 1px solid #d2dde1;
+  border-radius: 15px;
+  box-shadow: 0 2px 5px #142d4010;
 }
-.port-tag span, .port-tag:after {
-  position: relative;
-  z-index: 1;
-  background: #fcfcfae8;
-  line-height: 22px;
-  padding: 0 3px;
-  border-radius: 5px;
-}
-.port-tag:after {
-  content: attr(data-axial);
-  padding: 0;
-}
-.port-tag i {
-  position: absolute;
-  left: 0;
-  top: 0;
-  transform-origin: 0 0;
-  border-top: 2px solid currentColor;
-}
-.port-tag i:after {
+.port-tag:before {
+  display: inline-block;
   content: '';
-  position: absolute;
-  right: -1px;
-  top: -5px;
-  border-left: 8px solid currentColor;
-  border-top: 4px solid transparent;
-  border-bottom: 4px solid transparent;
+  border-radius: 50%;
+  width: 7px;
+  height: 7px;
+  margin-right: 4px;
+  background: #0ea5e9;
 }
+.port-tag.a:before {background: #d9531e;}
+.port-tag:after {content: attr(data-axial);}
+.port-switch {display: inline-flex; align-items: center; gap: 3px; cursor: pointer;}
+.port-switch input {accent-color: var(--accent-main);}
+.triad {
+  position: absolute;
+  bottom: 5px;
+  left: 6px;
+  width: 92px;
+  pointer-events: none;
+  font: 700 13px var(--font-sans);
+  text-anchor: middle;
+}
+.triad text {paint-order: stroke; stroke: #fff; stroke-width: 3px;}
 
 @media (max-width: 1100px) {
   .scene-tools {
@@ -128,6 +133,6 @@
     font-size: 11px;
   }
   .field-body .scene {
-    right: 73px;
+    right: 107px;
   }
 }

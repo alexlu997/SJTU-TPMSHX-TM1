@@ -4,6 +4,7 @@ import type {Preview} from './Plan'
 import {testing,transfers} from './mesh'
 import {benchmark} from './bridge'
 import {observeSize,relative} from './dpi'
+import {guides,triad,chipSlot} from './guides'
 
 let renderer:T.WebGLRenderer|undefined
 function sharedRenderer(){
@@ -43,23 +44,20 @@ export function viewport(target:HTMLDivElement,grid:Preview,onHit:(hit?:T.Inters
   if(!r||r.getContext().isContextLost())return
   const canvas=r.domElement
   target.prepend(canvas)
-  const scene=new T.Scene(),group=new T.Group(),camera=new T.OrthographicCamera()
-  const diag=Math.hypot(...grid.domain_m)
-  group.position.fromArray(grid.domain_m).multiplyScalar(-.5)
-  scene.add(group,camera,new T.HemisphereLight(0xffffff,0xc0ccc9,1.55))
-  const light=new T.DirectionalLight(0xffffff,2.25)
-  light.position.set(-.4,.6,1);camera.add(light)
+  const scene=new T.Scene(),root=new T.Group(),data=new T.Group(),camera=new T.OrthographicCamera()
+  const diag=Math.hypot(...grid.domain_m),helpers=guides(grid),axes=triad()
+  root.position.fromArray(grid.domain_m).multiplyScalar(-.5)
+  root.add(data,helpers.group);scene.add(root,camera);target.append(axes.svg)
   camera.up.set(0,0,1);camera.near=.01*diag;camera.far=6*diag
   const controls=new OrbitControls(camera,canvas)
   controls.enablePan=false;controls.minZoom=.4;controls.maxZoom=8
-  const ports=grid.ports.map(port=>{
-    const box=document.createElement('div'),text=document.createElement('span'),line=document.createElement('i')
+  let showPorts=true
+  const ports=helpers.ports.map(({port,inner,outer,inlet})=>{
+    const box=document.createElement('div')
     box.className='port-tag '+port.side.toLowerCase()
-    text.textContent=port.side+(port.role==='inlet'?' 入口':' 出口')
-    box.dataset.port=port.face;box.append(text,line);target.appendChild(box)
-    const origin=new T.Vector3().fromArray(port.physical_opening.center_m).add(group.position)
-    const offset=new T.Vector3().fromArray(port.flow_direction).multiplyScalar((port.role==='inlet'?-1:1)*diag*.09)
-    return {box,line,origin,end:origin.clone().add(offset),inlet:port.role==='inlet'}
+    box.textContent=port.side+(inlet?' 入口':' 出口')
+    box.dataset.port=port.face;target.appendChild(box)
+    return {box,origin:inner.clone().add(root.position),end:outer.clone().add(root.position),inlet}
   })
   const marker=document.createElement('i');marker.className='probe';marker.hidden=true;target.appendChild(marker)
   let point:T.Vector3|undefined
@@ -69,31 +67,30 @@ export function viewport(target:HTMLDivElement,grid:Preview,onHit:(hit?:T.Inters
   }
   function render(){
     r!.render(scene,camera)
-    const w=target.clientWidth,h=target.clientHeight,used:number[][]=[]
-    for(const {box,line,origin,end,inlet} of ports){
-      const [x,y]=project(origin),[u,v]=project(end),a=u-x,b=v-y,length=Math.hypot(a,b)
-      const left=T.MathUtils.clamp(u+(a<0?-54:4),2,Math.max(2,w-56))
-      const top=T.MathUtils.clamp(v-11,2,Math.max(2,h-24))
-      let slot:number|undefined
-      for(const offset of [0,24,-24,48,-48,72,-72]){
-        const t=top+offset
-        if(t>=0&&t+22<=h&&!used.some(([i,j])=>Math.abs(i-left)<56&&Math.abs(j-t)<23)){slot=t;break}
-      }
-      box.hidden=slot===undefined||x<0||y<0||x>w||y>h
-      if(box.hidden)continue
-      used.push([left,slot!]);box.style.transform=`translate(${left}px,${slot}px)`
-      // Keep the arrow on the physical flow axis when the label moves.
-      line.hidden=length<3
-      line.style.width=length+'px'
-      line.style.transform=`translate(${(inlet?u:x)-left}px,${(inlet?v:y)-slot!}px) rotate(${Math.atan2(b,a)+(inlet?Math.PI:0)}rad)`
+    axes.draw(camera)
+    const w=target.clientWidth,h=target.clientHeight,used=[[0,h-100,100,h]]
+    const corners=helpers.corners.map(p=>project(p.clone().add(root.position)))
+    const anchors=ports.map(({origin,end})=>{
+      const [x,y]=project(origin),[u,v]=project(end)
+      used.push([Math.min(x,u)-4,Math.min(y,v)-4,Math.max(x,u)+4,Math.max(y,v)+4])
+      return [x,y,u,v]
+    })
+    ports.forEach(({box,origin,end,inlet},i)=>{
+      const [x,y,u,v]=anchors[i]
+      const slot=showPorts&&x>=0&&x<=w&&y>=0&&y<=h&&chipSlot([x,y],[u,v],w,h,corners,used)
+      box.hidden=!slot
+      if(!slot)return
+      const [cx,cy]=slot
+      used.push([cx-38,cy-15,cx+38,cy+15]);box.style.transform=`translate(${cx}px,${cy}px) translate(-50%,-50%)`
       const toward=end.clone().sub(origin).dot(camera.position)*(inlet?-1:1)>0
-      box.dataset.axial=length<3?(toward?'⊙':'⊗'):''
-    }
+      box.dataset.axial=Math.hypot(u-x,v-y)<3?(toward?'⊙':'⊗'):''
+    })
     marker.hidden=!point
     if(point){const [x,y]=project(point);marker.style.left=x+'px';marker.style.top=y+'px'}
   }
   function orient(index:number){
-    camera.position.fromArray(directions[index]??directions[0]).normalize().multiplyScalar(3*diag)
+    // Look across the pores instead of straight down the lattice diagonal.
+    camera.position.fromArray(directions[index]??[.57,-1,.97]).normalize().multiplyScalar(3*diag)
     camera.zoom=1;camera.updateProjectionMatrix();controls.update();render()
   }
   function resize(){
@@ -110,7 +107,7 @@ export function viewport(target:HTMLDivElement,grid:Preview,onHit:(hit?:T.Inters
     const rect=canvas.getBoundingClientRect(),ray=new T.Raycaster()
     const [u,v]=relative(e,rect)
     ray.setFromCamera(new T.Vector2(2*u-1,2*v-1),camera)
-    return ray.intersectObjects(group.children,false)[0]
+    return ray.intersectObjects(data.children,false)[0]
   }
   let down:number[]|undefined,drag:((e:PointerEvent)=>void)|undefined
   function start(e:PointerEvent){
@@ -123,7 +120,7 @@ export function viewport(target:HTMLDivElement,grid:Preview,onHit:(hit?:T.Inters
     const [x,y]=project(hit.point),[u,v]=project(hit.point.clone().add(offset))
     const dx=u-x,dy=v-y,scale=dx*dx+dy*dy
     if(scale<4)return
-    const origin=group.worldToLocal(hit.point.clone()).getComponent(axis)
+    const origin=data.worldToLocal(hit.point.clone()).getComponent(axis)
     e.stopImmediatePropagation();canvas.setPointerCapture(e.pointerId)
     drag=next=>moveSlice?.(axis,origin+span*((next.clientX-e.clientX)*dx+(next.clientY-e.clientY)*dy)/scale)
   }
@@ -138,8 +135,12 @@ export function viewport(target:HTMLDivElement,grid:Preview,onHit:(hit?:T.Inters
   canvas.addEventListener('pointerdown',start,true);canvas.addEventListener('click',click)
   canvas.addEventListener('pointermove',move);canvas.addEventListener('lostpointercapture',stop)
   canvas.addEventListener('webglcontextlost',onLost)
-  orient(0);resize()
-  if(testing)window.tm1Pixels=()=>{render();return pixels(r)}
+  orient(4);resize()
+  if(testing)window.tm1Pixels=()=>{
+    // Select a probe pixel on the data alone, never on a guide.
+    helpers.group.visible=false
+    try{r.render(scene,camera);return pixels(r)}finally{helpers.group.visible=true;render()}
+  }
   if(testing||benchmark)window.tm1GPU=()=>({...r.info.memory})
   if(benchmark)window.tm1Rotate=()=>{
     const before=r.info.render.frame
@@ -147,7 +148,8 @@ export function viewport(target:HTMLDivElement,grid:Preview,onHit:(hit?:T.Inters
     if(r.info.render.frame!==before+1||!r.info.render.triangles)throw Error('相机旋转未触发有效绘制')
     return r.info.render.triangles
   }
-  return {group,render,orient,slices(fn?:typeof moveSlice){moveSlice=fn;if(!fn)stop()},mark(p?:number[]){point=p?new T.Vector3().fromArray(p).add(group.position):undefined;render()},
+  return {data,render,orient,guides(show:boolean,planes?:T.BufferGeometry){showPorts=show;helpers.update(show,planes)},
+    slices(fn?:typeof moveSlice){moveSlice=fn;if(!fn)stop()},mark(p?:number[]){point=p?new T.Vector3().fromArray(p).add(root.position):undefined;render()},
     dispose(){
       delete window.tm1Pixels
       delete window.tm1Rotate;unobserve();controls.removeEventListener('change',render);controls.dispose()
@@ -155,6 +157,6 @@ export function viewport(target:HTMLDivElement,grid:Preview,onHit:(hit?:T.Inters
       canvas.removeEventListener('pointermove',move);canvas.removeEventListener('lostpointercapture',stop)
       canvas.removeEventListener('webglcontextlost',onLost)
       for(const {box} of ports)box.remove()
-      marker.remove();canvas.remove();scene.clear();group.clear();r.renderLists.dispose()
+      axes.svg.remove();helpers.dispose();marker.remove();canvas.remove();scene.clear();data.clear();r.renderLists.dispose()
     }}
 }

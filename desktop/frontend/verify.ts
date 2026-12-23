@@ -29,7 +29,7 @@ async function capture(mode:number,phase='S',field=''){
   click('等轴')
   const shot=window.tm1Pixels!()
   assert(shot.occupied>100,'blank 3D view')
-  assert(shot.geometries===1&&shot.textures===(mode===1?0:1),`GPU resources not retired: ${shot.geometries}/${shot.textures}`)
+  assert(shot.geometries===3&&shot.textures===(mode===1?Number(!!field):2),`GPU resources not retired: ${shot.geometries}/${shot.textures}`)
   const t=shot.transfers
   assert(!t.pending&&!t.errors&&t.opened===t.discarded+t.consumed,'unreleased mesh')
   if(mode===1)assert(t.descriptor?.phase===phase&&t.geometryHash.length===64,'missing mesh provenance')
@@ -64,6 +64,19 @@ async function checkScene(){
   const moved=await capture(2,'S','Ts'),sliceProbe=await probe3D(moved)
   choose('三维模式','TPMS 晶格')
   const solid=await capture(1,'S','Ts'),meshProbe=await probe3D(solid,true)
+  async function changeScale(name:string,value:string){
+    const el=q(`select[aria-label="${name}"]`) as HTMLSelectElement
+    el.value=value;el.dispatchEvent(new Event('change',{bubbles:true}))
+    await new Promise(requestAnimationFrame)
+    const shot=await capture(1,'S','Ts')
+    for(const k of ['described','opened','consumed','geometryRebuilds','recolorCount','displayHash'] as const)
+      assert(shot.transfers[k]===solid.transfers[k],'scale changed mesh: '+k)
+    return shot.hash
+  }
+  assert(await changeScale('色图','Viridis')!==solid.hash,'palette unchanged')
+  await changeScale('色阶范围','field')
+  await changeScale('色图','RdYlBu_r')
+  assert(await changeScale('色阶范围','all')===solid.hash,'unstable scale restore')
   assert(solid.hash!==shell.hash&&solid.hash!==slices.hash,'identical mesh and shell or slices')
   click('流体 A')
   const recolored=await capture(1,'S','Ta'),recoloredProbe=await probe3D(recolored,true)
@@ -122,7 +135,7 @@ async function historyCheck(){
   click('流体 A')
   const recolored = await capture(1,'S','Ta')
   click('算例')
-  await wait(()=>q('.plan svg'),'return to draft')
+  await wait(()=>q('.plan > svg'),'return to draft')
   assert(JSON.stringify(before)===JSON.stringify(draft()) && q('.row .seg [aria-pressed=true]')?.textContent==='Diamond','draft lost')
   assert(list===text('.history'),'history changed')
   return {first,second,pixels,shell,solid,recolored,before,after:draft()}
@@ -130,17 +143,17 @@ async function historyCheck(){
 export async function verify(){
   const cases:unknown[]=[],report:Record<string,unknown>={passed:false,cases}
   try{
-    await wait(()=>q('.plan svg'),'connect');report.readyMs=performance.now()
+    await wait(()=>q('.plan > svg'),'connect');report.readyMs=performance.now()
     const nx=q('.counts input') as HTMLInputElement
     edit(nx,'86');await wait(()=>text('footer').includes('86 × 24'),'manual edit')
     click('推荐网格');await wait(()=>q('.recommend'),'suggestion');assert(nx.value==='86','manual count changed')
     click('TPMS 晶格');await wait(()=>text('.plan').includes('二维算例没有三维晶格'),'2D guard')
-    click('端口布局');await wait(()=>q('.plan svg'),'layout')
+    click('端口布局');await wait(()=>q('.plan > svg'),'layout')
     const shapes=[[20,40],[8,6,4],[84,24],[92,14,10]]
     for(const [ordinal,i] of [0,1,2,3,1].entries()){
       const isDiamond=ordinal===4,label=isDiamond?'Diamond 3D':presets[i],shape=shapes[i],dim3=shape.length===3
       ;(q('.project>button') as HTMLElement).click();await wait(()=>q('.menu button'),'presets');(document.querySelectorAll('.menu button')[i] as HTMLElement).click()
-      await wait(()=>text('.project').includes(presets[i])&&text('footer').includes(shape.join(' × '))&&q('.plan svg'),label+' preview')
+      await wait(()=>text('.project').includes(presets[i])&&text('footer').includes(shape.join(' × '))&&q('.plan > svg'),label+' preview')
       assert(document.querySelectorAll('[data-face]').length===4,'ports')
       if(i>=2){
         const range=JSON.parse(q('[data-face=y_max]')!.getAttribute('data-range')!).x
@@ -177,7 +190,7 @@ export async function verify(){
         const final=await capture(1)
         report[label+' setup']={gyroid,diamond,a,b,final}
       }
-      click('求解网格');await wait(()=>q('.plan path[stroke="#526765"]')?.getAttribute('d'),'grid lines')
+      click('求解网格');await wait(()=>q('.plan > svg path[stroke="#526765"]')?.getAttribute('d'),'grid lines')
       const diagnostics=text('.diagnostics')
       click('开始计算')
       if(dim3){
@@ -200,13 +213,24 @@ export async function verify(){
       const pixel=()=>canvas.getContext('2d')!.getImageData(0,0,canvas.width,canvas.height).data
       if(ordinal===0)report.initialPixels=await plots()
       const original=pixel();assert(original.some((v,j)=>j%4===3&&v!==0),'blank field')
+      if(ordinal===2){
+        const range=q('select[aria-label="色阶范围"]') as HTMLSelectElement
+        const select=(value:string)=>{range.value=value;range.dispatchEvent(new Event('change',{bubbles:true}))}
+        // The ResizeObserver draws after React mounts the scale cards.
+        const before=await plots(),water=document.querySelectorAll<HTMLCanvasElement>('.plot canvas')[1]
+        const pixels=()=>water.getContext('2d')!.getImageData(0,0,water.width,water.height).data
+        const initial=pixels(),changed=()=>pixels().some((v,i)=>v!==initial[i])
+        select('field');await wait(()=>document.querySelectorAll('.plot .scale').length===3&&changed(),'individual color scales')
+        select('all');await wait(()=>q('.plots > .scale')&&!changed(),'shared color scale')
+        assert(JSON.stringify(before)===JSON.stringify(await plots()),'unstable 2D colors')
+      }
       canvas.dispatchEvent(new MouseEvent('click',{bubbles:true,clientX:box.x+box.width*.47,clientY:box.y+box.height*.52}))
       await wait(()=>text('aside').includes('固体 原值'),'cell probe');click('连续插值')
       await wait(()=>text('aside').includes('插值显示')&&pixel().some((v,j)=>v!==original[j]),'continuous mode')
       const {tm1Check:wire,tm1Field:{grid}}=current()
       assert(wire.descriptor.cell_shape.join()===shape.join(),'wire shape')
       cases.push({label,wire,grid,diagnostics,summary:text('footer'),status:text('.status'),probe:text('.scroll section:nth-child(2)'),width:box.width,height:box.height})
-      click('算例');await wait(()=>q('.plan svg'),'setup')
+      click('算例');await wait(()=>q('.plan > svg'),'setup')
     }
     report.history=await historyCheck()
     const t=performance.now(),raw=await invoke<ArrayBuffer>('probe_transport'),dt=performance.now()-t

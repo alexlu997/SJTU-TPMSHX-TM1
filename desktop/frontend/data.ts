@@ -1,4 +1,5 @@
 import type { Preview } from './Plan'
+import {extent,type Limits} from './colormaps'
 export type Topology = 'Gyroid'|'Diamond'
 export type Input = {preset:number;tpms:Topology} & Record<string,number|string>
 export type Case = {
@@ -10,7 +11,7 @@ export type Session = { generation:number; cases:Case[]; hello:{ protocol:string
 export type Job = { id:string; state:string; resumeFailed?:boolean; warnings:{message:string}[]; progress:number|null; error?:string }
 export type Metric = {value:number|null;unit:string;status:string}
 export type Field = {
-  job_id:string; result_id:string; topology:Topology; grid:Preview; shape:number[]; limits:[number,number]; converged:boolean;
+  job_id:string; result_id:string; topology:Topology; grid:Preview; shape:number[]; limits:Limits; ranges:Limits[]; converged:boolean;
   metrics:Record<string,Metric>; requirements:Record<string,boolean>; status:string;
   axes:Float64Array[]; values:Float64Array[]
 }
@@ -32,10 +33,10 @@ export function unpack(raw:ArrayBuffer,report:Report,topology:Topology,grid:Prev
   const cells=shape.reduce((a,b)=>a*b,1)
   const values=phases.map(()=>take(cells))
   if(offset!==raw.byteLength)throw Error('场数据长度不一致')
-  let lo=Infinity,hi=-Infinity
-  for(const a of values)for(const t of a){lo=Math.min(lo,t);hi=Math.max(hi,t)}
+  const ranges=values.map(extent)
+  const limits:Limits=[Math.min(...ranges.map(r=>r[0])),Math.max(...ranges.map(r=>r[1]))]
   if(grid.dimension!==shape.length||shape.some((n,i)=>grid.actual_shape?.[i]!==n||Math.abs(span(axes[i])-grid.domain_m[i])>1e-12))throw Error('运行快照与结果网格不一致')
-  return {...meta,topology,grid,job_id:d.job_id,result_id:d.result_id,shape,axes,values,limits:[lo,hi]}
+  return {...meta,topology,grid,job_id:d.job_id,result_id:d.result_id,shape,axes,values,limits,ranges}
 }
 export function idx(f:Field,[i,j,k]:Probe){return (i*f.shape[1]+j)*(f.shape[2]??1)+k}
 export function center(a:Float64Array,i:number){return 500*(a[i]+a[i+1])}
@@ -45,14 +46,6 @@ export function cell(a:Float64Array,x:number){
   return lo
 }
 export function span(a:Float64Array){return a[a.length-1]-a[0]}
-export const palette=['#244dae','#4f91dc','#99d2e7','#faf0ce','#fcad5f','#ec602d','#b71922']
-const colors=palette.map(s=>[1,3,5].map(i=>parseInt(s.slice(i,i+2),16)))
-export function rgb(f:Field,t:number){
-  const [lo,hi]=f.limits
-  const v=(colors.length-1)*(hi===lo?.5:Math.min(1,Math.max(0,(t-lo)/(hi-lo))))
-  const index=Math.min(Math.floor(v),colors.length-2)
-  return colors[index].map((x,k)=>Math.round(x+(v-index)*(colors[index+1][k]-x)))
-}
 // Clamp to the nearest cell center outside the interpolation interval.
 export function weights(a:Float64Array,x:number){
   const mid=(i:number)=>(a[i]+a[i+1])/2

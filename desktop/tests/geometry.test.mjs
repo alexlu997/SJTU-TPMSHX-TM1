@@ -8,7 +8,9 @@ import {createServer} from 'vite'
 const root=fileURLToPath(new URL('../',import.meta.url))
 const server=await createServer({root,configFile:false,server:{middlewareMode:true,watch:null,hmr:false},optimizeDeps:{noDiscovery:true}})
 after(()=>server.close())
-const {gridMaterial,lattice,pick,planes,updateLatticeScalars}=await server.ssrLoadModule('/frontend/geometry.ts')
+const {maps,tables,colorIndex,extent}=await server.ssrLoadModule('/frontend/colormaps.ts')
+const {guides}=await server.ssrLoadModule('/frontend/guides.ts')
+const {gridMaterial,lattice,pick,planes,setScale,updateLatticeScalars}=await server.ssrLoadModule('/frontend/geometry.ts')
 const {trilinearSampleCellField}=await server.ssrLoadModule('/frontend/recolor.ts')
 const axes=[[0,.125,.5,1],[0,.25,1],[0,.75,1]].map(a=>new Float64Array(a))
 const f={axes,shape:[3,2,2],values:[Float64Array.from({length:12},(_,i)=>300+i)],limits:[300,311]}
@@ -20,6 +22,56 @@ function probe(obj,x,y){
   assert.ok(hit)
   return pick(hit,f,'Ta')
 }
+
+test('scientific tables clamp and round sRGB samples, including a constant field',()=>{
+  assert.deepEqual(maps,['RdYlBu_r','Turbo','Viridis','Inferno'])
+  for(const name of maps){
+    const {bytes,css}=tables[name]
+    assert.equal(bytes.length,1024);assert.equal(css.length,256)
+    for(let i=0;i<256;i++)assert.equal(bytes[4*i+3],255)
+  }
+  assert.deepEqual([...tables.RdYlBu_r.bytes.slice(0,4)],[49,54,149,255])
+  assert.deepEqual([...tables.RdYlBu_r.bytes.slice(-4)],[165,0,38,255])
+  const limits=extent(new Float64Array([309,300,310,304]))
+  assert.deepEqual(limits,[300,310])
+  assert.deepEqual([290,300,305,310,320].map(t=>colorIndex(t,limits)),[0,0,128,255,255])
+  assert.equal(colorIndex(5,[5,5]),128)
+})
+
+test('changing the scale updates the LUT in place without touching grid data',()=>{
+  const mat=gridMaterial(f,0),{lut,cells,limits}=mat.uniforms,tex=lut.value,grid=cells.value
+  assert.equal(tex.colorSpace,T.SRGBColorSpace);assert.equal(tex.minFilter,T.NearestFilter)
+  assert.equal(tex.generateMipmaps,false);assert.equal(mat.toneMapped,false)
+  setScale(mat,'Inferno',[301,303]);const version=tex.version
+  assert.equal(lut.value,tex);assert.equal(tex.image.data,tables.Inferno.bytes)
+  assert.deepEqual(limits.value.toArray(),[301,303]);assert.equal(cells.value,grid)
+  setScale(mat,'Inferno',[300,311]);assert.equal(tex.version,version)
+  let released=false;tex.addEventListener('dispose',()=>{released=true});mat.dispose();assert.ok(released)
+})
+
+test('shell normals follow winding and slice triangles keep axis order',()=>{
+  for(const cuts of [undefined,[1,1,1]]){
+    const g=planes(f,cuts),{position,normal}=g.attributes
+    for(let i=0;i<position.count;i+=3){
+      const n=new T.Vector3().fromBufferAttribute(normal,i),axis=Math.floor(i/(cuts?6:12))
+      assert.equal(n.getComponent(axis),!cuts&&i%12<6?-1:1)
+      const tri=new T.Triangle().setFromAttributeAndIndices(position,i,i+1,i+2)
+      assert.equal(tri.getNormal(new T.Vector3()).dot(n),1)
+    }
+    g.dispose()
+  }
+})
+
+test('port arrows stay outside the domain and slice frames reuse the same buffer',()=>{
+  const h=guides({domain_m:[1,1,1],ports:['inlet','outlet'].map((role,i)=>({side:'A',role,flow_direction:[1,0,0],
+    physical_opening:{center_m:[i,.5,.5],ranges_m:{y:[0,1],z:[0,1]}}}))})
+  const [arrows,lines]=h.group.children,p=arrows.geometry.attributes.position,frame=lines.geometry
+  for(let i=0;i<p.count;i++)assert.ok(i<p.count/2?p.getX(i)<0:p.getX(i)>1)
+  const slices=planes(f,[1,1,1]),count=frame.drawRange.count
+  h.update(true,slices);assert.equal(frame.drawRange.count,count+24)
+  h.update(false);assert.equal(lines.geometry,frame);assert.equal(frame.drawRange.count,count);assert.ok(!arrows.visible)
+  h.dispose();slices.dispose()
+})
 
 test('nonuniform cell centers, interior, outer clamps and singleton axes',()=>{
   const points=new Float32Array([.3125,.125,.875, .1875,.375,.625, -1,2,0, .75,.625,.375, .01,.25,.99])

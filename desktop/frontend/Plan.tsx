@@ -28,7 +28,7 @@ function message({code,details:d}:Diagnostic){
 const names=['x','y','z']
 const types:Record<string,string>={'uniform':'均匀网格','port-aligned':'端口对齐网格','fixed-x-uniform-yz':'固定分段网格'}
 function Diagram({p,mesh,c}:{p:Preview;mesh:boolean;c:Case}){
-  const [L,H,Z=0]=p.domain_m,scale=Math.min(494/(L+.53*Z),209/(H+.48*Z))
+  const [L,H,Z=0]=p.domain_m,scale=Math.min(440/(L+.53*Z),194/(H+.48*Z))
   const xy=([x,y,z=0]:number[])=>[380+scale*(x-L/2-.53*(z-Z/2)),209-scale*(y-H/2+.48*(z-Z/2))]
   // Build the front, top and right faces from the actual edges. Show hidden ports in outline.
   function plane(a:number,b:number,fixed:number[]){
@@ -36,29 +36,42 @@ function Diagram({p,mesh,c}:{p:Preview;mesh:boolean;c:Case}){
     const A=p.domain_m[a],B=p.domain_m[b]
     const lines=mesh?p.axes![names[a]].edges.map(u=>`M${pos(u,0)}L${pos(u,B)}`).join('')+
       p.axes![names[b]].edges.map(v=>`M${pos(0,v)}L${pos(A,v)}`).join(''):''
-    return <g><polygon points={[pos(0,0),pos(A,0),pos(A,B),pos(0,B)].join(' ')} fill="#f0f4f1" stroke="#566b67" strokeWidth="1.5"/>
-      <path d={lines} fill="none" stroke="#526765" strokeWidth=".7" opacity=".78"/></g>
+    const breaks=mesh?p.axes![names[a]].breaks.map(u=>`M${pos(u,0)}L${pos(u,B)}`).join('')+
+      p.axes![names[b]].breaks.map(v=>`M${pos(0,v)}L${pos(A,v)}`).join(''):''
+    return <g><polygon points={[pos(0,0),pos(A,0),pos(A,B),pos(0,B)].join(' ')} fill={a===2?'#b5c7cf':b===2?'#f0f6f8':'#dae6eb'} stroke="#536b79" strokeWidth="1.4"/>
+      <path d={lines} fill="none" stroke="#526765" strokeWidth=".65" opacity=".66"/>
+      <path d={breaks} fill="none" stroke="#006a67" strokeWidth="1.8"/></g>
   }
+  const [left]=xy([0,0]),[right]=xy([L,0])
   return <svg viewBox="0 0 760 426" role="img" aria-label={mesh?'求解网格':'物理端口布局'}>
-    <defs>{['#c54c11','#086baf'].map((color,i)=><marker key={i} id={'arrow'+i} viewBox="0 0 10 10" refX="9" refY="5" markerWidth="6" markerHeight="6" orient="auto"><path d="M0,0 L10,5 L0,10 L2,5Z" fill={color}/></marker>)}</defs>
+    <defs>{['#d9531e','#078bcb'].map((color,i)=><marker key={i} id={'arrow'+i} viewBox="0 0 10 10" refX="9" refY="5" markerWidth="6" markerHeight="6" orient="auto"><path d="M0,0 L10,5 L0,10 L2,5Z" fill={color}/></marker>)}</defs>
     {Z>0&&<>{plane(0,2,[0,H,0])}{plane(2,1,[L,0,0])}</>}{plane(0,1,[0,0,0])}
     {p.ports.map(port=>{
       const {center_m:o,ranges_m:r}=port.physical_opening,axes=Object.keys(r)
       const corners=(Z?[[0,0],[1,0],[1,1],[0,1]]:[[0],[1]]).map(bits=>{
         const t=o.slice();axes.forEach((a,i)=>t[names.indexOf(a)]=r[a][bits[i]]);return xy(t)
       })
-      const a=port.side==='A',inlet=port.role==='inlet',color=a?'#c54c11':'#086baf'
+      const a=port.side==='A',inlet=port.role==='inlet',color=a?'#d9531e':'#078bcb'
       const [x,y]=xy(o),[vx,vy]=xy(o.map((n,i)=>n+port.flow_direction[i]/scale))
       const dx=(vx-x)*(inlet?-1:1),dy=(vy-y)*(inlet?-1:1)
       const point=(dist:number)=>[x+dx*dist,y+dy*dist]
       const hidden=Z>0&&['x_min','y_min'].includes(port.face),off=hidden?Z*scale*(dx?.265:.24):0
-      const [tx,ty]=point(off+65)
+      const [tx,ty]=point(off+(dx?105:72))
       return <g key={port.side+port.role} data-face={port.face} data-range={JSON.stringify(r)}>
         <polygon points={corners.join(' ')} fill={color} fillOpacity={hidden?.07:.21} stroke={color} strokeWidth={Z?2.3:4} strokeDasharray={hidden?'5 3':undefined}/>
         <path d={`M${point(inlet?off+48:4)}L${point(inlet?4:off+48)}`} strokeWidth="2.4" stroke={color} markerEnd={`url(#arrow${a?0:1})`}/>
-        <text x={tx} y={ty+(dy?5:-14)} textAnchor="middle" fill={color} fontWeight="600" fontSize="15">{port.side} {inlet?'入口':'出口'} · {c['fluid_'+port.side as 'fluid_A'|'fluid_B'].type==='air'?'空气':'水'}</text>
+        <rect x={tx-49} y={ty-14} width="98" height="28" rx="14" fill="white" stroke={color}/>
+        <text x={tx} y={ty+5} textAnchor="middle" fill={a?'#a83e12':'#00679e'} fontWeight="600" fontSize="13">{port.side} {inlet?'入口':'出口'} · {c['fluid_'+port.side as 'fluid_A'|'fluid_B'].type==='air'?'空气':'水'}</text>
       </g>
     })}
+    <g transform="translate(66,365)" fontWeight="600" fontSize="13">
+      <path d="M0 0H36m-6 -3 6 3 -6 3" stroke="#c23b3b" strokeWidth="2" fill="none"/><text x="41" y="5" fill="#c23b3b">x</text>
+      <path d="M0 0V-36m-3 6 3 -6 3 6" stroke="#2e8f43" strokeWidth="2" fill="none"/><text x="-3" y="-42" fill="#2e8f43">y</text>
+      {Z>0&&<><path d="M0 0L-26 -24m2 7 -2 -7 7 1" stroke="#2b62b8" strokeWidth="2" fill="none"/><text x="-36" y="-26" fill="#2b62b8">z</text></>}
+    </g>
+    <path d={`M${left} 7v12m0 -6H${right}m0 -6v12`} fill="none" stroke="#708892"/>
+    <rect x={(left+right)/2-51} y="1" width="102" height="24" fill="var(--surface-panel)"/>
+    <text x={(left+right)/2} y="18" textAnchor="middle" fill="#354c58" fontSize="14">L = {mm(L)} mm</text>
     <text x="380" y="411" textAnchor="middle" fontSize="13" fill="#506561">{names.slice(0,p.dimension).join(' × ')}　{p.domain_m.map(mm).join(' × ')} mm　{types[p.grid_kind!]}　{p.actual_shape!.join(' × ')}</text>
   </svg>
 }
