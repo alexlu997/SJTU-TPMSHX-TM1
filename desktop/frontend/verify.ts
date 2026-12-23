@@ -25,6 +25,7 @@ function choose(group:string,item:string){
 }
 async function capture(mode:number,phase='S',field=''){
   await wait(()=>window.tm1Pixels&&q(`.scene[data-ready=true][data-mode="${mode}"][data-phase="${phase}"][data-field="${field}"]`),'3D '+mode+phase+field)
+  if(mode===1&&field)await wait(()=>transfers.displayField===field&&transfers.displayHash.length===64,'display hash')
   click('等轴')
   const shot=window.tm1Pixels!()
   assert(shot.occupied>100,'blank 3D view')
@@ -65,17 +66,28 @@ async function checkScene(){
   const solid=await capture(1,'S','Ts'),meshProbe=await probe3D(solid,true)
   assert(solid.hash!==shell.hash&&solid.hash!==slices.hash,'identical mesh and shell or slices')
   click('流体 A')
-  const recolored=await capture(1,'S','Ta')
+  const recolored=await capture(1,'S','Ta'),recoloredProbe=await probe3D(recolored,true)
   assert(solid.hash!==recolored.hash,'field did not change pixels')
-  assert(solid.transfers.geometryHash===recolored.transfers.geometryHash&&solid.transfers.lastHash!==recolored.transfers.lastHash,'field change changed geometry or retained scalars')
+  click('固体')
+  const restored=await capture(1,'S','Ts')
+  click('流体 A')
+  const repeated=await capture(1,'S','Ta')
+  const wire=solid.transfers
+  for(const [i,shot] of [recolored,restored,repeated].entries()){
+    const t=shot.transfers
+    assert(t.described===wire.described&&t.opened===wire.opened&&t.consumed===wire.consumed&&t.geometryRebuilds===wire.geometryRebuilds,'field change requested or rebuilt geometry')
+    assert(t.lastHash===wire.lastHash&&t.geometryHash===wire.geometryHash&&t.descriptor===wire.descriptor,'wire changed')
+    assert(t.recolorCount===wire.recolorCount+i+1,'missing in-place update')
+  }
+  assert(restored.transfers.displayHash===wire.displayHash&&repeated.transfers.displayHash===recolored.transfers.displayHash,'unstable recolor')
   choose('晶格相','流体 B')
   const b=await capture(1,'B','Ta')
   assert(b.hash!==recolored.hash,'phase did not change pixels')
   choose('晶格相','固体 S')
   const again=await capture(1,'S','Ta')
-  assert(again.transfers.lastHash===recolored.transfers.lastHash,'repeat mesh not stable')
+  assert(again.transfers.geometryHash===wire.geometryHash&&again.transfers.displayHash===recolored.transfers.displayHash,'local and wire scalars differ')
   for(const view of ['XY','XZ','YZ','复位']){click(view);assert(window.tm1Pixels!().occupied>50,'blank '+view)}
-  return {shell,shellProbe,slices,moved,sliceProbe,solid,meshProbe,recolored,b,again}
+  return {shell,shellProbe,slices,moved,sliceProbe,solid,meshProbe,recolored,recoloredProbe,restored,repeated,b,again}
 }
 export async function verify(){
   const cases:unknown[]=[],report:Record<string,unknown>={passed:false,cases}

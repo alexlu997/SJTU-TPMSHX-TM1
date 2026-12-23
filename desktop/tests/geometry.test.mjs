@@ -8,7 +8,8 @@ import {createServer} from 'vite'
 const root=fileURLToPath(new URL('../',import.meta.url))
 const server=await createServer({root,configFile:false,server:{middlewareMode:true,watch:null,hmr:false},optimizeDeps:{noDiscovery:true}})
 after(()=>server.close())
-const {gridMaterial,lattice,pick,planes}=await server.ssrLoadModule('/frontend/geometry.ts')
+const {gridMaterial,lattice,pick,planes,updateLatticeScalars}=await server.ssrLoadModule('/frontend/geometry.ts')
+const {trilinearSampleCellField}=await server.ssrLoadModule('/frontend/recolor.ts')
 const axes=[[0,.125,.5,1],[0,.25,1],[0,.75,1]].map(a=>new Float64Array(a))
 const f={axes,shape:[3,2,2],values:[Float64Array.from({length:12},(_,i)=>300+i)],limits:[300,311]}
 function probe(obj,x,y){
@@ -19,6 +20,29 @@ function probe(obj,x,y){
   assert.ok(hit)
   return pick(hit,f,'Ta')
 }
+
+test('nonuniform cell centers, interior, outer clamps and singleton axes',()=>{
+  const points=new Float32Array([.3125,.125,.875, .1875,.375,.625, -1,2,0, .75,.625,.375, .01,.25,.99])
+  assert.deepEqual(trilinearSampleCellField(f.values[0],axes,points),new Float32Array([305,303.5,302,310,301.5]))
+  const single=[axes[0],new Float64Array([0,1]),new Float64Array([0,1])]
+  assert.deepEqual(trilinearSampleCellField(new Float64Array([1,2,4]),single,points),new Float32Array([2,1.5,1,4,1]))
+})
+
+test('recolor updates the live probe and preserves geometry, material and wire scalars',()=>{
+  const positions=new Float32Array([0,0,.5,1,0,.5,0,1,.5]),scalars=trilinearSampleCellField(f.values[0],axes,positions)
+  const data={positions,normals:new Float32Array(9),indices:new Uint32Array([0,1,2]),descriptor:{field:'Ta'},scalars}
+  const obj=lattice(data,f),{geometry,material}=obj,attr=geometry.getAttribute('kelvin'),array=attr.array
+  const original=scalars.slice(),before=probe(obj,.25,.125).vertex.kelvin
+  assert.notEqual(array.buffer,scalars.buffer)
+  updateLatticeScalars(obj,data,{...f,values:[f.values[0],f.values[0].map(v=>v+10)]},1)
+  assert.equal(probe(obj,.25,.125).vertex.kelvin,before+10)
+  assert.deepEqual(scalars,original);assert.equal(data.descriptor.field,'Ta')
+  updateLatticeScalars(obj,data,f,0)
+  assert.equal(obj.geometry,geometry);assert.equal(obj.material,material)
+  assert.equal(geometry.getAttribute('kelvin'),attr);assert.equal(attr.array,array);assert.equal(attr.version,2)
+  assert.deepEqual(array,original);assert.equal(probe(obj,.25,.125).vertex.kelvin,before)
+  geometry.dispose();material.dispose()
+})
 
 test('shell picks half-open nonuniform cells, including the maximum corner',()=>{
   const material=gridMaterial(f,0),obj=new T.Mesh(planes(f),material)

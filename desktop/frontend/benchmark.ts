@@ -1,7 +1,8 @@
 import {invoke} from '@tauri-apps/api/core'
 import {call,fieldTimings as marks} from './bridge'
-import type {Field} from './data'
+import {phases,type Field} from './data'
 import {transfers} from './mesh'
+import {fieldCodes} from './recolor'
 
 const q=(s:string)=>document.querySelector<HTMLElement>(s)
 const now=()=>performance.now()
@@ -56,6 +57,20 @@ async function lattice(field:string){
   const count=transfers.consumed
   const ms=await latency(()=>click('TPMS 晶格'),()=>scene(1,field)&&transfers.consumed>count)
   return {ms,triangles:Number(q('[data-triangles]')?.dataset.triangles)}
+}
+async function recolor(detail:string){
+  const before={...transfers},intervals:number[]=[]
+  // Start and finish on Ta, with a separate cold switch to Ts.
+  for(let i=0;i<21;i++){
+    const index=2-i%3,code=fieldCodes[index]
+    intervals.push(await latency(()=>click(phases[index],'.tools'),()=>scene(1,code)&&transfers.displayField===code))
+  }
+  // Include any delayed mesh request in the counters, not in the timings.
+  await new Promise(resolve=>setTimeout(resolve,200))
+  const firstMs=intervals.shift()!,sorted=intervals.slice().sort((a,b)=>a-b)
+  return {detail,firstMs,intervals,medianMs:(sorted[9]+sorted[10])/2,p95Ms:sorted[18],maxMs:sorted[19],
+    described:transfers.described-before.described,opened:transfers.opened-before.opened,consumed:transfers.consumed-before.consumed,
+    rebuilds:transfers.geometryRebuilds-before.geometryRebuilds,recolors:transfers.recolorCount-before.recolorCount}
 }
 async function soak(){
   const rows=[]
@@ -113,20 +128,26 @@ export async function run(replay:()=>Promise<Field>){
         slider.dispatchEvent(new Event('input',{bubbles:true}))
       },()=>label.textContent!==before)
       report.mesh=await lattice('Ta')
-      report.meshReexportMs=await latency(()=>click('固体','.tools'),()=>scene(1,'Ts')&&!transfers.pending)
       report.meshSpans=await sample()
+      const switches:unknown[]=[];report.recolor=switches
       const rotations:unknown[]=[];report.latticeRotation=rotations
       for(const detail of ['低','中','高']){
         if(detail!=='低'){
           const count=transfers.consumed
-          click(detail,'[aria-label="精细度"]');await wait(()=>scene(1,'Ts')&&transfers.consumed>count,'精细度')
+          click(detail,'[aria-label="精细度"]');await wait(()=>scene(1,'Ta')&&transfers.consumed>count,'精细度')
+        }
+        if(monitor.mode==='scene'||monitor.mode==='diamond'){
+          const row=await recolor(detail);switches.push(row)
+          if(row.p95Ms>=300||row.described||row.opened||row.consumed||row.rebuilds||row.recolors!==21||transfers.pending||transfers.errors)
+            throw Error(detail+'精细度重着色未通过')
         }
         rotations.push({detail,...await rotate(),...await sample()})
       }
       if(monitor.mode==='scene'){
         const count=transfers.consumed
-        click('低','[aria-label="精细度"]');await wait(()=>scene(1,'Ts')&&transfers.consumed>count,'低精度')
-        click('简化外表面');await wait(()=>scene(0,'Ts'),'外表面');report.baseline=await sample()
+        click('低','[aria-label="精细度"]');await wait(()=>scene(1,'Ta')&&transfers.consumed>count,'低精度')
+        click('简化外表面');await wait(()=>scene(0,'Ta'),'外表面')
+        click('固体','.tools');await wait(()=>scene(0,'Ts'),'固体');report.baseline=await sample()
         report.soak=await soak();report.transfers={...transfers}
       }
     }

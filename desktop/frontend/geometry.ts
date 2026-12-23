@@ -1,6 +1,7 @@
 import * as T from 'three'
 import {cell, palette, type Field, type Probe} from './data'
 import type {SurfaceData} from './mesh'
+import {fieldCodes,trilinearSampleCellField} from './recolor'
 
 // Map the interpolated scalar to the shared sRGB palette, not the reverse.
 const ramp=`
@@ -20,7 +21,7 @@ export function lattice(data:SurfaceData,f?:Field){
   g.setAttribute('normal',new T.BufferAttribute(data.normals,3))
   g.setIndex(new T.BufferAttribute(data.indices,1))
   if(f&&data.scalars){
-    g.setAttribute('kelvin',new T.BufferAttribute(data.scalars,1))
+    g.setAttribute('kelvin',new T.BufferAttribute(data.scalars.slice(),1))
     const mat=new T.ShaderMaterial({uniforms:scale(f),
       vertexShader:`attribute float kelvin; varying float value;
         void main(){value=kelvin;gl_Position=projectionMatrix*modelViewMatrix*vec4(position,1.0);}`,
@@ -29,6 +30,13 @@ export function lattice(data:SurfaceData,f?:Field){
   }
   const color={A:0xe67b42,B:0x479fdb,S:0x6ab4aa}[data.descriptor.phase as 'A'|'B'|'S']
   return new T.Mesh(g,new T.MeshPhongMaterial({color,shininess:20,specular:0x373f40}))
+}
+
+export function updateLatticeScalars(obj:T.Mesh,data:SurfaceData,f:Field,fieldIndex:number){
+  const attr=obj.geometry.getAttribute('kelvin'),out=attr.array as Float32Array
+  if(fieldCodes[fieldIndex]===data.descriptor.field)out.set(data.scalars!)
+  else trilinearSampleCellField(f.values[fieldIndex],f.axes,data.positions,out)
+  attr.needsUpdate=true
 }
 
 // A single float texture holds the edge vectors and C-order cell values. A

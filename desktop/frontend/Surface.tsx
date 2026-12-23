@@ -1,8 +1,9 @@
 import {useLayoutEffect,useRef,useState} from 'react'
 import * as T from 'three'
 import {cell,center,type Probe} from './data'
-import {gridMaterial,lattice,pick,planes} from './geometry'
-import {fieldCodes,phaseCodes,useMesh,type Source} from './mesh'
+import {gridMaterial,lattice,pick,planes,updateLatticeScalars} from './geometry'
+import {digest,phaseCodes,testing,transfers,useMesh,type Source} from './mesh'
+import {fieldCodes} from './recolor'
 import {views,viewport} from './viewport'
 import {benchmark,fieldTimings} from './bridge'
 import './surface.css'
@@ -45,12 +46,13 @@ export default function Surface(props:Props){
     return ()=>v.slices()
   },[grid,f,mode,onPick])
   const planeMaterial=useRef<T.ShaderMaterial|null>(null)
-  const flat=mode!==1
+  const surface=useRef<{obj:T.Mesh;field?:string}>(undefined)
+  const planeField=mode===1?undefined:field
   useLayoutEffect(()=>{
-    if(!view.current||!flat||!f||failed)return
-    const m=gridMaterial(f,field);planeMaterial.current=m
+    if(!view.current||planeField===undefined||!f||failed)return
+    const m=gridMaterial(f,planeField);planeMaterial.current=m
     return ()=>{m.dispose();planeMaterial.current=null}
-  },[f,field,flat,failed])
+  },[f,planeField,failed])
   useLayoutEffect(()=>{
     const v=view.current
     if(!v||failed)return
@@ -58,14 +60,36 @@ export default function Surface(props:Props){
       f&&planeMaterial.current?new T.Mesh(planes(f,mode===2?cuts:undefined),planeMaterial.current):null
     setReady(!!obj)
     if(obj)v.group.add(obj)
-    v.render()
+    if(obj&&mode===1){
+      transfers.geometryRebuilds++
+      surface.current={obj,field:mesh!.descriptor.field}
+    }
+    if(!obj||mode!==1||!f)v.render()
     if(benchmark&&obj&&f&&mode===0&&fieldTimings.unpacked&&!fieldTimings.submitted)fieldTimings.submitted=performance.now()
     return ()=>{
       if(!obj)return
       v.group.remove(obj);obj.geometry.dispose()
-      if(mode===1)obj.material.dispose()
+      if(mode===1){surface.current=undefined;obj.material.dispose()}
     }
-  },[grid,mode,cuts,mesh,f,field,failed])
+  },[grid,mode,cuts,mesh,f,planeField,failed])
+  useLayoutEffect(()=>{
+    const current=surface.current,v=view.current
+    if(!current||!v||!mesh||!f||mode!==1||failed)return
+    const code=fieldCodes[field]
+    // The field can also change while the initial mesh is in flight.
+    if(current.field!==code){
+      updateLatticeScalars(current.obj,mesh,f,field)
+      current.field=code;transfers.recolorCount++
+    }
+    v.render()
+    transfers.displayField=code
+    let active=true
+    if(testing){
+      const kelvin=current.obj.geometry.getAttribute('kelvin')
+      void digest(kelvin.array.buffer as ArrayBuffer).then(hash=>{if(active)transfers.displayHash=hash})
+    }
+    return ()=>{active=false;transfers.displayHash='';transfers.displayField=''}
+  },[grid,mode,mesh,f,field,failed])
   function change(set:(i:number)=>void,i:number){onPick?.(null);set(i)}
   const status=error||(!d?'正在提取晶格…':!d.vertex_count?'此相为空，未生成网格':'')
   return <div className="scene" data-mode={mode} data-ready={ready&&!failed} data-phase={phaseCodes[phase]} data-field={field===undefined?'':fieldCodes[field]}>
