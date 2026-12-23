@@ -31,8 +31,8 @@ function checkLeaders(hasLegend:boolean,view='等轴'){
     const b=el.getBoundingClientRect()
     return [b.left-origin.left,b.top-origin.top,b.right-origin.left,b.bottom-origin.top]
   }
-  const obstacles=Array.from(document.querySelectorAll('.scene-frame .gizmo,.scene-frame .scale'),bounds)
-  assert(obstacles.length===(hasLegend?2:1),'missing scene overlay')
+  const obstacles=Array.from(document.querySelectorAll('.scene-frame .gizmo,.scene-frame .scale,.clip-controls'),bounds)
+  assert(obstacles.length===1+Number(hasLegend)+Number(!!q('.scene[data-mode="2"]')),'missing scene overlay')
   const tags=[...svg.querySelectorAll('g[data-port]:not([hidden])')]
   assert(tags.length===4,'missing port: '+view)
   const labels=tags.map(tag=>bounds(tag.querySelector('text')!))
@@ -56,14 +56,14 @@ function checkLeaders(hasLegend:boolean,view='等轴'){
 }
 async function capture(mode:number,phase='S',field=''){
   await wait(()=>window.tm1Pixels&&q(`.scene[data-ready=true][data-mode="${mode}"][data-phase="${phase}"][data-field="${field}"]`),'3D '+mode+phase+field)
-  if(mode===1&&field)await wait(()=>transfers.displayField===field&&transfers.displayHash.length===64,'display hash')
+  if(mode!==0&&field)await wait(()=>transfers.displayField===field&&transfers.displayHash.length===64,'display hash')
   click('等轴')
   const shot=window.tm1Pixels!()
   assert(shot.occupied>100,'blank 3D view')
-  assert(shot.geometries===2&&shot.textures===(mode===1?Number(!!field):2),`GPU resources not retired: ${shot.geometries}/${shot.textures}`)
+  assert(shot.geometries===3&&shot.textures===(mode===0?2:Number(!!field)),`GPU resources not retired: ${shot.geometries}/${shot.textures}`)
   const t=shot.transfers
   assert(!t.pending&&!t.errors&&t.opened===t.discarded+t.consumed,'unreleased mesh')
-  if(mode===1){
+  if(mode!==0){
     assert(t.descriptor?.phase===phase&&t.geometryHash.length===64,'missing mesh provenance')
     assert(q('.scene')?.getAttribute('data-topology')===t.descriptor?.topology&&
       Number(q('.scene')?.getAttribute('data-triangles'))===t.descriptor?.triangle_count,'wrong scene metadata')
@@ -71,11 +71,14 @@ async function capture(mode:number,phase='S',field=''){
   checkLeaders(!!field)
   return shot
 }
-async function probe3D(shot:{x:number;y:number},lattice=false){
+function clickRay(shot:{x:number;y:number}){
   const canvas=q('.surface canvas')!,box=canvas.getBoundingClientRect()
   const clientX=box.left+shot.x*box.width,clientY=box.top+shot.y*box.height
   assert(document.elementFromPoint(clientX,clientY)===canvas,'obscured 3D pick')
   canvas.dispatchEvent(new MouseEvent('click',{bubbles:true,clientX,clientY}))
+}
+async function probe3D(shot:{x:number;y:number},lattice=false){
+  clickRay(shot)
   await wait(()=>q('[data-probe]'),'3D pick')
   const p=JSON.parse(q('[data-probe]')!.getAttribute('data-probe')!)
   const f=(window as unknown as {tm1Field:Field}).tm1Field
@@ -113,16 +116,53 @@ async function setShared(shared:boolean){
   button.dispatchEvent(new KeyboardEvent('keydown',{key:'Escape',bubbles:true}))
   await wait(()=>!q('.palette [role=dialog]')&&document.activeElement===trigger,'dismiss palette')
 }
+async function checkClip(solid:Awaited<ReturnType<typeof capture>>,frontY:number){
+  choose('三维模式','晶格剖切')
+  await wait(()=>q('.clip-controls input'),'clip controls')
+  const slider=q('.clip-controls input') as HTMLInputElement
+  async function move(value:number){
+    edit(slider,String(value));await new Promise(requestAnimationFrame)
+    assert(!q('[data-probe]'),'stale clipped probe')
+  }
+  async function axis(name:string){
+    choose('剖切方向',name);await new Promise(requestAnimationFrame)
+    assert(!q('[data-probe]'),'stale axis probe')
+  }
+  assert(text('.clip-controls [aria-pressed=true]')==='Y'&&slider.valueAsNumber===.5,'wrong default cut')
+  const cuts=[]
+  for(const name of ['Y','X','Z']){
+    await axis(name)
+    const half=await capture(2,'S','Ts')
+    await move(.7)
+    const moved=await capture(2,'S','Ts')
+    await move(.5)
+    const restored=await capture(2,'S','Ts')
+    assert(half.hash!==solid.hash&&half.hash!==moved.hash&&half.hash===restored.hash,'unstable cut: '+name)
+    cuts.push({name,half,moved,restored})
+  }
+  // Cut just beyond the visible entrance and repeat the same ray through the wall.
+  await axis('Y')
+  const span=current().tm1Field.grid.domain_m[1]
+  await move((Math.floor(frontY/span*10000)+1)/10000)
+  const threshold=Math.fround(slider.valueAsNumber*span),back=await probe3D(solid,true)
+  assert(frontY<threshold&&back.world[1]>=threshold,'pick crossed the clipping plane')
+  await axis('X');await move(.08)
+  const tip=await capture(2,'S','Ts')
+  const tipProbe=await probe3D(tip,true)
+  clickRay(solid);await new Promise(requestAnimationFrame)
+  assert(!q('[data-probe]'),'fully clipped ray still picked a wall')
+  choose('三维模式','TPMS 晶格')
+  const full=await capture(1,'S','Ts')
+  assert(full.hash===solid.hash,'clip did not restore the lattice')
+  for(const k of ['described','opened','consumed','geometryRebuilds','recolorCount','geometryHash','displayHash','descriptor'] as const)
+    assert(full.transfers[k]===solid.transfers[k],'clip changed mesh: '+k)
+  return {cuts,threshold,back,tipProbe,full}
+}
 async function checkScene(){
   const shell=await capture(0,'S','Ts'),shellProbe=await probe3D(shell)
-  choose('三维模式','正交切片')
-  const slices=await capture(2,'S','Ts')
-  assert(slices.hash!==shell.hash,'identical slices and shell')
-  for(const key of ['x','y','z'])edit(q(`[aria-label="${key} 切面"]`) as HTMLInputElement,'0')
-  await wait(()=>window.tm1Pixels!().hash!==slices.hash,'slice movement')
-  const moved=await capture(2,'S','Ts'),sliceProbe=await probe3D(moved)
   choose('三维模式','TPMS 晶格')
   const solid=await capture(1,'S','Ts'),meshProbe=await probe3D(solid,true)
+  const clip=await checkClip(solid,meshProbe.world[1])
   const palette=q('.palette > button[aria-haspopup=dialog]') as HTMLButtonElement
   assert(palette.dataset.colormap==='Turbo','wrong default palette')
   async function changeScale(value:ColorMap|'all'|'field'){
@@ -148,7 +188,7 @@ async function checkScene(){
   await changeScale('field')
   await changeScale(defaultMap)
   assert(await changeScale('all')===solid.hash,'unstable scale restore')
-  assert(solid.hash!==shell.hash&&solid.hash!==slices.hash,'identical mesh and shell or slices')
+  assert(solid.hash!==shell.hash,'identical mesh and shell')
   click('流体 A')
   const recolored=await capture(1,'S','Ta'),recoloredProbe=await probe3D(recolored,true)
   assert(solid.hash!==recolored.hash,'field did not change pixels')
@@ -188,7 +228,7 @@ async function checkScene(){
     checkAxis(view,reverse,view)
   }
   click('复位');assert(window.tm1Pixels!().occupied>50,'blank reset');checkLeaders(true,'复位')
-  return {shell,shellProbe,slices,moved,sliceProbe,solid,meshProbe,recolored,recoloredProbe,restored,repeated,b,again}
+  return {shell,shellProbe,clip,solid,meshProbe,recolored,recoloredProbe,restored,repeated,b,again}
 }
 type Wire = Report & {sha256:string}
 const current = () => window as unknown as {tm1Check:Wire;tm1Field:Field}

@@ -37,7 +37,7 @@
   inset: 0;
   touch-action: none;
 }
-.scene-tools, .cuts {
+.scene-tools, .clip-controls {
   display: flex;
   align-items: center;
   gap: var(--space-sm);
@@ -49,23 +49,25 @@
   font-size: 12px;
   color: var(--text-muted);
 }
-.scene-tools .seg button {
+.scene-tools .seg button, .clip-controls .seg button {
   height: 25px;
   min-width: 30px;
   padding: 0 var(--space-sm);
 }
-.cuts, .cuts label {
-  flex: 1;
-  min-width: 0;
+.clip-controls {
+  position: absolute;
+  top: 10px;
+  left: 50%;
+  transform: translateX(-50%);
+  background: #fffffff2;
+  border: 1px solid var(--border-panel);
+  box-shadow: var(--shadow-panel);
+  border-radius: 8px;
+  padding: 3px 10px 3px 3px;
+  font-size: 12px;
 }
-.cuts input {
-  display: block;
-  accent-color: var(--accent-main);
-  width: 95%;
-  margin: 0;
-}
-.slice-help {display: none;}
-.field-body:has(.scene[data-mode="2"]) + .hint .slice-help {display: inline;}
+.clip-controls input {accent-color: var(--accent-main); width: clamp(90px, 22cqw, 190px); margin: 0;}
+.clip-controls output {width: 82px; font: 12px var(--font-mono); text-align: right;}
 .scene-status {
   text-align: center;
   font-size: 12px;
@@ -151,12 +153,12 @@
     min-width: 24px;
     font-size: 11px;
   }
-  .cuts label span {display: none;}
   .scene-tools {font-size: 11px;}
 }
 @container (max-width: 590px) {
   .scene-tools .seg button {padding: 0 2px; min-width: 20px;}
   .scene-tools .seg {padding: 2px;}
-  .cuts {gap: 2px;}
+  .clip-controls {gap: 5px;}
+  .clip-controls .seg button {min-width: 23px; padding: 0 4px;}
   .port-switch {gap: 0;}
 }

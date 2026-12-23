@@ -5,6 +5,7 @@ import {testing,transfers} from './mesh'
 import {benchmark} from './bridge'
 import {observeSize,relative} from './dpi'
 import {gizmo,guides,portLeaders,type AxisView} from './guides'
+import {contactShadow,visibleHit} from './geometry'
 
 let renderer:T.WebGLRenderer|undefined
 function sharedRenderer(){
@@ -42,17 +43,17 @@ function pixels(r:T.WebGLRenderer){
 declare global {interface Window {tm1Rotate?:()=>number;tm1Pixels?:()=>ReturnType<typeof pixels>;tm1GPU?:()=>{geometries:number;textures:number}}}
 
 export function viewport(target:HTMLDivElement,grid:Preview,onHit:(hit?:T.Intersection)=>void,onLost:()=>void){
-  let moveSlice:((axis:number,position:number)=>void)|undefined
   const r=sharedRenderer()
   if(!r||r.getContext().isContextLost())return
   const canvas=r.domElement
   target.prepend(canvas)
   const scene=new T.Scene(),root=new T.Group(),data=new T.Group(),camera=new T.OrthographicCamera()
   const diag=Math.hypot(...grid.domain_m),helpers=guides(grid)
+  const clip=new T.Vector4(0,0,0,1),shadow=contactShadow(grid.domain_m,clip)
   const axes=gizmo(target.parentElement!.querySelector<HTMLElement>('.gizmo-dial')!,orient)
   root.position.fromArray(grid.domain_m).multiplyScalar(-.5)
   const labels=portLeaders(helpers,root.position)
-  root.add(data,helpers.lines);scene.add(root,camera);target.append(labels.svg)
+  root.add(data,helpers.lines,shadow);scene.add(root,camera);target.append(labels.svg)
   camera.up.set(0,0,1);camera.near=.01*diag;camera.far=6*diag
   const controls=new OrbitControls(camera,canvas)
   controls.enablePan=false;controls.minZoom=.4;controls.maxZoom=8
@@ -64,10 +65,9 @@ export function viewport(target:HTMLDivElement,grid:Preview,onHit:(hit?:T.Inters
     return [(v.x+1)*w/2,(1-v.y)*h/2]
   }
   // Cache the floating controls in canvas CSS pixels, outside the rotation loop.
-  const overlays=Array.from(target.parentElement!.querySelectorAll('.gizmo, .scale'))
-  const scaleIndex=overlays.findIndex(el=>el.classList.contains('scale'))
   let reserved:number[][]=[]
   function render(){
+    shadow.visible=data.children.length>0
     r!.render(scene,camera)
     axes.draw(camera)
     labels.draw(showPorts,camera,project,w,h,reserved)
@@ -78,16 +78,21 @@ export function viewport(target:HTMLDivElement,grid:Preview,onHit:(hit?:T.Inters
     camera.position.fromArray(directions[view]).normalize().multiplyScalar(3*diag)
     camera.zoom=1;camera.updateProjectionMatrix();controls.update();render()
   }
-  function resize(){
-    w=target.clientWidth;h=target.clientHeight
-    if(!w||!h)return
+  function measure(){
     const rect=target.getBoundingClientRect()
+    const overlays=Array.from(target.parentElement!.querySelectorAll('.gizmo, .scale, .clip-controls'))
+    const scaleIndex=overlays.findIndex(el=>el.classList.contains('scale'))
     reserved=overlays.map(el=>{
       const b=el.getBoundingClientRect()
       return [b.left-rect.left-5,b.top-rect.top-5,b.right-rect.left+5,b.bottom-rect.top+5]
     })
     // Keep the entire bounding sphere clear of the legend at the preset zoom.
-    const clearance=scaleIndex<0?w/2:reserved[scaleIndex][0]-w/2-10
+    return scaleIndex<0?w/2:reserved[scaleIndex][0]-w/2-10
+  }
+  function resize(){
+    w=target.clientWidth;h=target.clientHeight
+    if(!w||!h)return
+    const clearance=measure()
     const radius=diag*Math.max(.64,.64*h/w,h/(4*clearance))
     camera.left=-radius*w/h;camera.right=radius*w/h;camera.top=radius;camera.bottom=-radius
     const dpr=Math.min(devicePixelRatio,2)
@@ -99,25 +104,10 @@ export function viewport(target:HTMLDivElement,grid:Preview,onHit:(hit?:T.Inters
     const rect=canvas.getBoundingClientRect(),ray=new T.Raycaster()
     const [u,v]=relative(e,rect)
     ray.setFromCamera(new T.Vector2(2*u-1,2*v-1),camera)
-    return ray.intersectObjects(data.children,false)[0]
+    return visibleHit(ray.intersectObjects<T.Mesh<T.BufferGeometry,T.ShaderMaterial>>(data.children,false))
   }
-  let down:number[]|undefined,drag:((e:PointerEvent)=>void)|undefined
-  function start(e:PointerEvent){
-    down=[e.clientX,e.clientY]
-    if(!moveSlice||!e.shiftKey||e.button!==0)return
-    const hit=intersect(e)
-    if(hit?.faceIndex==null)return
-    const axis=Math.floor(hit.faceIndex/2),span=grid.domain_m[axis]
-    const offset=new T.Vector3().setComponent(axis,span)
-    const [x,y]=project(hit.point),[u,v]=project(hit.point.clone().add(offset))
-    const dx=u-x,dy=v-y,scale=dx*dx+dy*dy
-    if(scale<4)return
-    const origin=data.worldToLocal(hit.point.clone()).getComponent(axis)
-    e.stopImmediatePropagation();canvas.setPointerCapture(e.pointerId)
-    drag=next=>moveSlice?.(axis,origin+span*((next.clientX-e.clientX)*dx+(next.clientY-e.clientY)*dy)/scale)
-  }
-  function move(e:PointerEvent){drag?.(e)}
-  function stop(){drag=undefined}
+  let down:number[]|undefined
+  function start(e:PointerEvent){down=[e.clientX,e.clientY]}
   function click(e:MouseEvent){
     const start=down;down=undefined
     if(start&&Math.hypot(start[0]-e.clientX,start[1]-e.clientY)>4)return
@@ -125,12 +115,11 @@ export function viewport(target:HTMLDivElement,grid:Preview,onHit:(hit?:T.Inters
   }
   controls.addEventListener('change',render)
   canvas.addEventListener('pointerdown',start,true);canvas.addEventListener('click',click)
-  canvas.addEventListener('pointermove',move);canvas.addEventListener('lostpointercapture',stop)
   canvas.addEventListener('webglcontextlost',onLost)
   orient('reset');resize()
   if(testing)window.tm1Pixels=()=>{
     // Select a probe pixel on the data alone, never on a guide.
-    helpers.lines.visible=false
+    helpers.lines.visible=shadow.visible=false
     try{r.render(scene,camera);return pixels(r)}finally{helpers.lines.visible=true;render()}
   }
   if(testing||benchmark)window.tm1GPU=()=>({...r.info.memory})
@@ -140,13 +129,13 @@ export function viewport(target:HTMLDivElement,grid:Preview,onHit:(hit?:T.Inters
     if(r.info.render.frame!==before+1||!r.info.render.triangles)throw Error('相机旋转未触发有效绘制')
     return r.info.render.triangles
   }
-  return {data,render,orient,guides(show:boolean,planes?:T.BufferGeometry){showPorts=show;helpers.update(show,planes)},
-    slices(fn?:typeof moveSlice){moveSlice=fn;if(!fn)stop()},mark(p?:number[]){point=p?new T.Vector3().fromArray(p).add(root.position):undefined;render()},
+  return {data,clip,render,orient,measure,guides(show:boolean){showPorts=show;helpers.update(show)},
+    mark(p?:number[]){point=p?new T.Vector3().fromArray(p).add(root.position):undefined;render()},
     dispose(){
       delete window.tm1Pixels
       delete window.tm1Rotate;unobserve();controls.removeEventListener('change',render);controls.dispose()
       canvas.removeEventListener('pointerdown',start,true);canvas.removeEventListener('click',click)
-      canvas.removeEventListener('pointermove',move);canvas.removeEventListener('lostpointercapture',stop)
+      shadow.geometry.dispose();shadow.material.dispose()
       canvas.removeEventListener('webglcontextlost',onLost)
       labels.svg.remove()
       axes.dispose();helpers.dispose();marker.remove();canvas.remove();scene.clear();data.clear();r.renderLists.dispose()

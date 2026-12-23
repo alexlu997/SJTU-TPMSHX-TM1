@@ -25,50 +25,94 @@ export function setScale(mat:T.ShaderMaterial,map:ColorMap,limits:Limits){
   if(lut.image.data!==tables[map].bytes){lut.image.data=tables[map].bytes;lut.needsUpdate=true}
 }
 
-// Light in linear RGB. Scale all channels together to preserve chromaticity.
+// Shade the display color in linear RGB, never the temperature attribute.
 const studio=`
-varying vec3 vNormal;
-vec3 studio(vec3 base,float lighting){
-  if(lighting==0.0)return base;
+uniform vec3 domain;
+uniform vec4 uClip;
+varying vec3 vNormal,vPos;
+vec3 studio(vec3 base){
   vec3 N=normalize(vNormal)*(gl_FrontFacing?1.0:-1.0);
-  vec3 V=vec3(0.,0.,1.),key=normalize(vec3(-.45,.65,1.)),fill=normalize(vec3(.75,-.4,.5));
-  float face=max(dot(N,V),0.0);
-  float gain=.35+.03*N.y+.65*max(dot(N,key),0.)+.12*max(dot(N,fill),0.)+.05*face;
-  gain+=.04*pow(1.-face,3.)+.1*pow(max(dot(N,normalize(key+V)),0.),24.);
-  if(lighting<1.)gain=clamp(.6+.4*(gain-.32)/.8,.6,1.);
-  return base*min(gain,1./max(.001,max(base.r,max(base.g,base.b))));
+  vec3 L=normalize(vec3(-.45,.65,1.)),viewDir=vec3(0.,0.,-1.);
+  vec3 edge=min(vPos,domain-vPos);
+  float depth=min(edge.x,min(edge.y,edge.z))/min(domain.x,min(domain.y,domain.z));
+  float ambient=mix(1.,.60,smoothstep(0.,.45,depth));
+  float specular=.18*pow(max(dot(reflect(viewDir,N),L),0.),28.);
+  vec3 sky=vec3(.032,.036,.045)*(.4*N.z+.6);
+  base=mix(base,vec3(dot(base,vec3(.2126,.7152,.0722))),.06);
+  return ambient*(base*(.45+.65*max(dot(N,L),0.))+sky+specular);
 }`
 const output=`
   #include <colorspace_fragment>
 }`
-function studioMaterial(source:Field|number){
+function studioMaterial(source:Field|number,domain:number[],clip:T.Vector4){
   const scalar=typeof source==='object'
-  const mat=new T.ShaderMaterial({toneMapped:false,
-    uniforms:scalar?scale(source):{phaseColor:{value:new T.Color(source)}},
-    vertexShader:`varying vec3 vNormal;
-      ${scalar?'attribute float kelvin; varying float value;':'uniform vec3 phaseColor; varying vec3 tint;'}
+  const mat=new T.ShaderMaterial({toneMapped:false,side:T.DoubleSide,
+    uniforms:{domain:{value:new T.Vector3().fromArray(domain)},uClip:{value:clip},
+      ...(scalar?scale(source):{phaseColor:{value:new T.Color(source)}})},
+    vertexShader:`varying vec3 vNormal,vPos;
+      ${scalar?'attribute float kelvin; varying float value;':''}
       void main(){
-        ${scalar?'value=kelvin;':'tint=phaseColor;'}
-        vNormal=normalMatrix*normal;
+        ${scalar?'value=kelvin;':''}
+        vPos=position;vNormal=normalMatrix*normal;
         gl_Position=projectionMatrix*modelViewMatrix*vec4(position,1.0);
       }`,
-    fragmentShader:studio+(scalar?ramp+'varying float value;':'varying vec3 tint;')+`
-      void main(){gl_FragColor=vec4(studio(${scalar?'temperature(value)':'tint'},1.),1.);`+output})
+    fragmentShader:studio+(scalar?ramp+'varying float value;':'uniform vec3 phaseColor;')+`
+      void main(){
+        if(dot(vPos,uClip.xyz)+uClip.w<0.)discard;
+        gl_FragColor=vec4(studio(${scalar?'temperature(value)':'phaseColor'}),1.);`+output})
   if(scalar)mat.addEventListener('dispose',()=>mat.uniforms.lut.value.dispose())
   return mat
 }
 
-export function lattice(data:SurfaceData,f?:Field){
+// Fit the ellipse to the retained XY footprint with the same plane as the lattice.
+export function contactShadow([x,y,z]:number[],clip:T.Vector4){
+  const plane=new T.PlaneGeometry(1.55*x,1.85*y)
+  const material=new T.ShaderMaterial({transparent:true,depthWrite:false,toneMapped:false,
+    uniforms:{span:{value:new T.Vector2(x,y)},uClip:{value:clip}},
+    vertexShader:`uniform vec2 span;uniform vec4 uClip;varying vec2 offset;
+    void main(){
+      vec2 size=vec2(1.);
+      if(uClip.x<0.)size.x=uClip.w/span.x;
+      if(uClip.y>0.)size.y=1.+uClip.w/span.y;
+      vec2 center=(size-1.)*span*vec2(.5,-.5);
+      offset=2.*uv-1.;
+      gl_Position=projectionMatrix*modelViewMatrix*vec4(position.xy*size+center,0.,1.);
+    }`,
+    fragmentShader:`varying vec2 offset;void main(){
+      float fade=1.-smoothstep(.02,1.,dot(offset,offset));
+      gl_FragColor=vec4(.025,.044,.075,.18*fade*fade);`+output})
+  const shadow=new T.Mesh(plane,material)
+  shadow.position.set(x/2,y/2,-.12*z)
+  return shadow
+}
+
+// Peel from the sides that face the default camera (+X, -Y, +Z).
+export function setClip(plane:T.Vector4,axis:number,d:number){
+  const sign=axis===1?1:-1
+  plane.set(0,0,0,axis<0?1:Math.fround(-sign*d))
+  if(axis>=0)plane.setComponent(axis,sign)
+}
+
+export function visibleHit(hits:T.Intersection<T.Mesh<T.BufferGeometry,T.ShaderMaterial>>[]){
+  return hits.find(({object,point})=>{
+    const clip:T.Vector4|undefined=object.material.uniforms.uClip?.value
+    if(!clip)return true
+    const p=object.worldToLocal(point.clone())
+    return Math.fround(p.x*clip.x+p.y*clip.y+p.z*clip.z)+clip.w>=0
+  })
+}
+
+export function lattice(data:SurfaceData,clip:T.Vector4,f?:Field){
   const g=new T.BufferGeometry()
   g.setAttribute('position',new T.BufferAttribute(data.positions,3))
   g.setAttribute('normal',new T.BufferAttribute(data.normals,3))
   g.setIndex(new T.BufferAttribute(data.indices,1))
   if(f&&data.scalars){
     g.setAttribute('kelvin',new T.BufferAttribute(data.scalars.slice(),1))
-    return new T.Mesh(g,studioMaterial(f))
+    return new T.Mesh(g,studioMaterial(f,data.descriptor.domain_m,clip))
   }
   const color={A:0xe67b42,B:0x479fdb,S:0x6b8db8}[data.descriptor.phase as 'A'|'B'|'S']
-  return new T.Mesh(g,studioMaterial(color))
+  return new T.Mesh(g,studioMaterial(color,data.descriptor.domain_m,clip))
 }
 
 export function updateLatticeScalars(obj:T.Mesh,data:SurfaceData,f:Field,fieldIndex:number){
@@ -78,8 +122,7 @@ export function updateLatticeScalars(obj:T.Mesh,data:SurfaceData,f:Field,fieldIn
   attr.needsUpdate=true
 }
 
-// A single float texture holds the edge vectors and C-order cell values. A
-// slice move changes only three quads, even on a highly elongated grid.
+// A single float texture holds the edge vectors and C-order cell values.
 export function gridMaterial(f:Field,field:number){
   const [x,y,z]=f.axes,values=f.values[field],start=x.length+y.length+z.length
   const width=2048,height=Math.ceil((start+values.length)/width)
@@ -87,10 +130,9 @@ export function gridMaterial(f:Field,field:number){
   a.set(x);a.set(y,x.length);a.set(z,x.length+y.length);a.set(values,start)
   const tex=new T.DataTexture(a,width,height,T.RedFormat,T.FloatType)
   tex.needsUpdate=true
-  const mat=new T.ShaderMaterial({side:T.DoubleSide,toneMapped:false,uniforms:{...scale(f),uLighting:{value:.5},cells:{value:tex},shape:{value:new T.Vector3(...f.shape)}},
-    vertexShader:`varying vec3 point,vNormal; void main(){point=position;vNormal=normalMatrix*normal;gl_Position=projectionMatrix*modelViewMatrix*vec4(position,1.0);}`,
-    fragmentShader:studio+ramp+`
-      uniform float uLighting;
+  const mat=new T.ShaderMaterial({side:T.DoubleSide,toneMapped:false,uniforms:{...scale(f),cells:{value:tex},shape:{value:new T.Vector3(...f.shape)}},
+    vertexShader:`varying vec3 point; void main(){point=position;gl_Position=projectionMatrix*modelViewMatrix*vec4(position,1.0);}`,
+    fragmentShader:ramp+`
       varying vec3 point;
       uniform highp sampler2D cells;
       uniform ivec3 shape;
@@ -104,15 +146,14 @@ export function gridMaterial(f:Field,field:number){
         int sy=shape.x+1,sz=sy+shape.y+1;
         int i=locate(point.x,0,shape.x),j=locate(point.y,sy,shape.y),k=locate(point.z,sz,shape.z);
         vec3 base=temperature(atIndex(sz+shape.z+1+(i*shape.y+j)*shape.z+k));
-        gl_FragColor=vec4(studio(base,uLighting),1.);`+output})
+        gl_FragColor=vec4(base,1.);`+output})
   mat.addEventListener('dispose',()=>{tex.dispose();mat.uniforms.lut.value.dispose()})
   return mat
 }
-export function planes(f:Field,cuts?:number[]){
+export function planes(f:Field){
   const xyz:number[]=[],normals:number[]=[]
   for(let d=0;d<3;d++){
-    const axis=f.axes[d],k=cuts?.[d]
-    const values=k===undefined?[0,axis[axis.length-1]]:[(axis[k]+axis[k+1])/2]
+    const axis=f.axes[d],values=[0,axis[axis.length-1]]
     const u=(d+1)%3,v=(d+2)%3,p=[0,0,0]
     for(const value of values){
       p[d]=value

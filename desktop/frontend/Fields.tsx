@@ -158,6 +158,6 @@ export function Fields({f,probe,onPick}:{f:Field;probe:Probe|null;onPick:(p:Prob
         {(!independent||n===1)&&<Scale {...colors} limits={limits}/>}
       </div>}
     </div>
-    <div className="hint"><Crosshair/>{surface?(probe?.world?<><span>单元 ({probe.join(', ')}) · {probe.world.map(v=>+(1000*v).toFixed(4)).join('，')} mm</span><button onClick={()=>onPick(null)}>清除</button></>:<>拖动旋转 · 滚轮缩放 · 点击读取三相单元原值<span className="slice-help"> · 按住 Shift 拖动切面</span></>):probe?<>原始单元（从 0 起）　{probe.slice(0,f.shape.length).join('，')}　{phases.map((s,i)=>s+' '+f.values[i][idx(f,probe)].toFixed(2)+' K').join('　')}<button onClick={()=>onPick(null)}>清除</button></>:smooth?'单元中心双线性插值 · 边界保持最近中心值 · 点击对照原值':'橙色条：A 侧端口 · 蓝色条：B 侧端口 · 点击读取原始单元温度'}</div>
+    <div className="hint"><Crosshair/>{surface?(probe?.world?<><span>单元 ({probe.join(', ')}) · {probe.world.map(v=>+(1000*v).toFixed(4)).join('，')} mm</span><button onClick={()=>onPick(null)}>清除</button></>:<>拖动旋转 · 滚轮缩放 · 点击读取三相单元原值</>):probe?<>原始单元（从 0 起）　{probe.slice(0,f.shape.length).join('，')}　{phases.map((s,i)=>s+' '+f.values[i][idx(f,probe)].toFixed(2)+' K').join('　')}<button onClick={()=>onPick(null)}>清除</button></>:smooth?'单元中心双线性插值 · 边界保持最近中心值 · 点击对照原值':'橙色条：A 侧端口 · 蓝色条：B 侧端口 · 点击读取原始单元温度'}</div>
   </>
 }

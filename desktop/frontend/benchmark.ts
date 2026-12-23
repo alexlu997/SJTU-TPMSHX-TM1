@@ -81,7 +81,7 @@ async function soak(){
     await lattice(code)
     click(i%2?'流体 A':'流体 B','[aria-label="晶格相"]')
     await wait(()=>scene(1,code)?.dataset.phase===phase&&!transfers.pending,'晶格相')
-    click('正交切片');await wait(()=>scene(2,code),'切片')
+    click('晶格剖切');await wait(()=>scene(2,code)&&q('.clip-controls'),'剖切')
     click('切片');await wait(()=>q('.plot canvas'),'卸载');await frame()
     const memory=window.tm1GPU!()
     rows.push({round:i+1,memory,...await sample()})
@@ -121,14 +121,18 @@ export async function run(replay:()=>Promise<Field>){
       const canvas=q('.surface canvas')!,rect=canvas.getBoundingClientRect()
       report.probeMs=await latency(()=>canvas.dispatchEvent(new MouseEvent('click',{bubbles:true,clientX:rect.left+.47*rect.width,clientY:rect.top+.53*rect.height})),()=>q('.hint button'))
       report.cachedFieldMs=await latency(()=>click('流体 A','.tools'),()=>scene(0,'Ta'))
-      click('正交切片');await wait(()=>scene(2,'Ta'),'切面')
-      const slider=q('[aria-label="z 切面"]') as HTMLInputElement,label=slider.parentElement!,before=label.textContent
-      report.sliceMs=await latency(()=>{
-        Object.getOwnPropertyDescriptor(HTMLInputElement.prototype,'value')!.set!.call(slider,'0')
-        slider.dispatchEvent(new Event('input',{bubbles:true}))
-      },()=>label.textContent!==before)
       report.mesh=await lattice('Ta')
       report.meshSpans=await sample()
+      const baseline={...transfers}
+      click('晶格剖切');await wait(()=>scene(2,'Ta')&&q('.clip-controls'),'剖切')
+      const slider=q('.clip-controls input') as HTMLInputElement,label=q('.clip-controls output')!,before=label.textContent
+      report.clipMs=await latency(()=>{
+        Object.getOwnPropertyDescriptor(HTMLInputElement.prototype,'value')!.set!.call(slider,'.75')
+        slider.dispatchEvent(new Event('input',{bubbles:true}))
+      },()=>label.textContent!==before)
+      click('TPMS 晶格');await wait(()=>scene(1,'Ta'),'恢复晶格')
+      for(const k of ['described','opened','consumed','geometryRebuilds','recolorCount'] as const)
+        if(transfers[k]!==baseline[k])throw Error('剖切改变晶格：'+k)
       const switches:unknown[]=[];report.recolor=switches
       const rotations:unknown[]=[];report.latticeRotation=rotations
       for(const detail of ['低','中','高']){
