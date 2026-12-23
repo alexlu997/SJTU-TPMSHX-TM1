@@ -107,3 +107,21 @@ src/tm1/skills-lock.json
 /build/
 # Keep local outputs and session files from older source checkouts private.
 /sjtu_tpmshx/
+
+# Desktop dependencies, local builds and runtime output
+/desktop/node_modules/
+/desktop/dist/
+/desktop/src-tauri/target/
+/desktop/src-tauri/icons/
+/desktop/src-tauri/gen/
+/desktop/tools/
+/desktop/stage*/
+/desktop/sandbox/
+/desktop/tmp/
+/desktop/reports/
+/desktop/webview/
+/desktop/runs/
+/desktop/exchange/
+/desktop/self-check.json
+/desktop/benchmark-*.json
+/desktop/*.exe

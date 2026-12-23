@@ -1,0 +1,337 @@
+"""Inject faults only into an isolated installation and new test-owned runs."""
+from contextlib import contextmanager
+import json
+from pathlib import Path
+import struct
+import subprocess
+from time import monotonic
+from uuid import uuid4
+
+from installed_checks import (HERE, REPORTS, children, clean_env, install, kill_worker, post, processes,
+                              sha, wait, window)
+
+
+class Desktop:
+    def __init__(self, dest):
+        self.dest = dest
+        self.probe = None
+        self.proc = None
+        self.pids = set()
+
+    def start(self):
+        portfile = self.dest / 'webview/EBWebView/DevToolsActivePort'
+        previous = portfile.stat().st_mtime_ns if portfile.exists() else -1
+        env = {**clean_env(), 'WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS': '--remote-debugging-port=0'}
+        self.proc = subprocess.Popen([self.dest / 'TM1.exe'], cwd=self.dest, env=env)
+        self.pids.add(self.proc.pid)
+        self.run = wait(lambda: next((self.dest / 'runs').glob('*-' + str(self.proc.pid)), None))
+        wait(lambda: portfile.exists() and portfile.stat().st_mtime_ns != previous and portfile.stat().st_size > 0)
+        port = portfile.read_text().splitlines()[0]
+        wait(lambda: list((self.dest / 'exchange').glob('*/session.lock')) and children(self.proc.pid))
+        self.probe = subprocess.Popen(['node', str(HERE / 'probe_webview.mjs'), port], cwd=HERE,
+                                      stdin=subprocess.PIPE, stdout=subprocess.PIPE, text=True, encoding='utf8')
+        print('Test page:', self.probe.stdout.readline(), flush=True)
+        self.js('''Object.assign(window,{
+          q:s=>document.querySelector(s), text:s=>q(s)?.textContent||'',
+          button:s=>[...document.querySelectorAll('button')].find(b=>b.textContent===s&&!b.disabled),
+          rpc:(method,args)=>window.__TAURI_INTERNALS__.invoke(method,{generation:window.gen,...args}),
+          edit:(e,v)=>{Object.getOwnPropertyDescriptor(HTMLInputElement.prototype,'value').set.call(e,String(v));e.dispatchEvent(new Event('input',{bubbles:true}))},
+          click:s=>button(s).click(),
+          grid:()=>[...document.querySelectorAll('.counts input')].map(x=>Number(x.value)),
+          hit:(s,x,y)=>{let c=q(s),b=c.getBoundingClientRect();c.dispatchEvent(new MouseEvent('click',{bubbles:true,clientX:b.left+x*b.width,clientY:b.top+y*b.height}))},
+          size:s=>{let c=q(s);return [devicePixelRatio,c.clientWidth,c.clientHeight,c.width,c.height]},
+        });true''')
+        self.until("q('.plan svg')")
+        self.generation = self.js("rpc('connect',{}).then(s=>window.gen=s.generation)")
+        self.worker = children(self.proc.pid)[0]
+        self.pids.add(self.worker)
+        print('Connected', self.proc.pid, self.worker, self.run.name, flush=True)
+
+    def js(self, expression):
+        self.probe.stdin.write(json.dumps(expression)+'\n')
+        self.probe.stdin.flush()
+        result = json.loads(self.probe.stdout.readline())
+        if 'error' in result:
+            raise RuntimeError(result['error'])
+        return result.get('data')
+
+    def until(self, condition, timeout=20):
+        try:
+            wait(lambda: self.js('Boolean('+condition+')'), timeout)
+        except TimeoutError:
+            print('Timeout:', condition, self.js("[text('.status'),text('[role=alert]'),text('header'),text('footer')]") )
+            raise
+
+    def air(self):
+        self.js("q('.project>button').click()")
+        self.until("q('.menu button')")
+        self.js("document.querySelectorAll('.menu button')[1].click()")
+        self.until("grid().join()==='8,6,4'&&q('.plan svg')")
+        self.js("document.querySelectorAll('.counts input').forEach((e,i)=>edit(e,[48,24,24][i]))")
+        self.until("text('footer').includes('48 × 24 × 24')&&button('开始计算')")
+
+    def solve(self):
+        self.js("click('开始计算')")
+        self.until("text('.status').includes('计算中')&&button('暂停')")
+        jid = self.js("rpc('job',{action:'status'}).then(s=>s.id)")
+        child = self.run / 'jobs' / jid
+        pid = next(row['data']['child_pid'] for row in map(json.loads, (child/'events.jsonl').read_text().splitlines())
+                   if row['type'] == 'control' and row['data'].get('action') == 'spawned')
+        assert pid in children(self.proc.pid)
+        self.pids.add(pid)
+        return child, pid
+
+    def stop(self, active=False):
+        start = monotonic()
+        assert post(wait(lambda: window(self.proc.pid)), 0x10, 0, 0)
+        if active:
+            confirm = wait(lambda: window(self.proc.pid, '关闭工作台'), 5)
+            assert post(confirm, 0x111, 6, 0)
+        assert self.proc.wait(timeout=15) == 0
+        wait(lambda: not self.pids.intersection(processes()), 3)
+        assert not any((self.dest / 'exchange').iterdir())
+        return {'closedPids':sorted(self.pids), 'ms':(monotonic()-start)*1000, 'confirmation':active}
+
+    def cleanup(self):
+        if self.probe:
+            self.probe.stdin.close()
+            try:
+                self.probe.wait(timeout=2)
+            except subprocess.TimeoutExpired:
+                self.probe.kill()
+                self.probe.wait()
+        if self.proc and self.proc.poll() is None:
+            self.proc.kill()
+            self.proc.wait(timeout=10)
+
+
+def assert_error(ui, expression, expected):
+    message = ui.js('('+expression+').then(()=>null,e=>String(e))')
+    assert message and expected in message, (expected, message)
+    return message
+
+
+def probe_dpi(ui):
+    rows = []
+    for factor in [None, 1.5, 2, None]:
+        if factor:
+            ui.js(dict(method='Emulation.setDeviceMetricsOverride', params=dict(width=1300, height=760,
+                                                                               deviceScaleFactor=factor, mobile=False)))
+        else:
+            ui.js(dict(method='Emulation.clearDeviceMetricsOverride', params={}))
+        ui.js("click('XY')")
+        ui.until("q('.surface canvas').width===Math.floor(q('.surface canvas').clientWidth*Math.min(devicePixelRatio,2))")
+        size3 = ui.js("size('.surface canvas')")
+        assert not factor or size3[0] == factor
+        ui.js("{let s=size('.surface canvas'),scale=s[2]/(1.28*Math.hypot(60,30,30));hit('.surface canvas',.5-4.5*1.25*scale/s[1],.5-2.5*1.25*scale/s[2])}")
+        ui.until("q('.hint button')")
+        xyz = ui.js("text('.hint')")
+        ui.js("click('切片')")
+        ui.until("q('.plot canvas')?.hasAttribute('height')&&Math.abs(size('.plot canvas')[3]-devicePixelRatio*size('.plot canvas')[1])<=2")
+        size2 = ui.js("size('.plot canvas')")
+        ui.js("hit('.plot canvas',.47,.53)")
+        ui.until("q('.hint button')")
+        xy = ui.js("text('.hint')")
+        rows.append(dict(factor=factor, xyz=xyz, xy=xy, size3=size3, size2=size2))
+        print(rows[-1], flush=True)
+        assert '(19, 14, 23)' in xyz and '22，11，12' in xy, (xyz, xy)
+        assert abs(size2[3]-size2[0]*size2[1])<=2 and abs(size2[4]-size2[0]*size2[2])<=2
+        ui.js("click('三维')")
+        ui.until("q('.scene[data-ready=true]')")
+    return rows
+
+
+@contextmanager
+def peer_session(dest):
+    engine = dest / 'engine'
+    store = dest / 'tmp' / 'peer-jobs'
+    env = {**clean_env(), 'TM1_FIELD_EXCHANGE_ROOT': str(dest / 'exchange')}
+    with subprocess.Popen([engine/'python/python.exe', '-B', 'main.py', 'worker', '--job-store', store], cwd=engine,
+                          env=env, stdin=subprocess.PIPE, stdout=subprocess.PIPE) as peer:
+        def rpc(seq, method, params):
+            data = json.dumps(dict(jsonrpc='2.0', id=str(seq), method=method, params=params)).encode()
+            peer.stdin.write(struct.pack('>I', len(data)) + data)
+            peer.stdin.flush()
+            length, = struct.unpack('>I', peer.stdout.read(4))
+            reply = json.loads(peer.stdout.read(length))
+            assert 'result' in reply, reply
+            return reply['result']
+        try:
+            hello = rpc(1, 'protocol.hello', dict(client='tests', protocols=['tm1.protocol/1']))
+            config = json.loads((engine / 'examples/cases/air_3d.json').read_text())
+            mesh = rpc(2, 'geometry.export_lattice_mesh', dict(config=config, phase='S', detail='low'))
+            path = dest / 'exchange' / hello['field_exchange_session'] / (mesh['resource_id']+'.bin')
+            digest = sha(path)
+            yield path.parent, peer.pid
+            assert peer.poll() is None and sha(path) == digest
+            assert rpc(3, 'result.release_block', {'resource_id': mesh['resource_id']})['released']
+        finally:
+            peer.stdin.close()
+            assert peer.wait(timeout=15) == 0
+
+
+def session_dir(ui, peer=None):
+    sessions = [p for p in (ui.dest/'exchange').iterdir() if p != peer]
+    assert len(sessions) == 1, sessions
+    return sessions[0]
+
+
+def reconnect(ui, peer, child=None):
+    before = session_dir(ui, peer)
+    form = ui.js("[grid(),text('.project'),[...document.querySelectorAll('.number input')].map(x=>x.value)]")
+    kill_worker(ui.worker, ui.proc.pid, ui.dest)
+    ui.until("button('重新连接')")
+    message = ui.js("text('[role=alert]')")
+    assert '计算服务已' in message and before.is_dir()
+    if child:
+        wait(lambda: child not in processes())
+    orphan_files = sorted(p.name for p in before.iterdir())
+    ui.js("click('重新连接')")
+    ui.until("button('开始计算')&&q('.plan svg')")
+    assert ui.js("[grid(),text('.project'),[...document.querySelectorAll('.number input')].map(x=>x.value)]") == form
+    old = ui.generation
+    ui.generation = ui.js("rpc('connect',{}).then(s=>window.gen=s.generation)")
+    ui.worker, = children(ui.proc.pid)
+    ui.run = max((ui.dest/'runs').glob('*-' + str(ui.proc.pid)))
+    ui.pids.add(ui.worker)
+    assert ui.generation != old and not before.exists() and peer.is_dir()
+    assert_error(ui, "rpc('job',{action:'status',generation:"+str(old)+"})", '断开')
+    return dict(message=message, form=form, orphan=orphan_files, generation=ui.generation, worker=ui.worker)
+
+
+def pause_resume(ui):
+    child, pid = ui.solve()
+    ui.js("click('暂停')")
+    ui.until("button('恢复计算')", 45)
+    state = json.loads((child/'terminal.json').read_text())
+    assert state['state'] == 'paused' and pid not in processes()
+    checkpoint = Path(state['outputs']['checkpoint'])
+    assert checkpoint.resolve().is_relative_to(ui.run.resolve()) and checkpoint.is_file()
+    away = checkpoint.with_suffix('.hold')
+    checkpoint.rename(away)
+    try:
+        ui.js("click('恢复计算')")
+        ui.until("button('恢复计算')&&q('[role=alert]')")
+        error = ui.js("text('[role=alert]')")
+        assert ui.js("rpc('job',{action:'status'}).then(s=>s.state)") == 'paused'
+    finally:
+        away.rename(checkpoint)
+    ui.js("click('恢复计算')")
+    ui.until("q('.scene[data-ready=true]')", 90)
+    job = ui.js("rpc('job',{action:'status'})")
+    assert job['state'] == 'completed' and job['id'] != child.name
+    final = ui.run/'jobs'/job['id']
+    output = json.loads((final/'terminal.json').read_text())['outputs']
+    assert json.loads((final/'job.json').read_text())['route'] == 'run.resume'
+    ui.js("click('TPMS 晶格')")
+    ui.until("q('.scene[data-ready=true][data-mode=\\\"1\\\"]')&&q('[data-triangles]')")
+    tri = ui.js("q('[data-triangles]').dataset.triangles")
+    ui.js("click('简化外表面')")
+    ui.until("q('.scene[data-mode=\\\"0\\\"][data-ready=true]')")
+    return dict(paused=child.name, pid=pid, checkpointBytes=checkpoint.stat().st_size, failed=error,
+                resumed=job['id'], outputs=output, triangles=tri)
+
+
+def faults(ui, result):
+    job = result['resumed']
+    data = Path(result['outputs']['result'])
+    metrics = Path(result['outputs']['metrics'])
+    assert all(p.resolve().is_relative_to(ui.run.resolve()) for p in (data, metrics))
+    desc = "rpc('describe',{id:'"+job+"'})"
+    original = json.loads(metrics.read_text(encoding='utf8'))
+    mismatched = metrics.read_bytes().replace(original['source_result_id'].encode(), str(uuid4()).encode())
+    outcomes = {}
+    for name, file, bad, expected in [('hdf5', data, b'truncated', 'result.invalid'),
+                                       ('metrics', metrics, b'{', '指标文件无效'),
+                                       ('identity', metrics, mismatched,
+                                        'result.identity_mismatch')]:
+        save = file.with_suffix('.hold')
+        file.rename(save)
+        try:
+            file.write_bytes(bad)
+            outcomes[name] = assert_error(ui, desc, expected)
+        finally:
+            save.replace(file)
+        assert not list(session_dir(ui).glob('*.bin'))
+    for kind in ('short', 'nan', 'valid'):
+        info = ui.js(desc)['descriptor']
+        assert info['result_id'] == original['source_result_id']
+        key = info['resource_id']
+        raw = session_dir(ui)/(key+'.bin')
+        read = "rpc('fields',{id:'"+key+"',discard:false})"
+        if kind == 'valid':
+            outcomes['retryBytes'] = ui.js(read+'.then(a=>a.byteLength)')
+            assert outcomes['retryBytes'] == info['byte_length']
+        else:
+            with raw.open('r+b') as f:
+                if kind == 'short':
+                    f.truncate(info['byte_length']-8)
+                else:
+                    f.seek(-8, 2)
+                    f.write(struct.pack('<d', float('nan')))
+            outcomes[kind] = assert_error(ui, read, '格式或身份不匹配')
+        assert not raw.exists() and not list(session_dir(ui).glob('*.bin'))
+    return outcomes
+
+
+def matrix(dest):
+    report = {'dest': str(dest), 'passed': False}
+    ui = Desktop(dest)
+    try:
+        ui.start()
+        ui.air()
+        report['resume'] = pause_resume(ui)
+        print('Resume:', report['resume'], flush=True)
+        report['dpi'] = probe_dpi(ui)
+        report['faults'] = faults(ui, report['resume'])
+        print(report['faults'], flush=True)
+        saved = Path(report['resume']['outputs']['result'])
+        checksum = sha(saved)
+        ui.js("click('算例')")
+        ui.until("button('开始计算')&&q('.plan svg')")
+        with peer_session(dest) as (peer, pid):
+            ui.pids.add(pid)
+            descriptor = ui.js("rpc('describe',{id:'"+report['resume']['resumed']+"'})")['descriptor']
+            assert (session_dir(ui, peer)/(descriptor['resource_id']+'.bin')).exists()
+            report['crashIdle'] = reconnect(ui, peer)
+            child, pid = ui.solve()
+            report['crashRunning'] = reconnect(ui, peer, pid)
+            print('Reconnect:', report['crashIdle'], report['crashRunning'], flush=True)
+        assert sha(saved) == checksum
+        report['savedSha256'] = checksum
+        child, pid = ui.solve()
+        ui.js("click('取消')")
+        ui.until("text('.status')==='已取消'")
+        assert json.loads((child/'terminal.json').read_text())['state'] == 'cancelled' and pid not in processes()
+        report['cancel'] = dict(job=child.name, pid=pid)
+        report['close'] = ui.stop()
+        ui.cleanup()
+        ui = Desktop(dest)
+        ui.start()
+        ui.air()
+        ui.solve()
+        report['closeRunning'] = ui.stop(True)
+        ui.cleanup()
+        ui = Desktop(dest)
+        ui.start()
+        ui.air()
+        ui.solve()
+        tree = list(ui.pids)
+        ui.proc.kill()
+        ui.proc.wait(timeout=5)
+        wait(lambda: not ui.pids.intersection(processes()), 5)
+        orphan = session_dir(ui)
+        ui.cleanup()
+        ui = Desktop(dest)
+        ui.start()
+        assert not orphan.exists() and sha(saved) == checksum
+        report['forceClose'] = dict(tree=tree, orphan=orphan.name, restart=ui.stop())
+        report['passed'] = True
+    finally:
+        ui.cleanup()
+        (REPORTS/'reliability.json').write_text(json.dumps(report, indent=2, ensure_ascii=False), encoding='utf8')
+    print('PASS', report['close'], report['closeRunning'], report['forceClose'])
+
+
+if __name__ == '__main__':
+    matrix(install('可靠性验收'))

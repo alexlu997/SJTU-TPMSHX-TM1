@@ -1,0 +1,91 @@
+import {useLayoutEffect,useRef,useState} from 'react'
+import * as T from 'three'
+import {cell,center,type Probe} from './data'
+import {gridMaterial,lattice,pick,planes} from './geometry'
+import {fieldCodes,phaseCodes,useMesh,type Source} from './mesh'
+import {views,viewport} from './viewport'
+import {benchmark,fieldTimings} from './bridge'
+import './surface.css'
+
+const modes=['简化外表面','TPMS 晶格','正交切片']
+const labels=['流体 A','流体 B','固体 S']
+function Options({items,index,select,name}:{items:string[];index:number;select:(i:number)=>void;name:string}){
+  return <div role="group" aria-label={name} className="seg">{items.map((item,i)=><button key={item} aria-pressed={index===i} onClick={()=>select(i)}>{item}</button>)}</div>
+}
+
+type Props=Source & {probe?:Probe|null;onPick?:(p:Probe|null)=>void}
+export default function Surface(props:Props){
+  const {grid,f,field,onPick,probe}=props
+  const target=useRef<HTMLDivElement>(null),view=useRef<ReturnType<typeof viewport>>(undefined)
+  const [failed,setFailed]=useState(false),[mode,setMode]=useState(f?0:1)
+  const [phase,setPhase]=useState(2),[detail,setDetail]=useState(0)
+  const [cuts,setCuts]=useState(()=>f?.shape.map(n=>Math.floor(n/2))??[])
+  const {mesh,error}=useMesh(props,phase,detail,mode===1&&!failed)
+  const d=mesh?.descriptor
+  const [ready,setReady]=useState(false)
+  const hit=useRef<(h?:T.Intersection)=>void>(()=>{})
+  useLayoutEffect(()=>{
+    hit.current=h=>onPick?.(h&&f?pick(h,f,fieldCodes[field]):null)
+  },[f,field,onPick])
+  useLayoutEffect(()=>{
+    const v=viewport(target.current!,grid,h=>hit.current(h),()=>setFailed(true))
+    if(!v){setFailed(true);return}
+    view.current=v
+    return ()=>{v.dispose();view.current=undefined}
+  },[grid])
+  useLayoutEffect(()=>{view.current?.mark(probe?.world)},[probe,grid])
+  useLayoutEffect(()=>{
+    const v=view.current
+    if(!v||!f||mode!==2)return
+    v.slices((axis,position)=>{
+      const index=cell(f.axes[axis],position)
+      onPick?.(null)
+      setCuts(prev=>prev[axis]===index?prev:prev.map((n,i)=>axis===i?index:n))
+    })
+    return ()=>v.slices()
+  },[grid,f,mode,onPick])
+  const planeMaterial=useRef<T.ShaderMaterial|null>(null)
+  const flat=mode!==1
+  useLayoutEffect(()=>{
+    if(!view.current||!flat||!f||failed)return
+    const m=gridMaterial(f,field);planeMaterial.current=m
+    return ()=>{m.dispose();planeMaterial.current=null}
+  },[f,field,flat,failed])
+  useLayoutEffect(()=>{
+    const v=view.current
+    if(!v||failed)return
+    const obj=mode===1?(mesh?.indices.length?lattice(mesh,f):null):
+      f&&planeMaterial.current?new T.Mesh(planes(f,mode===2?cuts:undefined),planeMaterial.current):null
+    setReady(!!obj)
+    if(obj)v.group.add(obj)
+    v.render()
+    if(benchmark&&obj&&f&&mode===0&&fieldTimings.unpacked&&!fieldTimings.submitted)fieldTimings.submitted=performance.now()
+    return ()=>{
+      if(!obj)return
+      v.group.remove(obj);obj.geometry.dispose()
+      if(mode===1)obj.material.dispose()
+    }
+  },[grid,mode,cuts,mesh,f,field,failed])
+  function change(set:(i:number)=>void,i:number){onPick?.(null);set(i)}
+  const status=error||(!d?'正在提取晶格…':!d.vertex_count?'此相为空，未生成网格':'')
+  return <div className="scene" data-mode={mode} data-ready={ready&&!failed} data-phase={phaseCodes[phase]} data-field={field===undefined?'':fieldCodes[field]}>
+    <div className="scene-tools">
+      {f&&<Options name="三维模式" items={modes} index={mode} select={i=>change(setMode,i)}/>}
+      <div className="angles">{views.map((v,i)=><button key={v} onClick={()=>view.current?.orient(i)}>{v}</button>)}</div>
+    </div>
+    {mode===1&&<div className="scene-tools">
+      <Options name="晶格相" items={labels} index={phase} select={i=>change(setPhase,i)}/>
+      <Options name="精细度" items={['低','中','高']} index={detail} select={i=>change(setDetail,i)}/>
+      {field!==undefined&&<span>着色：{fieldCodes[field]}</span>}
+    </div>}
+    {mode===2&&f&&<div className="cuts">{[2,1,0].map(axis=><label key={axis}>{['YZ','XZ','XY'][axis]} · {'xyz'[axis]} = {+center(f.axes[axis],cuts[axis]).toFixed(3)} mm
+      <input type="range" aria-label={'xyz'[axis]+' 切面'} min="0" max={f.shape[axis]-1} value={cuts[axis]} onChange={e=>{
+        onPick?.(null);const next=cuts.slice();next[axis]=+e.target.value;setCuts(next)
+      }}/></label>)}</div>}
+    <div className="surface" ref={target}/>
+    {failed?<div className="scene-status">当前设备无法使用 WebGL 2，{f?'请切换到二维切片。':'请使用端口布局或求解网格。'}</div>:
+      mode===1&&status&&<div className="scene-status" role={error?'alert':'status'}>{status}</div>}
+    {mode===2&&<div className="mesh-info">按住 Shift 拖动切面，或使用上方滑块</div>}
+    {mode===1&&d&&<div className="mesh-info" data-triangles={d.triangle_count}>{d.topology} · {d.phase_rule}　{d.vertex_count.toLocaleString()} 顶点 / {d.triangle_count.toLocaleString()} 三角面</div>}
+  </div>
+}
