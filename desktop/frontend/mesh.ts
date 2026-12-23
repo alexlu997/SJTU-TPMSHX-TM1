@@ -1,10 +1,10 @@
 import {call as invoke} from './bridge'
-import {useLayoutEffect, useState} from 'react'
+import {useEffectEvent, useLayoutEffect, useState} from 'react'
 import type {Field, Input} from './data'
 import type {Preview} from './Plan'
+import {fieldCodes} from './recolor'
 
 export const phaseCodes=['A','B','S'] as const
-export const fieldCodes=['Ta','Tb','Ts'] as const
 export const levels=['low','medium','high'] as const
 type Descriptor={
   format:string;resource_id:string|null;source:'config'|'result';job_id?:string;result_id?:string
@@ -15,7 +15,9 @@ export type SurfaceData={descriptor:Descriptor;positions:Float32Array;normals:Fl
 export type Source={grid:Preview;input:Input;f?:never;field?:never}|{grid:Preview;f:Field;field:number;input?:never}
 type State={key:string;mesh?:SurfaceData;error?:string}
 export const testing='__TM1_SELF_CHECK__' in window
-export const transfers={opened:0,consumed:0,discarded:0,pending:0,errors:0,lastHash:'',geometryHash:'',descriptor:null as Descriptor|null}
+export const transfers={described:0,opened:0,consumed:0,discarded:0,pending:0,errors:0,
+  lastHash:'',geometryHash:'',descriptor:null as Descriptor|null,
+  displayField:'',displayHash:'',recolorCount:0,geometryRebuilds:0}
 // Hold one real reply in the hidden test to force a deterministic stale generation.
 let hold:(()=>Promise<void>)|undefined
 export function holdNextDescriptor(){
@@ -25,7 +27,7 @@ export function holdNextDescriptor(){
   hold=()=>{received();return latch}
   return {ready,unblock}
 }
-async function digest(data:ArrayBuffer|Uint8Array<ArrayBuffer>){
+export async function digest(data:ArrayBuffer|Uint8Array<ArrayBuffer>){
   const bytes=new Uint8Array(await crypto.subtle.digest('SHA-256',data))
   return Array.from(bytes,b=>b.toString(16).padStart(2,'0')).join('')
 }
@@ -35,8 +37,9 @@ let flight=Promise.resolve()
 export function useMesh(source:Source,phaseIndex:number,detailIndex:number,enabled:boolean){
   const {f,input,field,grid}=source
   const phase=phaseCodes[phaseIndex],detail=levels[detailIndex]
-  const request=f?{source:'result',job_id:f.job_id,result_id:f.result_id,field:fieldCodes[field]}:{source:'config',input}
+  const request=f?{source:'result',job_id:f.job_id,result_id:f.result_id}:{source:'config',input}
   const key=enabled?JSON.stringify({request,phase,detail}):''
+  const currentField=useEffectEvent(()=>f?fieldCodes[field]:undefined)
   const [state,set]=useState<State>({key:''})
   useLayoutEffect(()=>{
     let active=true
@@ -46,10 +49,13 @@ export function useMesh(source:Source,phaseIndex:number,detailIndex:number,enabl
       if(!active)return
       transfers.pending++
       try{
-        const d=await invoke<Descriptor>('describe_mesh',JSON.parse(key))
+        // Only the first field travels with a new result geometry.
+        const initial=currentField()
+        transfers.described++
+        const d=await invoke<Descriptor>('describe_mesh',{request:f?{...request,field:initial}:request,phase,detail})
         const match=d.format==='tm1.surface-mesh/0'&&d.source===request.source&&d.phase===phase&&d.detail===detail&&
           d.topology===(f?.topology??input?.tpms)&&d.domain_m.every((v,i)=>Math.abs(v-grid.domain_m[i])<=1e-12)&&
-          (!f||(d.result_id===f.result_id&&d.job_id===f.job_id&&d.field===request.field))
+          (!f||(d.result_id===f.result_id&&d.job_id===f.job_id&&d.field===initial))
         let bytes=new ArrayBuffer(0)
         if(d.resource_id!==null){
           transfers.opened++

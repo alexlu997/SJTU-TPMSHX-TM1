@@ -158,6 +158,17 @@ def measure(dest, name, args):
     (REPORTS / f'{name}.json').write_text(json.dumps(data, indent=2), encoding='utf8')
     assert data['passed'] and proc.returncode == 0, data.get('error')
     assert not children(proc.pid) and not any((dest / 'exchange').iterdir())
+    if name in ('scene', 'diamond'):
+        assert ('Gyroid' if name == 'scene' else 'Diamond') in data['label']
+        assert [row['detail'] for row in data['recolor']] == ['低', '中', '高']
+        for row in data['recolor']:
+            print(name, row['detail'], {k: v for k, v in row.items() if k != 'intervals'}, flush=True)
+            assert len(row['intervals']) == 20 and row['recolors'] == 21
+            assert sorted(row['intervals'])[18] == row['p95Ms'] < 300
+            assert row['described'] == row['opened'] == row['consumed'] == row['rebuilds'] == 0
+        if name == 'scene':
+            assert len(data['soak']) == 30
+            assert all(not any(row['memory'].values()) for row in data['soak'])
 
 
 def profile_io(dest, jobs):
@@ -186,7 +197,14 @@ def benchmarks(dest, cases):
 
 if __name__ == '__main__':
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument('--job', nargs=2, type=Path, required=True, metavar=('AIR72', 'AIR156'))
+    group = parser.add_mutually_exclusive_group(required=True)
+    group.add_argument('--job', nargs=2, type=Path, metavar=('AIR72', 'AIR156'))
+    group.add_argument('--recolor', action='store_true', help='Run both Shanghai scenes without job replay.')
     args = parser.parse_args()
-    cases = [(name, path.resolve(strict=True)) for name, path in zip(('air72', 'air156'), args.job, strict=True)]
-    benchmarks(install('性能验收'), cases)
+    if args.recolor:
+        dest = install('重着色验收')
+        measure(dest, 'scene', ['--scene'])
+        measure(dest, 'diamond', ['--diamond'])
+    else:
+        cases = [(name, path.resolve(strict=True)) for name, path in zip(('air72', 'air156'), args.job, strict=True)]
+        benchmarks(install('性能验收'), cases)

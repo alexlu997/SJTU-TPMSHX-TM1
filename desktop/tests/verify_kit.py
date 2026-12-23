@@ -57,6 +57,7 @@ def main():
     print('Embedded checks:', embedded, flush=True)
     rows, meshes = check_webview(dest)
     print('Mesh wire hashes matched:', len(meshes), 'bytes:', sum(meshes))
+    print('Local recolor hashes and probes matched: Air, Shanghai and Air Diamond 3D; no mesh requests or rebuilds.')
     REPORTS.mkdir(exist_ok=True)
     (REPORTS / 'embedded.json').write_text(json.dumps(embedded, indent=2) + '\n')
     (REPORTS / 'inventory.json').write_text(json.dumps({k.as_posix(): v for k, v in source.items()},
@@ -103,8 +104,10 @@ def main():
         scene = report[report['cases'][i]['label'] + ' scene']
         data = [f"{scene[key]['occupied']} / {scene[key]['hash']:08x}" for key in ('shell', 'solid', 'recolored', 'b', 'slices', 'moved')]
         lines.append('| ' + labels[i] + ' | ' + ' | '.join(data) + ' |')
-    lines.extend(['', 'All nine ray picks matched the saved HDF5 cell indices and three original float64 temperatures.',
-                  'All three lattice picks also matched the hit triangle, position and barycentric interpolation of its float32 temperatures.',
+    lines.extend(['', 'All twelve ray picks matched the saved HDF5 cell indices and three original float64 temperatures.',
+                  'All six lattice picks matched the hit triangle, position and barycentric interpolation before and after recoloring.',
+                  'Ts to Ta to Ts to Ta used no extra mesh requests or geometry builds. The wire digest stayed fixed.',
+                  'The displayed float32 vertex digests matched Python sampling and the next independent Ta mesh export.',
                   'Three.js reported zero live geometries and textures after each 3D view closed. The shared renderer remained available.', '',
                   '## Embedded cache and quota probes', '',
                   f"Air Gyroid S medium, {embedded['geometry_bytes']:,} geometry bytes: cold {embedded['cold_ms']:.3f} ms, "

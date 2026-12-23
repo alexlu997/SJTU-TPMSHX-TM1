@@ -94,7 +94,11 @@ fn python() -> Reply<Command> {
         .env("PYTHONUTF8", "1")
         .env("PYTHONDONTWRITEBYTECODE", "1")
         .env("TEMP", home().join("tmp"))
-        .env("TMP", home().join("tmp"));
+        .env("TMP", home().join("tmp"))
+        .env(
+            "TPMSHX_NATIVE_SOLVER_EXTENSION",
+            libraries().join("_tm1_solver.pyd"),
+        );
     for name in ["geometry", "result", "preparation"] {
         cmd.env(
             format!("TPMSHX_{}_EXTENSION", name.to_uppercase()),

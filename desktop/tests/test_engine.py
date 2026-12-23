@@ -3,6 +3,7 @@ import hashlib
 import json
 import os
 from pathlib import Path
+import subprocess
 
 import numpy as np
 import pytest
@@ -80,6 +81,33 @@ def verify(folder, i, wire=None):
                        qualification=design['status'], digest=digest, converged=direct.run_status['converged'])
 
 
+def compare_sampler(edges, fields, points):
+    centers = tuple(.5 * (a[1:] + a[:-1]) for a in edges)
+    positions = np.asarray(points, dtype='<f4')
+    payload = [[a.tolist() for a in edges], [a.ravel().tolist() for a in fields], positions.ravel().tolist()]
+    script = """
+    import {readFileSync} from 'node:fs'
+    import {trilinearSampleCellField} from './frontend/recolor.ts'
+    const [edges,fields,points]=JSON.parse(readFileSync(0,'utf8'))
+    for(const field of fields){
+      const out=trilinearSampleCellField(new Float64Array(field),edges.map(a=>new Float64Array(a)),new Float32Array(points))
+      process.stdout.write(Buffer.from(out.buffer))
+    }
+    """
+    raw = subprocess.check_output(['node', '--experimental-strip-types', '--input-type=module', '-e', script],
+                                  input=json.dumps(payload).encode(), cwd=DESKTOP, timeout=30)
+    expected = [trilinear_sample_cell_field(a, centers, positions) for a in fields]
+    np.testing.assert_array_equal(np.frombuffer(raw, '<f4'), np.asarray(expected, dtype='<f4').ravel())
+
+
+def test_nonuniform_recolor():
+    edges = [np.array(a) for a in ([0, .125, .5, 1], [0, .25, 1], [0, .75, 1])]
+    points = [[.3125, .125, .875], [.3, .5, .67], [-1, 2, 0], [1, .625, .375], [.01, .25, .99]]
+    values = np.random.default_rng(42).uniform(280, 380, (3, 2, 2))
+    compare_sampler(edges, [values], points)
+    compare_sampler([*edges[:2], np.array([0., 1.])], [values[:, :, :1]], points)
+
+
 @pytest.mark.parametrize('i', range(len(SHAPES)))
 def test_pipeline(tmp_path, i):
     request = reference(i).to_dict()
@@ -91,17 +119,21 @@ def test_pipeline(tmp_path, i):
             args=dict(config=request, output_dir=str(tmp_path / 'run'), checkpoint_interval_s=60)))
         job = client.wait_state(job['job_id'], TERMINAL)
         assert job['state'] == 'completed', job
-    verify(tmp_path / 'run', i)
+    saved, _ = verify(tmp_path / 'run', i)
+    if i == 3:
+        edges = [saved.grid[ax + '_edges'] for ax in 'xyz']
+        points = np.random.default_rng(42).random((4096, 3)) * [a[-1] for a in edges]
+        compare_sampler(edges, [saved.fields[k] for k in ('Ta', 'Tb', 'Ts')], points)
 
 
 def check_mesh(shot, cfg, topology, phase, saved=None, field=None, probe=None):
     transfer = shot['transfers']
     desc = transfer['descriptor']
     assert desc['format'] == 'tm1.surface-mesh/0' and desc['topology'] == topology
-    assert desc['phase'] == phase and desc['field'] == field and desc['detail'] == 'low'
+    assert desc['phase'] == phase and desc['detail'] == 'low'
     assert shot['occupied'] > 100 and shot['geometries'] == 1 and shot['textures'] == 0
     if saved is None:
-        assert desc['source'] == 'config' and field is None
+        assert desc['source'] == 'config' and desc['field'] is field is None
         g = cfg.geometry
         domain = (g.L_dom_m, g.H_dom_m, g.Lz_m)
         cell, wall, delta = g.L_cell_mm, g.t_wall_mm, g.delta_levelset
@@ -126,9 +158,13 @@ def check_mesh(shot, cfg, topology, phase, saved=None, field=None, probe=None):
     assert h.hexdigest() == transfer['geometryHash'], (topology, phase, field, 'geometry')
     size = mesh.nbytes
     if saved is not None:
-        values = trilinear_sample_cell_field(saved.fields[field], centers, mesh.positions).astype('<f4')
-        h.update(values)
-        size += values.nbytes
+        wire = trilinear_sample_cell_field(saved.fields[desc['field']], centers, mesh.positions).astype('<f4')
+        h.update(wire)
+        size += wire.nbytes
+        assert transfer['displayField'] == field
+        values = wire if field == desc['field'] else trilinear_sample_cell_field(
+            saved.fields[field], centers, mesh.positions).astype('<f4')
+        assert hashlib.sha256(values).hexdigest() == transfer['displayHash']
         if probe is not None:
             v = probe['vertex']
             ids, weights = v['indices'], np.array(v['weights'])
@@ -148,15 +184,22 @@ def check_scene(report, label, saved, i):
         meshes.append(check_mesh(setup[key], cfg, topology, phase))
     if i == 1:
         meshes.append(check_mesh(report['stale'], cfg, 'Diamond', 'A'))
-    for key in ('shellProbe', 'sliceProbe', 'meshProbe'):
+    for key in ('shellProbe', 'sliceProbe', 'meshProbe', 'recoloredProbe'):
         p = scene[key]
         index = tuple(p['index'])
         for axis, x, j in zip('xyz', p['world'], index, strict=True):
             a = saved.grid[axis + '_edges']
             assert a[0] <= x <= a[-1] and j == min(np.searchsorted(a, x, side='right') - 1, len(a) - 2)
         np.testing.assert_array_equal([saved.fields[k][index] for k in ('Ta', 'Tb', 'Ts')], p['values'])
-        assert ('vertex' in p) == (key == 'meshProbe')
-    for key, phase, field in [('solid', 'S', 'Ts'), ('recolored', 'S', 'Ta'), ('b', 'B', 'Ta'), ('again', 'S', 'Ta')]:
+        assert ('vertex' in p) == (key in ('meshProbe', 'recoloredProbe'))
+    wire = scene['solid']['transfers']
+    for key in ('recolored', 'restored', 'repeated'):
+        for attr in ('described', 'opened', 'consumed', 'geometryRebuilds', 'lastHash', 'geometryHash', 'descriptor'):
+            assert scene[key]['transfers'][attr] == wire[attr]
+    check_mesh(scene['recolored'], cfg, cfg.geometry.tpms, 'S', saved, 'Ta', scene['recoloredProbe'])
+    assert scene['restored']['transfers']['displayHash'] == wire['displayHash']
+    for key, phase, field in [('solid', 'S', 'Ts'), ('b', 'B', 'Ta'), ('again', 'S', 'Ta')]:
+        assert scene[key]['transfers']['descriptor']['field'] == field
         meshes.append(check_mesh(scene[key], cfg, cfg.geometry.tpms, phase, saved, field,
                                  scene['meshProbe'] if key == 'solid' else None))
     assert report[label + ' cleanup'] == dict(geometries=0, textures=0)
