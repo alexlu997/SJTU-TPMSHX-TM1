@@ -272,8 +272,8 @@ aside {
   justify-content: center;
   min-height: 0;
 }
-.plan svg {
-  width: min(100%, 900px);
+.plan > svg {
+  width: min(100%, 1400px);
   height: 100%;
   position: absolute;
   inset: 0;
@@ -296,8 +296,8 @@ aside {
 .plots {
   position: relative;
   display: grid;
-  gap: 21px;
-  margin: -6px 0 var(--space-md) -4px;
+  gap: 46px;
+  margin: 0 28px 0 0;
   grid-template-columns: minmax(0, 1fr);
 }
 .plot {
@@ -307,29 +307,58 @@ aside {
 .plot canvas {
   display: block;
   width: 100%;
-  outline: 1px solid #26393126;
+  outline: 1px solid #26393166;
   cursor: crosshair;
   height: auto;
 }
-.plot > b {
+.tools.field-tools {height: auto; min-height: 48px; flex-wrap: wrap; padding: 6px 12px;}
+.field-tools select {
+  background: white;
+  color: var(--text-secondary);
+  border: 1px solid var(--border-panel);
+  font: inherit;
+  border-radius: 6px;
+  padding: 5px;
+}
+.field-tools .seg button {min-width: 40px; padding: 0 8px;}
+.plot-title {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
   position: absolute;
-  right: calc(100% + 16px);
-  top: 50%;
-  transform: translateY(-50%);
+  inset: auto 0 calc(100% + 10px);
   white-space: nowrap;
 }
-.axis {
-  position: absolute;
-  right: calc(100% + 10px);
-  font-size: 11px;
-  color: var(--text-muted);
+.plot-title span {
+  background: var(--surface-muted);
+  padding: 3px 7px;
+  border-radius: 5px;
+  font: 11px var(--font-mono);
+  color: var(--text-secondary);
 }
-.top {
-  top: -4px;
+.port-bar, .cursor, .cursor:before, .cursor:after, .cursor span {position: absolute; pointer-events: none;}
+.port-bar {background: #0b91d2; border-radius: 2px;}
+.port-bar.a {background: #d9531e;}
+.port-bar.x_min {left: -6px; width: 4px;}
+.port-bar.x_max {right: -6px; width: 4px;}
+.port-bar.y_min {bottom: -6px; height: 4px;}
+.port-bar.y_max {top: -6px; height: 4px;}
+.cursor {inset: 0; overflow: hidden;}
+.cursor:before, .cursor:after {content: ''; background: #fffc; box-shadow: 0 0 2px #14222bbe;}
+.cursor:before {left: var(--x); height: 100%; width: 1px;}
+.cursor:after {top: var(--y); height: 1px; width: 100%;}
+.cursor span {
+  top: calc(var(--y) + 6px);
+  left: calc(var(--x) + 6px);
+  padding: 3px 6px;
+  font: 12px var(--font-mono);
+  white-space: nowrap;
+  background: #172d39e0;
+  color: white;
+  border-radius: 4px;
 }
-.bottom {
-  bottom: -4px;
-}
+.cursor[data-flip=true] span {left: auto; right: calc(100% - var(--x) + 6px);}
+.cursor[data-above=true] span {top: auto; bottom: calc(100% - var(--y) + 6px);}
 .probe {
   position: absolute;
   transform: translate(-50%, -50%);
@@ -341,47 +370,51 @@ aside {
   pointer-events: none;
   background: #212825;
 }
-.ticks {
-  display: flex;
+.x-axis, .y-axis {
   position: absolute;
-  left: 0;
-  right: 0;
-  bottom: -22px;
-  justify-content: space-between;
-  font-size: 11px;
+  inset: 0;
+  font: 11px var(--font-mono);
   color: var(--text-muted);
+  pointer-events: none;
 }
-.ticks em {
-  position: absolute;
-  left: calc(100% + 12px);
-  white-space: nowrap;
-  font-style: normal;
-}
+.x-axis span, .y-axis span, .x-axis em, .y-axis em {position: absolute; white-space: nowrap; font-style: normal;}
+.x-axis span {top: calc(100% + 13px); transform: translateX(-50%);}
+.y-axis span {right: calc(100% + 14px); transform: translateY(50%);}
+.x-axis em {top: calc(100% + 26px); left: 50%; transform: translateX(-50%);}
+.y-axis em {right: calc(100% + 36px); top: 50%; transform: translateY(-50%) rotate(-90deg);}
+.x-axis span:before, .y-axis span:before {content: ''; position: absolute; background: #71827f;}
+.x-axis span:before {width: 1px; height: 4px; top: -6px; left: 50%;}
+.y-axis span:before {height: 1px; width: 4px; top: 50%; right: -6px;}
 .scale {
-  height: min(95%, 340px);
+  height: clamp(130px, 100%, 360px);
   position: absolute;
-  width: 55px;
+  width: 85px;
   left: calc(100% + 24px);
-  top: 51%;
+  top: 50%;
   transform: translateY(-50%);
-  color: var(--text-muted);
-  font-size: 11px;
+  color: var(--text-secondary);
+  font-size: 12px;
+  padding: 9px 11px 16px;
+  border: 1px solid var(--border-divider);
+  border-radius: 9px;
+  background: white;
+  box-shadow: var(--shadow-panel);
 }
-.scale > b {
-  position: absolute;
-  left: -4px;
-  top: -24px;
-  color: var(--text-primary);
-}
+.scale small {display: block; margin: 3px 0 11px; color: var(--text-muted); font-size: 11px;}
 .scale > div {
-  height: 100%;
-  width: 12px;
+  position: relative;
+  height: calc(100% - 48px);
+  width: 13px;
   border-radius: 3px;
 }
+.scale.compact {height: calc(100% + 26px); top: calc(50% - 13px); padding: 7px 9px 10px; font-size: 11px;}
+.scale.compact small {display: inline; margin-left: 6px;}
+.scale.compact > div {margin-top: 9px; height: calc(100% - 20px);}
 .scale span {
   position: absolute;
-  left: 23px;
+  left: 24px;
   transform: translateY(-50%);
+  font: 12px var(--font-mono);
 }
 .scale span:before {
   content: '';

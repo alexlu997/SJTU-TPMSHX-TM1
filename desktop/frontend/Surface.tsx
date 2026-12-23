@@ -1,7 +1,8 @@
 import {useLayoutEffect,useRef,useState} from 'react'
 import * as T from 'three'
 import {cell,center,type Probe} from './data'
-import {gridMaterial,lattice,pick,planes,updateLatticeScalars} from './geometry'
+import {gridMaterial,lattice,pick,planes,setScale,updateLatticeScalars} from './geometry'
+import {defaultMap,type ColorMap} from './colormaps'
 import {digest,phaseCodes,testing,transfers,useMesh,type Source} from './mesh'
 import {fieldCodes} from './recolor'
 import {views,viewport} from './viewport'
@@ -14,9 +15,10 @@ function Options({items,index,select,name}:{items:string[];index:number;select:(
   return <div role="group" aria-label={name} className="seg">{items.map((item,i)=><button key={item} aria-pressed={index===i} onClick={()=>select(i)}>{item}</button>)}</div>
 }
 
-type Props=Source & {probe?:Probe|null;onPick?:(p:Probe|null)=>void}
+type Props=Source & {map?:ColorMap;independent?:boolean;probe?:Probe|null;onPick?:(p:Probe|null)=>void}
 export default function Surface(props:Props){
-  const {grid,f,field,onPick,probe}=props
+  const {grid,f,field,onPick,probe,map=defaultMap,independent}=props
+  const [showPorts,setShowPorts]=useState(true)
   const target=useRef<HTMLDivElement>(null),view=useRef<ReturnType<typeof viewport>>(undefined)
   const [failed,setFailed]=useState(false),[mode,setMode]=useState(f?0:1)
   const [phase,setPhase]=useState(2),[detail,setDetail]=useState(0)
@@ -46,7 +48,7 @@ export default function Surface(props:Props){
     return ()=>v.slices()
   },[grid,f,mode,onPick])
   const planeMaterial=useRef<T.ShaderMaterial|null>(null)
-  const surface=useRef<{obj:T.Mesh;field?:string}>(undefined)
+  const surface=useRef<{obj:T.Mesh<T.BufferGeometry,T.ShaderMaterial>;field?:string}>(undefined)
   const planeField=mode===1?undefined:field
   useLayoutEffect(()=>{
     if(!view.current||planeField===undefined||!f||failed)return
@@ -59,29 +61,29 @@ export default function Surface(props:Props){
     const obj=mode===1?(mesh?.indices.length?lattice(mesh,f):null):
       f&&planeMaterial.current?new T.Mesh(planes(f,mode===2?cuts:undefined),planeMaterial.current):null
     setReady(!!obj)
-    if(obj)v.group.add(obj)
-    if(obj&&mode===1){
-      transfers.geometryRebuilds++
-      surface.current={obj,field:mesh!.descriptor.field}
+    if(obj){
+      v.data.add(obj)
+      if(mode===1)transfers.geometryRebuilds++
+      surface.current={obj,field:mesh?.descriptor.field}
     }
-    if(!obj||mode!==1||!f)v.render()
-    if(benchmark&&obj&&f&&mode===0&&fieldTimings.unpacked&&!fieldTimings.submitted)fieldTimings.submitted=performance.now()
     return ()=>{
       if(!obj)return
-      v.group.remove(obj);obj.geometry.dispose()
-      if(mode===1){surface.current=undefined;obj.material.dispose()}
+      surface.current=undefined;v.data.remove(obj);obj.geometry.dispose()
+      if(mode===1)obj.material.dispose()
     }
   },[grid,mode,cuts,mesh,f,planeField,failed])
   useLayoutEffect(()=>{
-    const current=surface.current,v=view.current
-    if(!current||!v||!mesh||!f||mode!==1||failed)return
+    view.current?.guides(showPorts,mode===2?surface.current?.obj.geometry:undefined)
+  },[grid,mode,cuts,showPorts,planeField,f])
+  useLayoutEffect(()=>{
+    const current=surface.current
+    if(!current||!mesh||!f||mode!==1||failed)return
     const code=fieldCodes[field]
     // The field can also change while the initial mesh is in flight.
     if(current.field!==code){
       updateLatticeScalars(current.obj,mesh,f,field)
       current.field=code;transfers.recolorCount++
     }
-    v.render()
     transfers.displayField=code
     let active=true
     if(testing){
@@ -90,11 +92,22 @@ export default function Surface(props:Props){
     }
     return ()=>{active=false;transfers.displayHash='';transfers.displayField=''}
   },[grid,mode,mesh,f,field,failed])
+  useLayoutEffect(()=>{
+    const v=view.current,obj=surface.current?.obj
+    if(!v||failed)return
+    if(obj&&f){
+      setScale(obj.material,map,independent?f.ranges[field]:f.limits)
+      if(mode!==1)obj.material.uniforms.uLighting.value=mode===2?0:.5
+    }
+    v.render()
+    if(benchmark&&obj&&f&&mode===0&&fieldTimings.unpacked&&!fieldTimings.submitted)fieldTimings.submitted=performance.now()
+  },[grid,mode,mesh,f,field,failed,cuts,map,independent,showPorts])
   function change(set:(i:number)=>void,i:number){onPick?.(null);set(i)}
   const status=error||(!d?'正在提取晶格…':!d.vertex_count?'此相为空，未生成网格':'')
   return <div className="scene" data-mode={mode} data-ready={ready&&!failed} data-phase={phaseCodes[phase]} data-field={field===undefined?'':fieldCodes[field]}>
     <div className="scene-tools">
       {f&&<Options name="三维模式" items={modes} index={mode} select={i=>change(setMode,i)}/>}
+      <label className="port-switch"><input type="checkbox" checked={showPorts} onChange={e=>setShowPorts(e.target.checked)}/>端口标注</label>
       <div className="angles">{views.map((v,i)=><button key={v} onClick={()=>view.current?.orient(i)}>{v}</button>)}</div>
     </div>
     {mode===1&&<div className="scene-tools">
