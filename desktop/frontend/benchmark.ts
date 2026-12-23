@@ -27,6 +27,12 @@ function click(text:string,scope=''){
   if(!b)throw Error('找不到按钮：'+text)
   b.click()
 }
+async function setting(group:string,value:string){
+  const button=q('.palette > button')!
+  button.click();await wait(()=>q('.palette [role=dialog]'),'显示设置')
+  click(value,`[aria-label="${group}"]`)
+  button.click();await wait(()=>!q('.palette [role=dialog]'),'关闭设置')
+}
 async function latency(action:()=>void,ready:()=>unknown){
   const start=now();action();await wait(ready,'交互');await frame();visible();return now()-start
 }
@@ -55,7 +61,7 @@ async function rotate(){
 }
 async function lattice(field:string){
   const count=transfers.consumed
-  const ms=await latency(()=>click('TPMS 晶格'),()=>scene(1,field)&&transfers.consumed>count)
+  const ms=await latency(()=>click('晶格'),()=>scene(1,field)&&transfers.consumed>count)
   return {ms,triangles:Number(q('[data-triangles]')?.dataset.triangles)}
 }
 async function recolor(detail:string){
@@ -79,10 +85,10 @@ async function soak(){
     click(i%2?'固体':'流体 A','.tools')
     await wait(()=>scene(0,code),'场切换')
     await lattice(code)
-    click(i%2?'流体 A':'流体 B','[aria-label="晶格相"]')
+    await setting('晶格相',i%2?'流体 A':'流体 B')
     await wait(()=>scene(1,code)?.dataset.phase===phase&&!transfers.pending,'晶格相')
-    click('晶格剖切');await wait(()=>scene(2,code)&&q('.clip-controls'),'剖切')
-    click('切片');await wait(()=>q('.plot canvas'),'卸载');await frame()
+    click('剖切');await wait(()=>scene(2,code)&&q('.clip-controls'),'剖切')
+    click('二维');await wait(()=>q('.plot canvas'),'卸载');await frame()
     const memory=window.tm1GPU!()
     rows.push({round:i+1,memory,...await sample()})
     if(memory.geometries||memory.textures||transfers.pending||transfers.errors||transfers.opened!==transfers.consumed+transfers.discarded)throw Error('切换后仍有资源未释放')
@@ -100,7 +106,7 @@ export async function run(replay:()=>Promise<Field>){
     const monitor=await invoke<{mode:string}>('bench_monitor');report.monitor=monitor
     if(monitor.mode!=='startup'){
       if(monitor.mode==='job'){
-        const f=await replay();report.job={id:f.job_id,result:f.result_id,shape:f.shape,converged:f.converged}
+        const f=await replay();report.job={id:f.job_id,result:f.result_id,shape:f.shape,converged:f.converged,inletsK:f.inletsK,metrics:f.metrics}
       }else{
         q('.project>button')!.click();await wait(()=>q('.menu button'),'预设')
         document.querySelectorAll<HTMLButtonElement>('.menu button')[3].click()
@@ -119,18 +125,21 @@ export async function run(replay:()=>Promise<Field>){
       report.shell=await rotate()
       q('.gizmo [data-view="+Z"]')!.click();await frame()
       const canvas=q('.surface canvas')!,rect=canvas.getBoundingClientRect()
-      report.probeMs=await latency(()=>canvas.dispatchEvent(new MouseEvent('click',{bubbles:true,clientX:rect.left+.47*rect.width,clientY:rect.top+.53*rect.height})),()=>q('.hint button'))
+      report.probeMs=await latency(()=>canvas.dispatchEvent(new MouseEvent('click',{bubbles:true,clientX:rect.left+.47*rect.width,clientY:rect.top+.53*rect.height})),()=>q('.readings button'))
       report.cachedFieldMs=await latency(()=>click('流体 A','.tools'),()=>scene(0,'Ta'))
       report.mesh=await lattice('Ta')
       report.meshSpans=await sample()
       const baseline={...transfers}
-      click('晶格剖切');await wait(()=>scene(2,'Ta')&&q('.clip-controls'),'剖切')
+      click('剖切');await wait(()=>scene(2,'Ta')&&q('.clip-controls'),'剖切')
+      const cut=q('.clip-controls')!.getBoundingClientRect(),frameBox=q('.scene-frame')!.getBoundingClientRect()
+      if(Math.abs(cut.left+cut.right-frameBox.left-frameBox.right)>1||
+        Math.abs(frameBox.bottom-cut.bottom-(frameBox.width<920?46:10))>1)throw Error('剖切控制条未底部居中')
       const slider=q('.clip-controls input') as HTMLInputElement,label=q('.clip-controls output')!,before=label.textContent
       report.clipMs=await latency(()=>{
         Object.getOwnPropertyDescriptor(HTMLInputElement.prototype,'value')!.set!.call(slider,'.75')
         slider.dispatchEvent(new Event('input',{bubbles:true}))
       },()=>label.textContent!==before)
-      click('TPMS 晶格');await wait(()=>scene(1,'Ta'),'恢复晶格')
+      click('晶格');await wait(()=>scene(1,'Ta'),'恢复晶格')
       for(const k of ['described','opened','consumed','geometryRebuilds','recolorCount'] as const)
         if(transfers[k]!==baseline[k])throw Error('剖切改变晶格：'+k)
       const switches:unknown[]=[];report.recolor=switches
@@ -138,7 +147,7 @@ export async function run(replay:()=>Promise<Field>){
       for(const detail of ['低','中','高']){
         if(detail!=='低'){
           const count=transfers.consumed
-          click(detail,'[aria-label="精细度"]');await wait(()=>scene(1,'Ta')&&transfers.consumed>count,'精细度')
+          await setting('精细度',detail);await wait(()=>scene(1,'Ta')&&transfers.consumed>count,'精细度')
         }
         if(monitor.mode==='scene'||monitor.mode==='diamond'){
           const row=await recolor(detail);switches.push(row)
@@ -149,8 +158,8 @@ export async function run(replay:()=>Promise<Field>){
       }
       if(monitor.mode==='scene'){
         const count=transfers.consumed
-        click('低','[aria-label="精细度"]');await wait(()=>scene(1,'Ta')&&transfers.consumed>count,'低精度')
-        click('简化外表面');await wait(()=>scene(0,'Ta'),'外表面')
+        await setting('精细度','低');await wait(()=>scene(1,'Ta')&&transfers.consumed>count,'低精度')
+        click('外表面');await wait(()=>scene(0,'Ta'),'外表面')
         click('固体','.tools');await wait(()=>scene(0,'Ts'),'固体');report.baseline=await sample()
         report.soak=await soak();report.transfers={...transfers}
       }

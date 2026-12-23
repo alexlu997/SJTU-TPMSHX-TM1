@@ -12,6 +12,7 @@ from tests.python.worker.client import HELLO, worker
 from tests.python.worker.test_m02_contracts import _shanghai_config
 from tm1.applications.worker.job_store import TERMINAL
 from tm1.compute import compute
+from tm1.cpp_interface import _native_geometry
 from tm1.file_io.config_io import load_config
 from tm1.file_io.metrics_io import load_metrics
 from tm1.file_io.result_io import load_result
@@ -30,6 +31,8 @@ def reference(i):
     if i == 4:
         cfg = reference(1)
         cfg.geometry.tpms = 'Diamond'
+        cfg.fluid_A.T_in_K = 420.125
+        cfg.fluid_B.T_in_K = 320.375
         return cfg
     if i < 2:
         return load_config(ROOT / f'examples/cases/air_{i+2}d.json')
@@ -38,7 +41,8 @@ def reference(i):
 
 def verify(folder, i, wire=None):
     control = RunControl(cpu_threads=1, native_library=NATIVE, native_table_directory=str(TABLES))
-    _, direct, metrics = compute(reference(i), case_id='reference', control=control)
+    cfg = reference(i)
+    _, direct, metrics = compute(cfg, case_id='reference', control=control)
     saved = load_result(folder / 'results.h5')
     report = load_metrics(folder / 'metrics.json')
     assert saved.result_id == report.source_result_id
@@ -65,7 +69,12 @@ def verify(folder, i, wire=None):
         arrays.append(edges)
     arrays.extend(direct.fields[k] for k in ('Ta', 'Tb', 'Ts'))
     digest = hashlib.sha256(b''.join(np.asarray(a, dtype='<f8').tobytes(order='C') for a in arrays)).hexdigest()
+    if i in (2, 3):
+        assert digest == {2: 'e9edc57dee38cdfdf2e1d0d0af31b4000fa72963996c5ffde40ae59285eab4ab',
+                          3: 'f8a7e141645b6a3944e1caf68f24b651e8a6ff26681e83b1040a077ef7facd34'}[i]
     if wire is not None:
+        assert wire['inletsK'] == [cfg.fluid_A.T_in_K, cfg.fluid_B.T_in_K]
+        assert set(wire['metrics']) == {'Q', 'T_out_A', 'T_out_B', 'dP_A', 'dP_B', 'energy_imbalance_rel'}
         desc = wire['descriptor']
         assert tuple(desc['cell_shape']) == SHAPES[i] and desc['result_id'] == saved.result_id
         assert wire['sha256'] == digest, (i, wire['sha256'], digest)
@@ -98,6 +107,21 @@ def compare_sampler(edges, fields, points):
                                   input=json.dumps(payload).encode(), cwd=DESKTOP, timeout=30)
     expected = [trilinear_sample_cell_field(a, centers, positions) for a in fields]
     np.testing.assert_array_equal(np.frombuffer(raw, '<f4'), np.asarray(expected, dtype='<f4').ravel())
+
+
+def test_section_levels():
+    rows = [[topology, cell, wall] for topology in ('Gyroid', 'Diamond')
+            for cell, wall in [(7, .6), (6.75, .431), (4.25, 1.1)]]
+    script = """
+    import {readFileSync} from 'node:fs'
+    import {levels} from './frontend/sections.ts'
+    console.log(JSON.stringify(JSON.parse(readFileSync(0,'utf8')).map(row=>levels(...row))))
+    """
+    raw = subprocess.check_output(['node', '--experimental-strip-types', '--input-type=module', '-e', script],
+                                  input=json.dumps(rows).encode(), cwd=DESKTOP, timeout=30)
+    for (topology, cell, wall), pair in zip(rows, json.loads(raw), strict=True):
+        c = float(_native_geometry.threshold(topology, wall / cell))
+        np.testing.assert_allclose(pair, [-c, c], rtol=2e-15, atol=0)
 
 
 def test_nonuniform_recolor():
@@ -256,7 +280,7 @@ def check_history(report, saved):
         for key in ('grid', 'summary', 'status'):
             assert restored[key] == original[key]
         wire = restored['wire']
-        for key in ('sha256', 'metrics', 'converged', 'requirements', 'status'):
+        for key in ('sha256', 'metrics', 'inletsK', 'converged', 'requirements', 'status'):
             assert wire[key] == original['wire'][key]
         desc = wire['descriptor']
         for key in ('job_id', 'result_id', 'cell_shape', 'format'):
@@ -275,6 +299,23 @@ def check_history(report, saved):
     return check_mesh(history['solid'], cfg, cfg.geometry.tpms, 'S', saved, 'Ts')
 
 
+def check_job_inlets(job_file, inlets):
+    config = json.loads(job_file.read_text(encoding='utf8'))['args']['config']
+    assert inlets == [config[side]['T_in_K'] for side in ('fluid_A', 'fluid_B')]
+
+
+def check_replay(job_file, benchmark):
+    job = benchmark['job']
+    assert benchmark['passed'] and job['id'] == job_file.parent.name
+    check_job_inlets(job_file, job['inletsK'])
+    terminal = json.loads((job_file.parent / 'terminal.json').read_text(encoding='utf8'))
+    report = load_metrics(Path(terminal['outputs']['metrics']))
+    assert job['result'] == report.source_result_id
+    for key, item in job['metrics'].items():
+        m = report.metrics[key]
+        assert item == dict(value=m.value, status=m.status, unit=m.spec.unit)
+
+
 def check_webview(dest):
     report = json.loads((dest / 'self-check.json').read_text(encoding='utf-8'))
     assert report['passed'], report.get('error')
@@ -284,7 +325,9 @@ def check_webview(dest):
     by_id = {load_metrics(p).source_result_id: p.parent for p in files}
     for i, item in enumerate(report['cases']):
         wire = item['wire']
-        saved, row = verify(by_id[wire['descriptor']['result_id']], i, wire)
+        folder = by_id[wire['descriptor']['result_id']]
+        check_job_inlets(folder.parent / 'jobs' / wire['descriptor']['job_id'] / 'job.json', wire['inletsK'])
+        saved, row = verify(folder, i, wire)
         if len(SHAPES[i]) == 3:
             meshes.extend(check_scene(report, item['label'], saved, i))
         if i == 1:

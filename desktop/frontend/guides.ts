@@ -1,6 +1,7 @@
 import * as T from 'three'
-import type {Preview} from './Plan'
-import {caption,flowSymbol,leaders,portColors} from './leaders'
+import {fluid,type Preview} from './Plan'
+import type {Case,Field} from './data'
+import {arrowPath,caption,flowSymbol,leaders,overlap,portArrow,portColors} from './leaders'
 
 const axes=['x','y','z']
 const cube=Array.from({length:8},(_,i)=>[i&1,(i>>1)&1,(i>>2)&1])
@@ -40,46 +41,99 @@ export function guides(grid:Preview){
 }
 
 const ns='http://www.w3.org/2000/svg'
-export function portLeaders(helpers:ReturnType<typeof guides>,offset:T.Vector3){
-  const svg=document.createElementNS(ns,'svg')
-  svg.setAttribute('class','port-leaders');svg.setAttribute('pointer-events','none')
-  const corners=helpers.corners.map(p=>p.clone().add(offset))
-  const ports=helpers.ports.map(({port,center,flow,inlet,color})=>{
-    const g=document.createElementNS(ns,'g'),line=document.createElementNS(ns,'polyline')
-    const dot=document.createElementNS(ns,'circle'),text=document.createElementNS(ns,'text')
-    g.dataset.port=port.face;g.setAttribute('color',color)
-    dot.setAttribute('r','4.5');dot.setAttribute('fill','#ffffff');dot.setAttribute('stroke','currentColor');dot.setAttribute('stroke-width','2.1')
-    g.append(line,dot,text);svg.append(g)
-    const origin=center.clone().add(offset),end=origin.clone().addScaledVector(flow,offset.length()*.25)
-    return {g,line,dot,text,origin,end,inlet,flow,name:port.side+(inlet?' 入口':' 出口'),symbol:''}
+function annotations(helpers:ReturnType<typeof guides>){
+  const svg=document.createElementNS(ns,'svg'),ruler=document.createElementNS(ns,'g')
+  const line=document.createElementNS(ns,'path'),size=document.createElementNS(ns,'text')
+  svg.setAttribute('class','setup-guides');svg.setAttribute('aria-label','外框尺寸与端口进出方向')
+  ruler.setAttribute('class','dimensions');ruler.append(line,size);svg.append(ruler)
+  size.textContent=helpers.corners[7].toArray().map(x=>+(x*1000).toFixed(5)).join(' × ')+' mm'
+  const arrows=helpers.ports.map(({color})=>{
+    const path=document.createElementNS(ns,'path');path.setAttribute('fill',color);path.setAttribute('d',arrowPath);svg.append(path)
+    return path
   })
-  function draw(show:boolean,camera:T.Camera,project:(p:T.Vector3)=>number[],w:number,h:number,reserved:number[][]){
-    if(!show){for(const {g} of ports)g.toggleAttribute('hidden',true);return}
-    const anchors=ports.map(({origin,end,inlet})=>{
-      const [x,y]=project(origin),[u,v]=project(end)
-      return {x,y,dx:u-x,dy:v-y,inlet}
-    })
-    const slots=leaders(anchors,w,h,corners.map(project),reserved)
-    ports.forEach((item,i)=>{
-      const {g,line,dot,text,flow,name,inlet}=item,slot=slots[i]
-      g.toggleAttribute('hidden',!slot)
-      if(!slot)return
-      const {x,y,dx,dy}=anchors[i],{k,e}=slot
-      dot.setAttribute('cx',String(x));dot.setAttribute('cy',String(y))
-      line.setAttribute('points',`${x},${y} ${k} ${e}`)
-      text.setAttribute('x',String((k[0]+e[0])/2));text.setAttribute('y',String(k[1]-6))
-      const symbol=flowSymbol(dx,dy,flow.dot(camera.position)>0,item.symbol)
-      if(symbol!==item.symbol){item.symbol=symbol;text.textContent=caption(name,symbol,inlet)}
+  function draw(anchors:{x:number;y:number;dx:number;dy:number;inlet:boolean}[],corners:number[][],w:number,h:number,reserved:number[][]){
+    const xs=corners.map(p=>p[0]),left=Math.min(...xs),right=Math.max(...xs)
+    const y=Math.max(20,Math.min(...corners.map(p=>p[1]))-68)
+    const box=[Math.min(left,w/2-94)-4,y-13,Math.max(right,w/2+94)+4,y+13]
+    const visible=left>6&&right<w-6&&y+20<Math.min(...corners.map(p=>p[1]))
+    ruler.toggleAttribute('hidden',!visible)
+    if(visible){
+      reserved.push(box)
+      line.setAttribute('d',`M${left} ${y-6}v12m0 -6H${right}m0 -6v12`)
+      size.setAttribute('x',String(w/2));size.setAttribute('y',String(y+4))
+    }
+    anchors.forEach((anchor,i)=>{
+      const arrow=arrows[i]
+      if(Math.hypot(anchor.dx,anchor.dy)<4){arrow.toggleAttribute('hidden',true);return}
+      const {bounds,transform}=portArrow(anchor,corners)
+      const hide=bounds[0]<2||bounds[1]<2||bounds[2]>w-2||bounds[3]>h-2||reserved.some(b=>overlap(b,bounds))||
+        anchors.some(({x:a,y:b})=>overlap([a-7,b-7,a+7,b+7],bounds))
+      arrow.toggleAttribute('hidden',hide)
+      if(hide)return
+      reserved.push(bounds)
+      arrow.setAttribute('transform',transform)
     })
   }
   return {svg,draw}
+}
+
+export function portLeaders(helpers:ReturnType<typeof guides>,offset:T.Vector3,f?:Field,setup?:Case){
+  const svg=document.createElementNS(ns,'svg')
+  svg.setAttribute('class','port-leaders');svg.setAttribute('pointer-events','none')
+  const extra=setup?annotations(helpers):undefined
+  const corners=helpers.corners.map(p=>p.clone().add(offset))
+  const ports=helpers.ports.map(({port,center,flow,inlet})=>{
+    const g=document.createElementNS(ns,'g'),line=document.createElementNS(ns,'polyline')
+    const dot=document.createElementNS(ns,'circle'),text=document.createElementNS(ns,'text')
+    g.dataset.port=port.face
+    const name=port.side+(inlet?' 入口':' 出口')+(setup?' · '+fluid(setup,port.side):'')
+    const title=document.createElementNS(ns,'tspan');text.append(title)
+    if(f){
+      const value=inlet?f.inletsK[port.side==='A'?0:1]:f.metrics['T_out_'+port.side].value
+      const temp=document.createElementNS(ns,'tspan')
+      temp.setAttribute('x','0');temp.setAttribute('dy','16');temp.textContent=value==null?'—':`${value.toFixed(1)} K`
+      text.append(temp)
+    }
+    dot.setAttribute('r','3.5');dot.setAttribute('fill','#ffffff');dot.setAttribute('stroke','currentColor');dot.setAttribute('stroke-width','1.5')
+    g.append(line,dot,text);svg.append(g)
+    const origin=center.clone().add(offset),end=origin.clone().addScaledVector(flow,offset.length()*.25)
+    return {g,line,dot,text,title,origin,end,inlet,flow,name,symbol:'',width:0,height:0,baseline:0}
+  })
+  function draw(show:boolean,camera:T.Camera,project:(p:T.Vector3)=>number[],w:number,h:number,reserved:number[][]){
+    extra?.svg.toggleAttribute('hidden',!show)
+    if(!show){for(const {g} of ports)g.toggleAttribute('hidden',true);return}
+    const anchors=ports.map(item=>{
+      const {origin,end,inlet,flow,name}=item,[x,y]=project(origin),[u,v]=project(end)
+      const symbol=setup?'':flowSymbol(u-x,v-y,flow.dot(camera.position)>0,item.symbol)
+      if(!item.width||symbol!==item.symbol){
+        item.g.removeAttribute('hidden');item.symbol=symbol;item.title.textContent=setup?name:caption(name,symbol,inlet)
+        const {width,height,y}=item.text.getBBox()
+        item.width=width;item.height=height;item.baseline=-y-height/2
+      }
+      return {x,y,dx:u-x,dy:v-y,inlet,width:item.width,height:item.height}
+    })
+    const projected=corners.map(project),obstacles=extra?reserved.slice():reserved
+    extra?.draw(anchors,projected,w,h,obstacles)
+    const slots=leaders(anchors,w,h,projected,obstacles)
+    ports.forEach((item,i)=>{
+      const {g,line,dot,text}=item,slot=slots[i]
+      g.toggleAttribute('hidden',!slot)
+      if(!slot)return
+      const {x,y}=anchors[i],{k,e}=slot
+      dot.setAttribute('cx',String(x));dot.setAttribute('cy',String(y))
+      line.setAttribute('points',`${x},${y} ${k} ${e}`)
+      text.setAttribute('text-anchor',slot.align)
+      text.setAttribute('transform',`translate(${slot.tx} ${k[1]+item.baseline})`)
+    })
+  }
+  return {svg,draw,guide:extra?.svg}
 }
 
 export type AxisView=`${'+'|'-'}${'X'|'Y'|'Z'}`
 
 export function projectAxis(camera:T.Camera,i:number,p:T.Vector3){
   p.set(0,0,0).setComponent(i,1).transformDirection(camera.matrixWorldInverse)
-  return p.set(27*p.x,-27*p.y,p.z)
+  return p.set(31*p.x,-31*p.y,p.z)
 }
 
 // A pole hides its antipode. Activate the front button again to reverse the view.
@@ -91,7 +145,7 @@ export function axisTarget(view:AxisView,depth:number):AxisView|undefined{
 
 export function gizmo(dial:HTMLElement,orient:(view:AxisView)=>void){
   const svg=document.createElementNS(ns,'svg')
-  svg.setAttribute('viewBox','-38 -38 76 76');svg.setAttribute('aria-hidden','true');dial.append(svg)
+  svg.setAttribute('viewBox','-44 -44 88 88');svg.setAttribute('aria-hidden','true');dial.append(svg)
   const items=['#c23b3b','#2e8f43','#2b62b8'].map((color,i)=>{
     const line=document.createElementNS(ns,'line'),axis=axes[i].toUpperCase(),plane=['YZ','XZ','XY'][i]
     line.setAttribute('stroke',color);svg.append(line)
@@ -126,7 +180,6 @@ export function gizmo(dial:HTMLElement,orient:(view:AxisView)=>void){
   function draw(camera:T.Camera){
     for(const {i,line,ends,p} of items){
       projectAxis(camera,i,p)
-      line.setAttribute('x1',String(-p.x));line.setAttribute('y1',String(-p.y))
       line.setAttribute('x2',String(p.x));line.setAttribute('y2',String(p.y))
       for(const update of ends)update(p)
     }

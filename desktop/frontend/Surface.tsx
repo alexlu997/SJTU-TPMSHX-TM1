@@ -1,6 +1,7 @@
 import {useLayoutEffect,useRef,useState,type ReactNode} from 'react'
 import * as T from 'three'
-import type {Probe} from './data'
+import type {Case,Probe} from './data'
+import type {Display} from './Fields'
 import {gridMaterial,lattice,pick,planes,setClip,setScale,updateLatticeScalars} from './geometry'
 import {defaultMap,type ColorMap} from './colormaps'
 import {digest,phaseCodes,testing,transfers,useMesh,type Source} from './mesh'
@@ -10,19 +11,22 @@ import {viewport} from './viewport'
 import {benchmark,fieldTimings} from './bridge'
 import './surface.css'
 
-const modes=['简化外表面','TPMS 晶格','晶格剖切']
 const labels=['流体 A','流体 B','固体 S']
 function Options({items,index,select,name}:{items:string[];index:number;select:(i:number)=>void;name:string}){
   return <div role="group" aria-label={name} className="seg">{items.map((item,i)=><button key={item} aria-pressed={index===i} onClick={()=>select(i)}>{item}</button>)}</div>
 }
 
-type Props=Source & {legend?:ReactNode;map?:ColorMap;independent?:boolean;probe?:Probe|null;onPick?:(p:Probe|null)=>void}
+type Props=Source & {
+  setup?:Case;mode?:number;display?:Display;settingsOpen?:boolean;legend?:ReactNode
+  map?:ColorMap;independent?:boolean;probe?:Probe|null;onPick?:(p:Probe|null)=>void
+}
 export default function Surface(props:Props){
   const {grid,f,field,onPick,probe,map=defaultMap,independent}=props
-  const [showPorts,setShowPorts]=useState(true)
+  const [ports,setShowPorts]=useState(true)
   const target=useRef<HTMLDivElement>(null),view=useRef<ReturnType<typeof viewport>>(undefined)
-  const [failed,setFailed]=useState(false),[mode,setMode]=useState(f?0:1)
-  const [phase,setPhase]=useState(2),[detail,setDetail]=useState(0)
+  const [failed,setFailed]=useState(false),mode=props.mode??1
+  const [setupPhase,setPhase]=useState(2),[setupDetail,setDetail]=useState(0)
+  const {phase,detail,ports:showPorts}=props.display??{phase:setupPhase,detail:setupDetail,ports}
   const [axis,setAxis]=useState(1),[fraction,setFraction]=useState(.5)
   const distance=grid.domain_m[axis]*fraction,clipping=mode===2,hasMesh=mode!==0
   const {mesh,error}=useMesh(props,phase,detail,hasMesh&&!failed)
@@ -30,22 +34,27 @@ export default function Surface(props:Props){
   const [ready,setReady]=useState(false)
   const hit=useRef<(h?:T.Intersection)=>void>(()=>{})
   useLayoutEffect(()=>{
-    hit.current=h=>onPick?.(h&&f?pick(h,f,fieldCodes[field]):null)
+    hit.current=h=>{
+      const p=h&&f?pick(h,f,fieldCodes[field]):null
+      if(p)p.phase=field
+      onPick?.(p)
+    }
   },[f,field,onPick])
   useLayoutEffect(()=>{
-    const v=viewport(target.current!,grid,h=>hit.current(h),()=>setFailed(true))
+    const v=viewport(target.current!,grid,h=>hit.current(h),()=>setFailed(true),f,props.setup)
     if(!v){setFailed(true);return}
     view.current=v
     return ()=>{v.dispose();view.current=undefined}
-  },[grid])
-  useLayoutEffect(()=>{view.current?.mark(probe?.world)},[probe,grid])
-  useLayoutEffect(()=>{view.current?.measure()},[grid,clipping])
+  },[grid,f,props.setup])
+  useLayoutEffect(()=>{
+    view.current?.measure();view.current?.mark(probe?.world)
+  },[probe,grid,clipping,props.settingsOpen])
   const surface=useRef<{obj:T.Mesh<T.BufferGeometry,T.ShaderMaterial>;field?:string}>(undefined)
   const planeField=hasMesh?undefined:field
   useLayoutEffect(()=>{
     const v=view.current
     if(!v||failed)return
-    const obj=hasMesh?(mesh?.indices.length?lattice(mesh,v.clip,f):null):
+    const obj=hasMesh?(mesh?.indices.length?lattice(mesh,v.clip,f??grid):null):
       f&&planeField!==undefined?new T.Mesh(planes(f),gridMaterial(f,planeField)):null
     setReady(!!obj)
     if(obj){
@@ -83,6 +92,7 @@ export default function Surface(props:Props){
   useLayoutEffect(()=>{
     const v=view.current,obj=surface.current?.obj
     if(!v||failed)return
+    if(obj&&!f)obj.material.uniforms.showPorts.value=showPorts
     if(obj&&f)setScale(obj.material,map,independent?f.ranges[field]:f.limits)
     v.render()
     if(benchmark&&obj&&f&&mode===0&&fieldTimings.unpacked&&!fieldTimings.submitted)fieldTimings.submitted=performance.now()
@@ -91,14 +101,11 @@ export default function Surface(props:Props){
   function stop(e:React.SyntheticEvent){e.stopPropagation()}
   const status=error||(!d?'正在提取晶格…':!d.vertex_count?'此相为空，未生成网格':'')
   return <div className="scene" data-triangles={d?.triangle_count} data-topology={d?.topology} data-mode={mode} data-ready={ready&&!failed} data-phase={phaseCodes[phase]} data-field={field===undefined?'':fieldCodes[field]}>
-    <div className="scene-tools">
-      {f&&<Options name="三维模式" items={modes} index={mode} select={i=>change(setMode,i)}/>}
-      {hasMesh&&<>
-        <Options name="晶格相" items={labels} index={phase} select={i=>change(setPhase,i)}/>
-        <Options name="精细度" items={['低','中','高']} index={detail} select={i=>change(setDetail,i)}/>
-      </>}
+    {!f&&<div className="scene-tools">
+      <Options name="晶格相" items={labels} index={phase} select={i=>change(setPhase,i)}/>
+      <Options name="精细度" items={['低','中','高']} index={detail} select={i=>change(setDetail,i)}/>
       <label className="port-switch"><input type="checkbox" checked={showPorts} onChange={e=>setShowPorts(e.target.checked)}/>端口标注</label>
-    </div>
+    </div>}
     <div className="scene-frame">
       <div className="surface" ref={target}/>
       {clipping&&<div className="clip-controls" onPointerDown={stop} onPointerUp={stop} onClick={stop} onWheel={stop}>

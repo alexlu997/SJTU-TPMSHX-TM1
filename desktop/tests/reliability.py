@@ -9,6 +9,7 @@ from uuid import uuid4
 
 from installed_checks import (HERE, REPORTS, children, clean_env, install, kill_worker, post, processes,
                               sha, wait, window)
+from test_engine import check_job_inlets
 
 
 class Desktop:
@@ -123,18 +124,31 @@ def probe_dpi(ui):
         ui.until("q('.surface canvas').width===Math.floor(q('.surface canvas').clientWidth*Math.min(devicePixelRatio,2))")
         size3 = ui.js("size('.surface canvas')")
         assert not factor or size3[0] == factor
-        ui.js("{let s=size('.surface canvas'),scale=s[2]/(1.28*Math.hypot(60,30,30));hit('.surface canvas',.5-4.5*1.25*scale/s[1],.5-2.5*1.25*scale/s[2])}")
-        ui.until("q('.hint button')")
-        xyz = ui.js("text('.hint')")
-        ui.js("click('切片')")
-        ui.until("q('.plot canvas')?.hasAttribute('height')&&Math.abs(size('.plot canvas')[3]-devicePixelRatio*size('.plot canvas')[1])<=2")
-        size2 = ui.js("size('.plot canvas')")
+        # The full-face ports locate the projected domain independently of legend clearance.
+        ui.js('''{const s=size('.surface canvas'),port=face=>q(`[data-port=${face}] circle`),
+          left=port('x_min').cx.baseVal.value,right=port('x_max').cx.baseVal.value,
+          top=port('y_max').cy.baseVal.value,bottom=port('y_min').cy.baseVal.value;
+          hit('.surface canvas',(left+(right-left)*19.5/48)/s[1],(bottom-(bottom-top)*14.5/24)/s[2])}''')
+        ui.until("q('.readings h3 button')&&q('.scale .pointer')")
+        xyz = ui.js("text('.readings')")
+        assert ui.js("q('.pointer').dataset.kelvin===q('.reading').dataset.exact&&!q('.scene-frame .hint')")
+        ui.js("q('.readings button').click()")
+        ui.until("!q('.pointer,.reading,.readings button,.surface .probe:not([hidden])')")
+        ui.js("click('二维')")
+        ui.until("q('.plot canvas')?.hasAttribute('height')")
+        # The plot and its backing store have separate ResizeObservers. Sample one settled frame.
+        ui.js('new Promise(done=>requestAnimationFrame(()=>requestAnimationFrame(()=>done(true))))')
+        def plot_size():
+            s = ui.js("size('.plot canvas')")
+            return s if all(abs(s[i+2]-s[0]*s[i]) <= 2 for i in (1, 2)) else None
+        size2 = wait(plot_size)
         ui.js("hit('.plot canvas',.47,.53)")
         ui.until("q('.hint button')")
         xy = ui.js("text('.hint')")
+        assert ui.js("q('.pointer').dataset.kelvin===q('.reading').dataset.exact")
         rows.append(dict(factor=factor, xyz=xyz, xy=xy, size3=size3, size2=size2))
         print(rows[-1], flush=True)
-        assert '(19, 14, 23)' in xyz and '22，11，12' in xy, (xyz, xy)
+        assert '单元索引（从 0 起）19，14，23' in xyz and '22，11，12' in xy, (xyz, xy)
         assert abs(size2[3]-size2[0]*size2[1])<=2 and abs(size2[4]-size2[0]*size2[2])<=2
         ui.js("click('三维')")
         ui.until("q('.scene[data-ready=true]')")
@@ -206,7 +220,98 @@ def reconnect(ui, peer, child=None):
                 worker=ui.worker, retired=history)
 
 
+def check_precision(ui):
+    ui.js("q('.project>button').click()")
+    ui.until("q('.menu button')")
+    ui.js("document.querySelectorAll('.menu button')[3].click()")
+    ui.until("text('footer').includes('92 × 14 × 10')&&q('.plan > svg')")
+    ui.js('''window.ta=q('[aria-label="A 侧入口温度"]');ta.focus()''')
+    raw = ui.js('ta.value')
+    assert raw == '422.0583382933427' and ui.js("getComputedStyle(ta.nextElementSibling).display==='none'")
+    ui.js('ta.blur()')
+    assert ui.js('[ta.value,ta.title,ta.nextElementSibling.textContent]') == [raw, f'完整值 {raw} K', '422.06']
+    ui.js("ta.focus();edit(ta,'420.125');ta.blur()")
+    ui.until("ta.value==='420.125'&&text('footer').includes('420.13')&&button('开始计算')")
+    ui.js("click('还原预设')")
+    ui.until(f"ta.value==='{raw}'&&button('开始计算')")
+    return dict(raw=raw, compact=ui.js('ta.nextElementSibling.textContent'))
+
+
+def check_drawers(ui):
+    rows = []
+    ui.js("click('等轴');click('剖切')")
+    ui.until("q('.scene[data-mode=\"2\"][data-ready=true]')", 60)
+    for width, height in ((940, 610), (1119, 610), (1120, 610), (1161, 610), (1300, 760), (2560, 1369)):
+        ui.js(dict(method='Emulation.setDeviceMetricsOverride', params=dict(width=width, height=height,
+                                                                           deviceScaleFactor=1, mobile=False)))
+        ui.until(f"innerWidth==={width}&&!!q('.history-trigger')==={str(width < 1120).lower()}")
+        ui.js('new Promise(done=>requestAnimationFrame(()=>requestAnimationFrame(()=>done(true))))')
+        assert ui.js('''(()=>{const frame=q('.scene-frame').getBoundingClientRect(),
+          boxes=['.clip-controls','.gizmo','.scale'].map(s=>q('.scene-frame '+s).getBoundingClientRect()),
+          tick=getComputedStyle(q('.scale span'));
+          return !q('.scene-frame .hint,.scale > div > div')&&boxes[2].width===92&&
+            tick.color==='rgb(15, 23, 42)'&&tick.fontSize==='12.5px'&&tick.fontWeight==='600'&&
+            tick.fontFamily.includes('Segoe UI')&&tick.fontVariantNumeric==='tabular-nums'&&
+            q('.gizmo-dial').offsetWidth===88&&q('.gizmo-dial').offsetHeight===88&&
+            Math.abs(boxes[0].bottom-frame.bottom+(frame.width<920?46:10))<1&&
+            Math.abs(boxes[0].left+boxes[0].right-frame.left-frame.right)<1&&
+            boxes.every((a,i)=>boxes.slice(i+1).every(b=>a.right<=b.left||a.left>=b.right||a.bottom<=b.top||a.top>=b.bottom))})()''')
+        canvas = ui.js("size('.surface canvas')[1]")
+        rows.append(dict(width=width, height=height, canvas=canvas))
+        if width >= 1120:
+            assert ui.js("!!q('nav')&&!!q('aside')&&!q('.drawer')")
+            continue
+        assert canvas >= 890 and ui.js("!q('nav')&&!q('aside')")
+        ui.js("hit('.surface canvas',.5,.5)")
+        ui.until("q('.scale .pointer')&&!q('aside')")
+        for trigger, target in [('.history-trigger', '.setup'), ('.status button', '.verdict'),
+                                ('header>button:last-child', '.verdict')]:
+            ui.js(f"q('{trigger}').focus();q('{trigger}').click()")
+            ui.until(f"q('dialog:modal')&&document.activeElement===q('{target}')")
+            assert ui.js("!!q('nav')!==!!q('aside')")
+            if trigger == '.status button':
+                assert ui.js("q('.scale .pointer').dataset.kelvin===q('.reading').dataset.exact")
+                ui.js("q('.readings h3 button').click()")
+                ui.until("!q('.pointer,.reading,.readings button,.surface .probe:not([hidden])')")
+            for event in ('keyDown', 'keyUp'):
+                ui.js(dict(method='Input.dispatchKeyEvent', params=dict(type=event, key='Escape', code='Escape',
+                                                                        windowsVirtualKeyCode=27)))
+            ui.until(f"!q('.drawer')&&document.activeElement===q('{trigger}')")
+    ui.js(dict(method='Emulation.clearDeviceMetricsOverride', params={}))
+    ui.js("click('外表面')")
+    ui.until("q('.scene[data-mode=\"0\"][data-ready=true]')")
+    return rows
+
+
+def check_settings(ui):
+    def key(name, code):
+        for event in ('keyDown', 'keyUp'):
+            ui.js(dict(method='Input.dispatchKeyEvent', params=dict(type=event, key=name, code=name,
+                                                                    windowsVirtualKeyCode=code)))
+
+    ui.js("q('.palette>button').click()")
+    ui.until("document.activeElement===q('[aria-selected=true]')")
+    for name, code, expected in [('End', 35, 'Inferno'), ('ArrowUp', 38, 'Plasma'), ('Home', 36, 'Turbo'),
+                                 ('ArrowDown', 40, 'Coolwarm')]:
+        key(name, code)
+        ui.until(f"document.activeElement.dataset.colormap==='{expected}'")
+    for _ in range(8):
+        key('Tab', 9)
+        assert ui.js("!!document.activeElement.closest('[role=dialog]')")
+    key('Home', 36)
+    assert ui.js("document.activeElement.ariaLabel==='端口标注'&&q('.palette>button').dataset.colormap==='Coolwarm'")
+    key('Escape', 27)
+    ui.until("!q('[role=dialog]')&&document.activeElement===q('.palette>button')")
+    ui.js("q('aside button').click()")
+    ui.until("!q('aside')")
+    ui.js("q('.status button').click()")
+    ui.until("document.activeElement===q('.verdict')")
+    assert ui.js("!q('.scene-frame .hint,.readings button')")
+
+
 def pause_resume(ui):
+    ui.js("edit(q('[aria-label=\"A 侧入口温度\"]'), 415.375)")
+    ui.until("text('footer').includes('415.38')&&button('开始计算')")
     child, pid = ui.solve()
     assert ui.js("q('[data-run]').disabled")
     assert_error(ui, "rpc('describe',{id:q('[data-run]').dataset.job})", '计算中')
@@ -236,13 +341,18 @@ def pause_resume(ui):
     final = ui.run/'jobs'/job['id']
     output = json.loads((final/'terminal.json').read_text())['outputs']
     assert json.loads((final/'job.json').read_text())['route'] == 'run.resume'
-    ui.js("click('TPMS 晶格')")
+    wire = ui.js("rpc('describe',{id:q('[data-run]').dataset.job})")
+    ui.js("rpc('fields',{id:'" + wire['descriptor']['resource_id'] + "',discard:true}).then(()=>true)")
+    check_job_inlets(child / 'job.json', wire['inletsK'])
+    assert wire['inletsK'] == [415.375, 322.0]
+    ui.js("click('晶格')")
     ui.until("q('.scene[data-ready=true][data-mode=\\\"1\\\"]')&&q('[data-triangles]')")
     tri = ui.js("q('[data-triangles]').dataset.triangles")
-    ui.js("click('简化外表面')")
+    check_settings(ui)
+    ui.js("click('外表面')")
     ui.until("q('.scene[data-mode=\\\"0\\\"][data-ready=true]')")
     return dict(paused=child.name, pid=pid, checkpointBytes=checkpoint.stat().st_size, failed=error,
-                resumed=job['id'], outputs=output, triangles=tri)
+                resumed=job['id'], outputs=output, triangles=tri, inletsK=wire['inletsK'])
 
 
 def faults(ui, result):
@@ -297,9 +407,11 @@ def matrix(dest):
         first = ui.js("q('[data-run]').dataset.job")
         ui.js("click('算例')")
         ui.until("q('.plan svg')")
+        report['precision'] = check_precision(ui)
         ui.air()
         report['resume'] = pause_resume(ui)
         print('Resume:', report['resume'], flush=True)
+        report['drawers'] = check_drawers(ui)
         report['dpi'] = probe_dpi(ui)
         report['faults'] = faults(ui, report['resume'])
         print(report['faults'], flush=True)

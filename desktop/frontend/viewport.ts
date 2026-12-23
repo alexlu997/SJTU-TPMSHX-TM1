@@ -1,5 +1,6 @@
 import * as T from 'three'
 import {OrbitControls} from 'three/examples/jsm/controls/OrbitControls.js'
+import type {Case,Field} from './data'
 import type {Preview} from './Plan'
 import {testing,transfers} from './mesh'
 import {benchmark} from './bridge'
@@ -42,7 +43,7 @@ function pixels(r:T.WebGLRenderer){
 }
 declare global {interface Window {tm1Rotate?:()=>number;tm1Pixels?:()=>ReturnType<typeof pixels>;tm1GPU?:()=>{geometries:number;textures:number}}}
 
-export function viewport(target:HTMLDivElement,grid:Preview,onHit:(hit?:T.Intersection)=>void,onLost:()=>void){
+export function viewport(target:HTMLDivElement,grid:Preview,onHit:(hit?:T.Intersection)=>void,onLost:()=>void,f?:Field,setup?:Case){
   const r=sharedRenderer()
   if(!r||r.getContext().isContextLost())return
   const canvas=r.domElement
@@ -52,8 +53,10 @@ export function viewport(target:HTMLDivElement,grid:Preview,onHit:(hit?:T.Inters
   const clip=new T.Vector4(0,0,0,1),shadow=contactShadow(grid.domain_m,clip)
   const axes=gizmo(target.parentElement!.querySelector<HTMLElement>('.gizmo-dial')!,orient)
   root.position.fromArray(grid.domain_m).multiplyScalar(-.5)
-  const labels=portLeaders(helpers,root.position)
-  root.add(data,helpers.lines,shadow);scene.add(root,camera);target.append(labels.svg)
+  const labels=portLeaders(helpers,root.position,f,setup)
+  root.add(data,helpers.lines,shadow);scene.add(root,camera)
+  if(labels.guide)target.append(labels.guide)
+  target.append(labels.svg)
   camera.up.set(0,0,1);camera.near=.01*diag;camera.far=6*diag
   const controls=new OrbitControls(camera,canvas)
   controls.enablePan=false;controls.minZoom=.4;controls.maxZoom=8
@@ -81,6 +84,8 @@ export function viewport(target:HTMLDivElement,grid:Preview,onHit:(hit?:T.Inters
   function measure(){
     const rect=target.getBoundingClientRect()
     const overlays=Array.from(target.parentElement!.querySelectorAll('.gizmo, .scale, .clip-controls'))
+    const settings=target.closest('article')?.querySelector('.palette [role=dialog]')
+    if(settings)overlays.push(settings)
     const scaleIndex=overlays.findIndex(el=>el.classList.contains('scale'))
     reserved=overlays.map(el=>{
       const b=el.getBoundingClientRect()
@@ -92,14 +97,19 @@ export function viewport(target:HTMLDivElement,grid:Preview,onHit:(hit?:T.Inters
   function resize(){
     w=target.clientWidth;h=target.clientHeight
     if(!w||!h)return
-    const clearance=measure()
+    // Leave room for the legend without shrinking the model to a sliver on narrow screens.
+    const offset=f?Math.max(0,(720-w)/4):0,clearance=measure()+offset
     const radius=diag*Math.max(.64,.64*h/w,h/(4*clearance))
-    camera.left=-radius*w/h;camera.right=radius*w/h;camera.top=radius;camera.bottom=-radius
+    camera.left=radius*(2*offset-w)/h;camera.right=radius*(2*offset+w)/h
+    camera.top=radius;camera.bottom=-radius
     const dpr=Math.min(devicePixelRatio,2)
     if(r!.getPixelRatio()!==dpr)r!.setPixelRatio(dpr)
     camera.updateProjectionMatrix();r!.setSize(w,h);render()
   }
   const unobserve=observeSize(target,resize)
+  // Recheck overlays when a modal drawer or a breakpoint changes the layout.
+  const layout=new MutationObserver(()=>{measure();render()})
+  layout.observe(target.closest('main')!,{childList:true})
   function intersect(e:MouseEvent){
     const rect=canvas.getBoundingClientRect(),ray=new T.Raycaster()
     const [u,v]=relative(e,rect)
@@ -133,11 +143,11 @@ export function viewport(target:HTMLDivElement,grid:Preview,onHit:(hit?:T.Inters
     mark(p?:number[]){point=p?new T.Vector3().fromArray(p).add(root.position):undefined;render()},
     dispose(){
       delete window.tm1Pixels
-      delete window.tm1Rotate;unobserve();controls.removeEventListener('change',render);controls.dispose()
+      delete window.tm1Rotate;layout.disconnect();unobserve();controls.removeEventListener('change',render);controls.dispose()
       canvas.removeEventListener('pointerdown',start,true);canvas.removeEventListener('click',click)
       shadow.geometry.dispose();shadow.material.dispose()
       canvas.removeEventListener('webglcontextlost',onLost)
-      labels.svg.remove()
+      labels.guide?.remove();labels.svg.remove()
       axes.dispose();helpers.dispose();marker.remove();canvas.remove();scene.clear();data.clear();r.renderLists.dispose()
     }}
 }

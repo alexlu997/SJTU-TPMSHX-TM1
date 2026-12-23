@@ -10,8 +10,56 @@ const server=await createServer({root,configFile:false,server:{middlewareMode:tr
 after(()=>server.close())
 const {maps,defaultMap,tables,colorIndex,extent}=await server.ssrLoadModule('/frontend/colormaps.ts')
 const {axisTarget,guides,projectAxis}=await server.ssrLoadModule('/frontend/guides.ts')
-const {flowSymbol,leaders,crosses,overlap}=await server.ssrLoadModule('/frontend/leaders.ts')
+const {flowSymbol,leaders,crosses,overlap,portArrow}=await server.ssrLoadModule('/frontend/leaders.ts')
 const {contactShadow,gridMaterial,lattice,pick,planes,setClip,setScale,updateLatticeScalars,visibleHit}=await server.ssrLoadModule('/frontend/geometry.ts')
+const {scalePoint,pressure,reading,cell}=await server.ssrLoadModule('/frontend/data.ts')
+const {relative}=await server.ssrLoadModule('/frontend/dpi.ts')
+const {section,levels}=await server.ssrLoadModule('/frontend/sections.ts')
+const {compact,request}=await server.ssrLoadModule('/frontend/workbench/SetupInspector.tsx')
+
+test('compact inputs never change the raw request',()=>{
+  const form={tpms:'Gyroid',nx:'92',ny:'14',nz:'10',ta:'422.0583382933427',tb:'300.03908245097393',ua:'22.059876',ub:'.1337456'}
+  const before=request(3,form)
+  assert.deepEqual(['ta','tb','ua','ub'].map(k=>compact(form[k],k[0]==='t'?'K':'m/s')),['422.06','300.04','22.06','0.1337'])
+  assert.equal(compact('7','mm'),'7');assert.equal(compact('','mm'),'')
+  assert.deepEqual(request(3,form),before);assert.equal(before.ta,422.0583382933427)
+})
+
+test('both signed wall contours use the model coefficients and the actual face phase',async()=>{
+  const {default:model}=await import('../../src/tm1/model_configs/model_parameters_v1.json',{with:{type:'json'}})
+  for(const topology of ['Gyroid','Diamond']){
+    const [a,b]=model.geometry.level_set_coefficients[topology],r=.6/7,c=a*r+b*r*r
+    assert.deepEqual(levels(topology,7,.6,.01),[.01-c,.01+c])
+    for(const [u,v] of [[0,1],[0,2],[2,1]]){
+      const pair=section(topology,7,.6,u,v,0)
+      assert.equal(new Set(pair).size,2);assert.ok(pair.every(d=>d.startsWith('M')))
+      assert.notDeepEqual(pair,section(topology,7,.6,u,v,1.1))
+      assert.notDeepEqual(pair,section(topology,7,.7,u,v,0))
+    }
+  }
+})
+
+test('each arrow stays outside the frame on its physical port centerline',()=>{
+  const corners=Array.from({length:8},(_,i)=>[i&1?500:100,i&2?300:100])
+  const ports=[{x:100,y:200,dx:1,dy:0,inlet:true},{x:500,y:200,dx:1,dy:0,inlet:false},
+    {x:440,y:100,dx:0,dy:1,inlet:true},{x:160,y:300,dx:0,dy:1,inlet:false}]
+  const arrows=ports.map(p=>portArrow(p,corners))
+  assert.deepEqual(arrows.map(a=>a.transform),['translate(44,200) rotate(0) scale(1)','translate(518,200) rotate(0) scale(1)',
+    'translate(440,44) rotate(90) scale(1)','translate(160,318) rotate(90) scale(1)'])
+  assert.ok(arrows.every(a=>!overlap(a.bounds,[100,100,500,300])))
+  assert.deepEqual(portArrow({...ports[0],x:140},corners),arrows[0])
+})
+
+test('leaders clear the bottom clip bar and adjacent controls',()=>{
+  for(const w of [894,1073,640,629,721,1962]){
+    const h=417,d=w<920?150:202,y=h-(w<920?46:10)
+    const reserved=[[12,h-(w<720?125:98),w<720?102:w<760?202:210,h-10],[w/2-d,y-41,w/2+d,y],[w-104,.17*h,w-12,.83*h]]
+    assert.ok(reserved.every((r,i)=>!reserved.slice(i+1).some(b=>overlap(r,b))))
+    const ports=[{x:w/2,y:290,dx:0,dy:20,inlet:false,height:32}]
+    const [slot]=leaders(ports,w,h,[[0,0],[w,300]],reserved)
+    assert.ok(slot&&reserved.every(b=>!overlap(b,slot.label)&&!crosses([w/2,290],slot.k,b)&&!crosses(slot.k,slot.e,b)))
+  }
+})
 const {trilinearSampleCellField}=await server.ssrLoadModule('/frontend/recolor.ts')
 const axes=[[0,.125,.5,1],[0,.25,1],[0,.75,1]].map(a=>new Float64Array(a))
 const f={axes,shape:[3,2,2],values:[Float64Array.from({length:12},(_,i)=>300+i)],limits:[300,311]}
@@ -67,13 +115,26 @@ test('the six exterior faces follow winding and axis order',()=>{
   g.dispose()
 })
 
+test('temperature endpoints clamp without expanding the LUT; probes retain the selected source',()=>{
+  const limits=[300,418]
+  assert.deepEqual(scalePoint(422,limits),{y:0,outside:'超上限'})
+  assert.deepEqual(scalePoint(299,limits),{y:100,outside:'低于下限'})
+  assert.deepEqual(scalePoint(300,[300,300]),{y:50,outside:''})
+  assert.deepEqual(scalePoint(359,limits),{y:50,outside:''})
+  const p=Object.assign([0,0,0],{phase:1}),f={values:[[300],[301]],shape:[1,1]}
+  assert.equal(reading(f,p),301);p.vertex={kelvin:301.25};assert.equal(reading(f,p),301.25)
+})
+test('pressure labels keep small drops in pascals',()=>{
+  assert.deepEqual([24257.98,721.44,0.0001,0,null].map(pressure),['24.26 kPa','0.72 kPa','0.0001 Pa','0 Pa','—'])
+})
 test('overlapping axial ports use separate labels and avoid controls',()=>{
-  const ports=[true,false].map(inlet=>({x:200,y:150,dx:0,dy:0,inlet}))
+  const ports=[true,false].map(inlet=>({x:200,y:150,dx:0,dy:0,inlet,width:60,height:35}))
   const gizmo=[7,209,201,295],scale=[295,15,393,285]
   for(const reserved of [[gizmo],[gizmo,scale]]){
     const slots=leaders(ports,400,300,[[120,65],[280,235]],reserved)
     assert.ok(!overlap(slots[0].label,slots[1].label))
     for(const {k,e,label} of slots)for(const rect of reserved){
+      assert.ok(Math.abs(Math.abs(k[0]-e[0])-14)<1e-12);assert.equal(k[1],e[1]);assert.ok(label[3]-label[1]>=35)
       assert.ok(!overlap(label,rect)&&!crosses([200,150],k,rect)&&!crosses(k,e,rect))
     }
   }
@@ -93,7 +154,7 @@ test('gizmo axes follow the camera and the front pole flips to its hidden antipo
   for(const [i,axis] of ['X','Y','Z'].entries()){
     projectAxis(camera,i,p)
     assert.ok(Math.abs(p.z-(i===1?-1:1)/Math.sqrt(3))<1e-12)
-    assert.ok(Math.abs(Math.hypot(p.x,p.y)-27*Math.sqrt(2/3))<1e-12)
+    assert.ok(Math.abs(Math.hypot(p.x,p.y)-31*Math.sqrt(2/3))<1e-12)
     assert.equal(axisTarget('+'+axis,p.z),'+'+axis)
     assert.equal(axisTarget('-'+axis,-p.z),'-'+axis)
   }
@@ -155,9 +216,7 @@ test('shell picks half-open nonuniform cells, including the maximum corner',()=>
   obj.geometry.dispose();material.dispose();assert.ok(released)
 })
 
-test('CSS picks select the same 2D and 3D cells at 150% and 200% scale',async()=>{
-  const {relative}=await server.ssrLoadModule('/frontend/dpi.ts')
-  const {cell}=await server.ssrLoadModule('/frontend/data.ts')
+test('CSS picks select the same 2D and 3D cells at 150% and 200% scale',()=>{
   const obj=new T.Mesh(planes(f),gridMaterial(f,0))
   const camera=new T.OrthographicCamera(0,1,1,0,.1,5);camera.position.z=2;camera.updateMatrixWorld()
   for(const scale of [1.5,2]){
