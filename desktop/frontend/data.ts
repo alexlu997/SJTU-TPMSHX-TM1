@@ -6,7 +6,7 @@ export type Case = {
   fluid_A: Inlet; fluid_B: Inlet; solver:{Nx:number;Ny:number;Nz:number}
 }
 type Inlet = { type:string; T_in_K:number; u_mps:number; P_in_Pa:number }
-export type Session = { cases:Case[]; hello:{ protocol:string; package_version:string; native_libraries:{name:string}[] } }
+export type Session = { generation:number; cases:Case[]; hello:{ protocol:string; package_version:string; native_libraries:{name:string}[] } }
 export type Job = { id:string; state:string; resumeFailed?:boolean; warnings:{message:string}[]; progress:number|null; error?:string }
 export type Metric = {value:number|null;unit:string;status:string}
 export type Field = {

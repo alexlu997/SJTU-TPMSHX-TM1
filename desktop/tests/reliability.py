@@ -178,10 +178,12 @@ def session_dir(ui, peer=None):
 
 def reconnect(ui, peer, child=None):
     before = session_dir(ui, peer)
+    history = ui.js("[...document.querySelectorAll('[data-job]')].map(b=>b.dataset.job)")
     form = ui.js("[grid(),text('.project'),[...document.querySelectorAll('.number input')].map(x=>x.value)]")
     kill_worker(ui.worker, ui.proc.pid, ui.dest)
     ui.until("button('重新连接')")
     message = ui.js("text('[role=alert]')")
+    assert ui.js("!q('[data-job]')")
     assert '计算服务已' in message and before.is_dir()
     if child:
         wait(lambda: child not in processes())
@@ -196,11 +198,18 @@ def reconnect(ui, peer, child=None):
     ui.pids.add(ui.worker)
     assert ui.generation != old and not before.exists() and peer.is_dir()
     assert_error(ui, "rpc('job',{action:'status',generation:"+str(old)+"})", '断开')
-    return dict(message=message, form=form, orphan=orphan_files, generation=ui.generation, worker=ui.worker)
+    assert ui.js("!q('[data-job]')")
+    for job in history:
+        assert_error(ui, "rpc('describe',{id:'"+job+"'})", '本次会话')
+        assert_error(ui, "rpc('show_files',{jobId:'"+job+"'})", '本次会话')
+    return dict(message=message, form=form, orphan=orphan_files, generation=ui.generation,
+                worker=ui.worker, retired=history)
 
 
 def pause_resume(ui):
     child, pid = ui.solve()
+    assert ui.js("q('[data-run]').disabled")
+    assert_error(ui, "rpc('describe',{id:q('[data-run]').dataset.job})", '计算中')
     ui.js("click('暂停')")
     ui.until("button('恢复计算')", 45)
     state = json.loads((child/'terminal.json').read_text())
@@ -216,6 +225,10 @@ def pause_resume(ui):
         assert ui.js("rpc('job',{action:'status'}).then(s=>s.state)") == 'paused'
     finally:
         away.rename(checkpoint)
+    ui.js("q('[data-run]').click()")
+    ui.until("q('.plot canvas')&&text('header').includes('已暂停')")
+    ui.js("click('算例')")
+    ui.until("button('恢复计算')&&grid().join()==='48,24,24'")
     ui.js("click('恢复计算')")
     ui.until("q('.scene[data-ready=true]')", 90)
     job = ui.js("rpc('job',{action:'status'})")
@@ -279,6 +292,11 @@ def matrix(dest):
     ui = Desktop(dest)
     try:
         ui.start()
+        ui.js("click('开始计算')")
+        ui.until("q('.plot canvas')")
+        first = ui.js("q('[data-run]').dataset.job")
+        ui.js("click('算例')")
+        ui.until("q('.plan svg')")
         ui.air()
         report['resume'] = pause_resume(ui)
         print('Resume:', report['resume'], flush=True)
@@ -294,6 +312,7 @@ def matrix(dest):
             descriptor = ui.js("rpc('describe',{id:'"+report['resume']['resumed']+"'})")['descriptor']
             assert (session_dir(ui, peer)/(descriptor['resource_id']+'.bin')).exists()
             report['crashIdle'] = reconnect(ui, peer)
+            assert report['crashIdle']['retired'] == [report['resume']['resumed'], first]
             child, pid = ui.solve()
             report['crashRunning'] = reconnect(ui, peer, pid)
             print('Reconnect:', report['crashIdle'], report['crashRunning'], flush=True)

@@ -206,6 +206,33 @@ def check_scene(report, label, saved, i):
     return meshes
 
 
+def check_history(report, saved):
+    history = report['history']
+    assert history['before'] == history['after'] and history['after'][0] == '11' and '392.75' in history['after']
+    assert history['pixels'] == report['initialPixels'] and len(history['pixels']) == 3
+    for restored, original in zip((history['first'], history['second']), report['cases'][:2], strict=True):
+        for key in ('grid', 'summary', 'status'):
+            assert restored[key] == original[key]
+        wire = restored['wire']
+        for key in ('sha256', 'metrics', 'converged', 'requirements', 'status'):
+            assert wire[key] == original['wire'][key]
+        desc = wire['descriptor']
+        for key in ('job_id', 'result_id', 'cell_shape', 'format'):
+            assert desc[key] == original['wire']['descriptor'][key]
+        assert desc['resource_id'] != original['wire']['descriptor']['resource_id']
+    scene = report[report['cases'][1]['label'] + ' scene']
+    for key in ('shell', 'solid', 'recolored'):
+        assert history[key]['hash'] == scene[key]['hash']
+    solid, recolored = (history[k]['transfers'] for k in ('solid', 'recolored'))
+    for key in ('geometryHash', 'lastHash', 'described', 'opened', 'consumed', 'geometryRebuilds'):
+        assert solid[key] == recolored[key]
+    assert recolored['displayHash'] == scene['recolored']['transfers']['displayHash']
+    assert solid['descriptor']['job_id'] == history['second']['wire']['descriptor']['job_id']
+    cfg = reference(1)
+    check_mesh(history['recolored'], cfg, cfg.geometry.tpms, 'S', saved, 'Ta')
+    return check_mesh(history['solid'], cfg, cfg.geometry.tpms, 'S', saved, 'Ts')
+
+
 def check_webview(dest):
     report = json.loads((dest / 'self-check.json').read_text(encoding='utf-8'))
     assert report['passed'], report.get('error')
@@ -218,6 +245,8 @@ def check_webview(dest):
         saved, row = verify(by_id[wire['descriptor']['result_id']], i, wire)
         if len(SHAPES[i]) == 3:
             meshes.extend(check_scene(report, item['label'], saved, i))
+        if i == 1:
+            meshes.append(check_history(report, saved))
         rows.append(row)
     stats = report['transfers']
     assert stats['consumed'] == len(meshes) and stats['discarded'] == 1

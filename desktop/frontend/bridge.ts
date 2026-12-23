@@ -10,7 +10,7 @@ function offline(id:number,message:string){
 }
 window.addEventListener('tm1-exited',e=>offline((e as CustomEvent<number>).detail,'计算服务已退出，请重新连接。'))
 export async function open(){
-  const session=await invoke<Session & {generation:number}>('connect')
+  const session=await invoke<Session>('connect')
   generation=session.generation
   return session
 }
