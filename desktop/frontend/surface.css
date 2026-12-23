@@ -111,7 +111,7 @@
   width: 100%;
   height: 100%;
 }
-.setup-guides > path {stroke: #ffffffd9; stroke-width: 1.5; paint-order: stroke;}
+.setup-guides > path {fill-opacity: .92; stroke: #ffffffd9; stroke-width: 1.5; paint-order: stroke;}
 .setup-guides[hidden], .setup-guides [hidden], .port-leaders [hidden] {display: none;}
 .port-switch {display: inline-flex; align-items: center; gap: 3px; cursor: pointer;}
 .port-switch input {accent-color: var(--accent-main);}
@@ -138,33 +138,33 @@
 .gizmo-dial {
   position: relative;
   isolation: isolate;
-  width: 76px;
-  height: 76px;
+  width: 88px;
+  height: 88px;
   border-radius: 50%;
-  background: #ffffff75;
+  background: transparent;
   transition: background .14s;
 }
 .gizmo-dial:hover, .gizmo-dial:focus-within {background: #ffffffbf;}
-.gizmo-dial svg {width: 100%; height: 100%; stroke-width: 1.6; pointer-events: none;}
+.gizmo-dial svg {width: 100%; height: 100%; stroke-width: 1.8; pointer-events: none;}
 .gizmo-dial button {
   position: absolute;
   left: 50%;
   top: 50%;
-  width: 18px;
-  height: 18px;
+  width: 16px;
+  height: 16px;
   padding: 0;
   border-radius: 50%;
-  font: 700 11px var(--font-sans);
+  font: 700 10.5px var(--font-sans);
 }
 .gizmo-dial button[hidden] {display: none;}
 .gizmo-dial button[data-view^="+"] {background: var(--axis); color: white;}
 .gizmo-dial button[data-view^="-"] {
-  width: 12px;
-  height: 12px;
-  background: color-mix(in srgb, var(--axis) 12%, white);
-  border: 1.5px solid var(--axis);
+  width: 10px;
+  height: 10px;
+  background: color-mix(in srgb, var(--axis) 36%, white);
+  border: 1.5px solid color-mix(in srgb, var(--axis) 78%, white);
 }
-.gizmo-dial button:hover {box-shadow: 0 0 0 2px white, 0 0 0 3px var(--axis);}
+.gizmo-dial button:is(:hover, :focus-visible) {box-shadow: 0 0 0 2px white, 0 0 0 3px var(--axis);}
 
 @container (max-width: 740px) {
   .scene-tools {
@@ -187,6 +187,9 @@
   .clip-controls {bottom: 46px; gap: 5px; width: 300px;}
   .clip-controls .seg button {min-width: 23px; padding: 0 4px;}
   .clip-controls input {flex: 1; width: 0;}
+}
+@container frame (720px <= width < 760px) {
+  .gizmo > button {padding-inline: 5px;}
 }
 @container frame (width < 720px) {
   .gizmo {display: grid; grid-template-columns: auto auto; gap: 2px;}

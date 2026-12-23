@@ -10,7 +10,7 @@ const server=await createServer({root,configFile:false,server:{middlewareMode:tr
 after(()=>server.close())
 const {maps,defaultMap,tables,colorIndex,extent}=await server.ssrLoadModule('/frontend/colormaps.ts')
 const {axisTarget,guides,projectAxis}=await server.ssrLoadModule('/frontend/guides.ts')
-const {flowSymbol,leaders,crosses,overlap,flowRoutes}=await server.ssrLoadModule('/frontend/leaders.ts')
+const {flowSymbol,leaders,crosses,overlap,portArrow}=await server.ssrLoadModule('/frontend/leaders.ts')
 const {contactShadow,gridMaterial,lattice,pick,planes,setClip,setScale,updateLatticeScalars,visibleHit}=await server.ssrLoadModule('/frontend/geometry.ts')
 const {scalePoint,pressure,reading,cell}=await server.ssrLoadModule('/frontend/data.ts')
 const {relative}=await server.ssrLoadModule('/frontend/dpi.ts')
@@ -39,19 +39,21 @@ test('both signed wall contours use the model coefficients and the actual face p
   }
 })
 
-test('flow routes pair physical openings by side and role',()=>{
-  const port=(side,role,face,center_m,flow_direction)=>({side,role,face,physical_opening:{center_m},flow_direction})
-  const ports=[port('A','outlet','x_max',[182,21],[1,0]),port('B','inlet','y_max',[154,42],[0,-1]),
-    port('A','inlet','x_min',[0,21],[1,0]),port('B','outlet','y_min',[28,0],[0,-1])]
-  const [b,a]=flowRoutes(ports,p=>p,5)
-  assert.deepEqual(b.points,[[154,47],[154,42],[154,28],[28,28],[28,0],[28,-5]])
-  assert.deepEqual(a.points,[[-5,21],[0,21],[182,21],[187,21]])
+test('each arrow stays outside the frame on its physical port centerline',()=>{
+  const corners=Array.from({length:8},(_,i)=>[i&1?500:100,i&2?300:100])
+  const ports=[{x:100,y:200,dx:1,dy:0,inlet:true},{x:500,y:200,dx:1,dy:0,inlet:false},
+    {x:440,y:100,dx:0,dy:1,inlet:true},{x:160,y:300,dx:0,dy:1,inlet:false}]
+  const arrows=ports.map(p=>portArrow(p,corners))
+  assert.deepEqual(arrows.map(a=>a.transform),['translate(44,200) rotate(0) scale(1)','translate(518,200) rotate(0) scale(1)',
+    'translate(440,44) rotate(90) scale(1)','translate(160,318) rotate(90) scale(1)'])
+  assert.ok(arrows.every(a=>!overlap(a.bounds,[100,100,500,300])))
+  assert.deepEqual(portArrow({...ports[0],x:140},corners),arrows[0])
 })
 
 test('leaders clear the bottom clip bar and adjacent controls',()=>{
-  for(const w of [620,721,894,1962]){
+  for(const w of [894,1073,640,629,721,1962]){
     const h=417,d=w<920?150:202,y=h-(w<920?46:10)
-    const reserved=[[12,h-86,w<720?110:198,h-10],[w/2-d,y-41,w/2+d,y],[w-264,h-38,w-12,h-10]]
+    const reserved=[[12,h-(w<720?125:98),w<720?102:w<760?202:210,h-10],[w/2-d,y-41,w/2+d,y],[w-264,h-38,w-12,h-10]]
     assert.ok(reserved.every((r,i)=>!reserved.slice(i+1).some(b=>overlap(r,b))))
     const ports=[{x:w/2,y:290,dx:0,dy:20,inlet:false,height:32}]
     const [slot]=leaders(ports,w,h,[[0,0],[w,300]],reserved)
@@ -152,7 +154,7 @@ test('gizmo axes follow the camera and the front pole flips to its hidden antipo
   for(const [i,axis] of ['X','Y','Z'].entries()){
     projectAxis(camera,i,p)
     assert.ok(Math.abs(p.z-(i===1?-1:1)/Math.sqrt(3))<1e-12)
-    assert.ok(Math.abs(Math.hypot(p.x,p.y)-27*Math.sqrt(2/3))<1e-12)
+    assert.ok(Math.abs(Math.hypot(p.x,p.y)-31*Math.sqrt(2/3))<1e-12)
     assert.equal(axisTarget('+'+axis,p.z),'+'+axis)
     assert.equal(axisTarget('-'+axis,-p.z),'-'+axis)
   }

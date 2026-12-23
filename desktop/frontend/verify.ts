@@ -25,6 +25,20 @@ function choose(group:string,item:string){
   if(!button)throw Error(`${group}: ${item}`)
   button.click()
 }
+function checkPortArrows(){
+  const frame=q('.plan > svg')!,arrows=[...frame.querySelectorAll<SVGPathElement>('path[data-flow]')]
+  const faces=[...frame.querySelectorAll(':scope > g:not([data-face]) > polygon')].map(p=>p.getBoundingClientRect())
+  const openings=frame.querySelectorAll('[data-face] polygon')
+  assert(arrows.length===4&&new Set(arrows.map(a=>a.dataset.flow)).size===4&&faces.length>0,'independent port arrows')
+  for(const [i,arrow] of arrows.entries()){
+    const b=arrow.getBoundingClientRect(),id=arrow.dataset.flow!,inlet=id.endsWith('inlet')
+    const port=openings[i].getBoundingClientRect()
+    const dx=port.left+port.right-b.left-b.right,dy=port.top+port.bottom-b.top-b.bottom
+    const m=arrow.getScreenCTM()!
+    assert(Math.abs(dx*m.b-dy*m.a)<.01&&(dx*m.a+dy*m.b)*(inlet?1:-1)>0,'arrow direction: '+id)
+    assert(faces.every(r=>!overlap([b.left,b.top,b.right,b.bottom],[r.left,r.top,r.right,r.bottom])),'internal flow: '+id)
+  }
+}
 function checkLeaders(hasLegend:boolean,view='等轴'){
   const svg=q('.surface .port-leaders')!,origin=svg.getBoundingClientRect()
   const bounds=(el:Element)=>{
@@ -241,8 +255,11 @@ async function checkScene(){
   toggle.click();palette.click()
   await wait(()=>!q('.palette [role=dialog]')&&!q('[data-port][hidden]'),'restore ports')
   const ball=(id:string)=>q(`.gizmo [data-view="${id}"]`) as HTMLButtonElement
+  const dial=q('.gizmo-dial')!.getBoundingClientRect(),lines=[...document.querySelectorAll<SVGLineElement>('.gizmo-dial line')]
+  assert(dial.width===88&&dial.height===88&&lines.length===3&&lines.every(l=>!l.x1.baseVal.value&&!l.y1.baseVal.value),'positive half axes')
   function checkAxis(id:string,front:string,back:string){
     const button=ball(id),b=button.getBoundingClientRect()
+    assert(b.width===(id[0]==='+'?16:10)&&b.height===b.width,'axis diameter: '+id)
     assert(document.elementFromPoint(b.x+b.width/2,b.y+b.height/2)===button,'obscured axis: '+id)
     button.click()
     assert(!ball(front).hidden&&ball(back).hidden&&window.tm1Pixels!().occupied>50,'wrong view: '+front)
@@ -313,7 +330,8 @@ export async function verify(){
       ;(q('.project>button') as HTMLElement).click();await wait(()=>q('.menu button'),'presets');(document.querySelectorAll('.menu button')[i] as HTMLElement).click()
       await wait(()=>text('.project').includes(presets[i])&&text('footer').includes(shape.join(' × '))&&q('.plan > svg'),label+' preview')
       assert(document.querySelectorAll('[data-face]').length===4&&document.querySelectorAll('.plan .port-leaders text').length===4,'ports')
-      assert(document.querySelectorAll('.plan pattern path').length===(dim3?6:2)&&document.querySelectorAll('[data-flow]').length===2,'CAD sections')
+      assert(document.querySelectorAll('.plan pattern path').length===(dim3?6:2),'CAD sections')
+      checkPortArrows()
       if(i>=2){
         const ta=q('[aria-label="A 侧入口温度"]') as HTMLInputElement
         const raw=ta.value,compact=ta.nextElementSibling!
@@ -357,6 +375,7 @@ export async function verify(){
         report[label+' setup']={gyroid,diamond,a,b,final}
       }
       click('求解网格');await wait(()=>q('.plan > svg path[data-grid-lines]')?.getAttribute('d'),'grid lines')
+      checkPortArrows()
       if(isDiamond){
         edit(q('[aria-label="A 侧入口温度"]') as HTMLInputElement,'420.125')
         edit(q('[aria-label="B 侧入口温度"]') as HTMLInputElement,'320.375')

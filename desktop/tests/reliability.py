@@ -238,18 +238,19 @@ def check_drawers(ui):
     rows = []
     ui.js("click('等轴');click('剖切')")
     ui.until("q('.scene[data-mode=\"2\"][data-ready=true]')", 60)
-    for width in (940, 1119, 1120, 1161, 1300):
-        ui.js(dict(method='Emulation.setDeviceMetricsOverride', params=dict(width=width, height=610,
+    for width, height in ((940, 610), (1119, 610), (1120, 610), (1161, 610), (1300, 760), (2560, 1369)):
+        ui.js(dict(method='Emulation.setDeviceMetricsOverride', params=dict(width=width, height=height,
                                                                            deviceScaleFactor=1, mobile=False)))
         ui.until(f"innerWidth==={width}&&!!q('.history-trigger')==={str(width < 1120).lower()}")
         ui.js('new Promise(done=>requestAnimationFrame(()=>requestAnimationFrame(()=>done(true))))')
         assert ui.js('''(()=>{const frame=q('.scene-frame').getBoundingClientRect(),
           boxes=['.clip-controls','.gizmo','.scale','.hint'].map(s=>q('.scene-frame '+s).getBoundingClientRect());
-          return Math.abs(boxes[0].bottom-frame.bottom+(frame.width<920?46:10))<1&&
+          return q('.gizmo-dial').offsetWidth===88&&q('.gizmo-dial').offsetHeight===88&&
+            Math.abs(boxes[0].bottom-frame.bottom+(frame.width<920?46:10))<1&&
             Math.abs(boxes[0].left+boxes[0].right-frame.left-frame.right)<1&&
             boxes.every((a,i)=>boxes.slice(i+1).every(b=>a.right<=b.left||a.left>=b.right||a.bottom<=b.top||a.top>=b.bottom))})()''')
         canvas = ui.js("size('.surface canvas')[1]")
-        rows.append(dict(width=width, canvas=canvas))
+        rows.append(dict(width=width, height=height, canvas=canvas))
         if width >= 1120:
             assert ui.js("!!q('nav')&&!!q('aside')&&!q('.drawer')")
             continue

@@ -1,7 +1,7 @@
 import * as T from 'three'
 import {fluid,type Preview} from './Plan'
 import type {Case,Field} from './data'
-import {caption,flowSymbol,leaders,overlap,portColors} from './leaders'
+import {arrowPath,caption,flowSymbol,leaders,overlap,portArrow,portColors} from './leaders'
 
 const axes=['x','y','z']
 const cube=Array.from({length:8},(_,i)=>[i&1,(i>>1)&1,(i>>2)&1])
@@ -41,27 +41,14 @@ export function guides(grid:Preview){
 }
 
 const ns='http://www.w3.org/2000/svg'
-// Intersect the projected outward ray with the twelve frame edges. Use the farthest crossing.
-function silhouette(corners:number[][],x:number,y:number,u:number,v:number){
-  let reach=0
-  corners.forEach(([a,b],i)=>{
-    for(const bit of [1,2,4])if(!(i&bit)){
-      const [c,d]=corners[i+bit],det=u*(d-b)-v*(c-a)
-      if(Math.abs(det)<1e-8)continue
-      const t=((a-x)*v-(b-y)*u)/det
-      if(t>=0&&t<=1)reach=Math.max(reach,((a-x)*(d-b)-(b-y)*(c-a))/det)
-    }
-  })
-  return reach
-}
 function annotations(helpers:ReturnType<typeof guides>){
   const svg=document.createElementNS(ns,'svg'),ruler=document.createElementNS(ns,'g')
   const line=document.createElementNS(ns,'path'),size=document.createElementNS(ns,'text')
-  svg.setAttribute('class','setup-guides');svg.setAttribute('aria-label','外框尺寸与流向示意')
+  svg.setAttribute('class','setup-guides');svg.setAttribute('aria-label','外框尺寸与端口进出方向')
   ruler.setAttribute('class','dimensions');ruler.append(line,size);svg.append(ruler)
   size.textContent=helpers.corners[7].toArray().map(x=>+(x*1000).toFixed(5)).join(' × ')+' mm'
   const arrows=helpers.ports.map(({color})=>{
-    const path=document.createElementNS(ns,'path');path.setAttribute('fill',color);svg.append(path)
+    const path=document.createElementNS(ns,'path');path.setAttribute('fill',color);path.setAttribute('d',arrowPath);svg.append(path)
     return path
   })
   function draw(anchors:{x:number;y:number;dx:number;dy:number;inlet:boolean}[],corners:number[][],w:number,h:number,reserved:number[][]){
@@ -75,21 +62,16 @@ function annotations(helpers:ReturnType<typeof guides>){
       line.setAttribute('d',`M${left} ${y-6}v12m0 -6H${right}m0 -6v12`)
       size.setAttribute('x',String(w/2));size.setAttribute('y',String(y+4))
     }
-    anchors.forEach(({x,y,dx,dy,inlet},i)=>{
-      const length=Math.hypot(dx,dy),arrow=arrows[i]
-      if(length<4){arrow.toggleAttribute('hidden',true);return}
-      const dir=(inlet?-1:1)/length,u=dx*dir,v=dy*dir
-      const r=silhouette(corners,x,y,u,v)+16
-      const start=[x+r*u,y+r*v],end=[x+(r+34)*u,y+(r+34)*v]
-      const bounds=[Math.min(start[0],end[0])-7,Math.min(start[1],end[1])-7,
-        Math.max(start[0],end[0])+7,Math.max(start[1],end[1])+7]
+    anchors.forEach((anchor,i)=>{
+      const arrow=arrows[i]
+      if(Math.hypot(anchor.dx,anchor.dy)<4){arrow.toggleAttribute('hidden',true);return}
+      const {bounds,transform}=portArrow(anchor,corners)
       const hide=bounds[0]<2||bounds[1]<2||bounds[2]>w-2||bounds[3]>h-2||reserved.some(b=>overlap(b,bounds))||
         anchors.some(({x:a,y:b})=>overlap([a-7,b-7,a+7,b+7],bounds))
       arrow.toggleAttribute('hidden',hide)
       if(hide)return
       reserved.push(bounds)
-      arrow.setAttribute('d','M0 -2H22V-6L34 0 22 6V2H0Z')
-      arrow.setAttribute('transform',`translate(${inlet?end:start}) rotate(${Math.atan2(dy,dx)*180/Math.PI})`)
+      arrow.setAttribute('transform',transform)
     })
   }
   return {svg,draw}
@@ -151,7 +133,7 @@ export type AxisView=`${'+'|'-'}${'X'|'Y'|'Z'}`
 
 export function projectAxis(camera:T.Camera,i:number,p:T.Vector3){
   p.set(0,0,0).setComponent(i,1).transformDirection(camera.matrixWorldInverse)
-  return p.set(27*p.x,-27*p.y,p.z)
+  return p.set(31*p.x,-31*p.y,p.z)
 }
 
 // A pole hides its antipode. Activate the front button again to reverse the view.
@@ -163,7 +145,7 @@ export function axisTarget(view:AxisView,depth:number):AxisView|undefined{
 
 export function gizmo(dial:HTMLElement,orient:(view:AxisView)=>void){
   const svg=document.createElementNS(ns,'svg')
-  svg.setAttribute('viewBox','-38 -38 76 76');svg.setAttribute('aria-hidden','true');dial.append(svg)
+  svg.setAttribute('viewBox','-44 -44 88 88');svg.setAttribute('aria-hidden','true');dial.append(svg)
   const items=['#c23b3b','#2e8f43','#2b62b8'].map((color,i)=>{
     const line=document.createElementNS(ns,'line'),axis=axes[i].toUpperCase(),plane=['YZ','XZ','XY'][i]
     line.setAttribute('stroke',color);svg.append(line)
@@ -198,7 +180,6 @@ export function gizmo(dial:HTMLElement,orient:(view:AxisView)=>void){
   function draw(camera:T.Camera){
     for(const {i,line,ends,p} of items){
       projectAxis(camera,i,p)
-      line.setAttribute('x1',String(-p.x));line.setAttribute('y1',String(-p.y))
       line.setAttribute('x2',String(p.x));line.setAttribute('y2',String(p.y))
       for(const update of ends)update(p)
     }

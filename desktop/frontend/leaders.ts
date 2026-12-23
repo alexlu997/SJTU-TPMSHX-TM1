@@ -1,5 +1,3 @@
-import type {Preview} from './Plan'
-
 // Use screen coordinates for both the plan and the orthographic viewport.
 export const portColors={A:'#d9531e',B:'#078bcb'}
 type Anchor={x:number;y:number;dx:number;dy:number;inlet:boolean;width?:number;height?:number}
@@ -28,27 +26,29 @@ export function intersect(a:Point,b:Point,p:Point,q:Point){
   return side(a,b,p)*side(a,b,q)<0&&side(p,q,a)*side(p,q,b)<0
 }
 
-// Route the schematic through the physical openings, not the discrete grid coverage.
-export function flowRoutes(ports:Preview['ports'],project:(p:Point)=>Point,extension:number){
-  return ports.filter(p=>p.role==='inlet').map(input=>{
-    const output=ports.find(p=>p.side===input.side&&p.role==='outlet')!
-    const a=input.physical_opening.center_m,b=output.physical_opening.center_m
-    const step=(p:Point,d:Point,t:number)=>p.map((x,i)=>x+t*d[i])
-    const points=[step(a,input.flow_direction,-extension),a]
-    const axis='xyz'.indexOf(input.face[0])
-    if(input.face[0]!==output.face[0]){
-      points.push(a.map((x,i)=>i===axis?b[i]:x))
-    }else if(a.some((x,i)=>i!==axis&&x!==b[i])){
-      // Keep a bend away from the centerline of a crossing straight route.
-      const mid=a[axis]+(b[axis]-a[axis])/3
-      points.push(a.map((x,i)=>i===axis?mid:x),b.map((x,i)=>i===axis?mid:x))
+export const arrowPath='M0 -4H22V-9L38 0 22 9V4H0Z'
+
+// Follow the outward ray from this opening to the last projected frame edge.
+// The arrow itself always points along the projected physical flow direction.
+export function portArrow({x,y,dx,dy,inlet}:Anchor,corners:Point[],scale=1){
+  const dir=(inlet?-1:1)/Math.hypot(dx,dy),u=dx*dir,v=dy*dir
+  let reach=0
+  corners.forEach(([a,b],i)=>{
+    for(const bit of [1,2,4])if(!(i&bit)){
+      const [c,d]=corners[i+bit],det=u*(d-b)-v*(c-a)
+      if(Math.abs(det)<1e-8)continue
+      const t=((a-x)*v-(b-y)*u)/det
+      if(t>=0&&t<=1)reach=Math.max(reach,((a-x)*(d-b)-(b-y)*(c-a))/det)
     }
-    points.push(b,step(b,output.flow_direction,extension))
-    return {side:input.side,points:points.map(project)}
   })
+  const r=reach+18*scale,near=[x+r*u,y+r*v],far=[x+(r+38*scale)*u,y+(r+38*scale)*v]
+  const padX=2+9*scale*Math.abs(v),padY=2+9*scale*Math.abs(u)
+  const bounds=[Math.min(near[0],far[0])-padX,Math.min(near[1],far[1])-padY,
+    Math.max(near[0],far[0])+padX,Math.max(near[1],far[1])+padY]
+  return {bounds,transform:`translate(${inlet?far:near}) rotate(${Math.atan2(dy,dx)*180/Math.PI}) scale(${scale})`}
 }
 
-export function leaders(ports:Anchor[],w:number,h:number,corners:Point[],reserved:Rect[],defaultWidth=66,arrows:Point[][]=[]){
+export function leaders(ports:Anchor[],w:number,h:number,corners:Point[],reserved:Rect[],defaultWidth=66){
   const taken=reserved.slice(),lines:Point[][]=[]
   for(const {x,y} of ports)taken.push([x-7,y-7,x+7,y+7])
   return ports.map(({x,y,dx,dy,inlet,width=defaultWidth,height=18},i)=>{
@@ -73,12 +73,6 @@ export function leaders(ports:Anchor[],w:number,h:number,corners:Point[],reserve
         const label=[l-3,k[1]-height/2-3,r+3,k[1]+height/2+3]
         if(crosses(a,k,label)||taken.some(b=>overlap(label,b)||crosses(k,e,b)||(!overlap(ring,b)&&crosses(a,k,b))))continue
         if(lines.some(([p,q])=>crosses(p,q,label)||intersect(a,k,p,q)||intersect(k,e,p,q)))continue
-        // Avoid running a leader along an arrow at a shared port.
-        if(arrows.some(([p,q])=>{
-          const u=q[0]-p[0],v=q[1]-p[1]
-          if(crosses(p,q,label)||intersect(k,e,p,q))return true
-          return crosses(p,q,ring)?Math.abs(u*s-v*c)<.38*Math.hypot(u,v):intersect(a,k,p,q)
-        }))continue
         best={k,e,label,cost,tx,align:side>0?'start':'end'}
       }
     }
