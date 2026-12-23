@@ -1,5 +1,6 @@
 import {lazy, Suspense, useState} from 'react'
 import type {Case,Input} from './data'
+import {caption,flowSymbol,leaders,portColors} from './leaders'
 const Surface=lazy(()=>import('./Surface'))
 
 type Diagnostic={code:string; details:Record<string,string|number>}
@@ -39,27 +40,35 @@ function Diagram({p,mesh,c}:{p:Preview;mesh:boolean;c:Case}){
       <path d={breaks} fill="none" stroke="var(--accent-main)" strokeWidth="1.8"/></g>
   }
   const [left]=xy([0,0]),[right]=xy([L,0])
+  const anchors=p.ports.map(({physical_opening:{center_m:o},flow_direction,role})=>{
+    const [x,y]=xy(o),[u,v]=xy(o.map((n,i)=>n+20*flow_direction[i]/scale))
+    return {x,y,dx:u-x,dy:v-y,inlet:role==='inlet'}
+  })
+  const corners=Array.from({length:8},(_,i)=>xy([i&1?L:0,i&2?H:0,i&4?Z:0]))
+  const slots=leaders(anchors,760,426,corners,[[0,0,760,30],[0,300,125,390],[0,392,760,426]],112)
   return <svg viewBox="0 0 760 426" role="img" aria-label={mesh?'求解网格':'物理端口布局'}>
-    <defs>{['#d9531e','#078bcb'].map((color,i)=><marker key={i} id={'arrow'+i} viewBox="0 0 10 10" refX="9" refY="5" markerWidth="6" markerHeight="6" orient="auto"><path d="M0,0 L10,5 L0,10 L2,5Z" fill={color}/></marker>)}</defs>
     {Z>0&&<>{plane(0,2,[0,H,0])}{plane(2,1,[L,0,0])}</>}{plane(0,1,[0,0,0])}
     {p.ports.map(port=>{
       const {center_m:o,ranges_m:r}=port.physical_opening,axes=Object.keys(r)
       const corners=(Z?[[0,0],[1,0],[1,1],[0,1]]:[[0],[1]]).map(bits=>{
         const t=o.slice();axes.forEach((a,i)=>t[names.indexOf(a)]=r[a][bits[i]]);return xy(t)
       })
-      const a=port.side==='A',inlet=port.role==='inlet',color=a?'#d9531e':'#078bcb'
-      const [x,y]=xy(o),[vx,vy]=xy(o.map((n,i)=>n+port.flow_direction[i]/scale))
-      const dx=(vx-x)*(inlet?-1:1),dy=(vy-y)*(inlet?-1:1)
-      const point=(dist:number)=>[x+dx*dist,y+dy*dist]
-      const hidden=Z>0&&['x_min','y_min'].includes(port.face),off=hidden?Z*scale*(dx?.265:.24):0
-      const [tx,ty]=point(off+(dx?105:72))
+      const color=portColors[port.side],hidden=Z>0&&['x_min','y_min'].includes(port.face)
       return <g key={port.side+port.role} data-face={port.face} data-range={JSON.stringify(r)}>
         <polygon points={corners.join(' ')} fill={color} fillOpacity={hidden?.07:.21} stroke={color} strokeWidth={Z?2.3:4} strokeDasharray={hidden?'5 3':undefined}/>
-        <path d={`M${point(inlet?off+48:4)}L${point(inlet?4:off+48)}`} strokeWidth="2.4" stroke={color} markerEnd={`url(#arrow${a?0:1})`}/>
-        <rect x={tx-49} y={ty-14} width="98" height="28" rx="14" fill="white" stroke={color}/>
-        <text x={tx} y={ty+5} textAnchor="middle" fill={a?'#a83e12':'#00679e'} fontWeight="600" fontSize="13">{port.side} {inlet?'入口':'出口'} · {c['fluid_'+port.side as 'fluid_A'|'fluid_B'].type==='air'?'空气':'水'}</text>
       </g>
     })}
+    <g className="port-leaders">{p.ports.map(({side,role},i)=>{
+      const slot=slots[i]
+      if(!slot)return null
+      const {x,y,dx,dy,inlet}=anchors[i],{k,e}=slot
+      const fluid=c[`fluid_${side}`].type==='air'?'空气':'水'
+      return <g key={side+role} color={portColors[side]}>
+        <polyline points={`${x},${y} ${k} ${e}`}/>
+        <circle cx={x} cy={y} r="4.5" fill="#ffffff" stroke="currentColor" strokeWidth="2.1"/>
+        <text x={(k[0]+e[0])/2} y={k[1]-6}>{caption(`${side} ${inlet?'入口':'出口'} · ${fluid}`,flowSymbol(dx,dy,false),inlet)}</text>
+      </g>
+    })}</g>
     <g transform="translate(66,365)" fontWeight="600" fontSize="13">
       <path d="M0 0H36m-6 -3 6 3 -6 3" stroke="#c23b3b" strokeWidth="2" fill="none"/><text x="41" y="5" fill="#c23b3b">x</text>
       <path d="M0 0V-36m-3 6 3 -6 3 6" stroke="#2e8f43" strokeWidth="2" fill="none"/><text x="-3" y="-42" fill="#2e8f43">y</text>

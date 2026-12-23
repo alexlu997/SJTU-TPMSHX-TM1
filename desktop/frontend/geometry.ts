@@ -41,15 +41,14 @@ vec3 studio(vec3 base,float lighting){
 const output=`
   #include <colorspace_fragment>
 }`
-export function studioMaterial(source:Field|number|'arrows'){
-  const scalar=typeof source==='object',arrows=source==='arrows'
-  const mat=new T.ShaderMaterial({toneMapped:false,vertexColors:arrows,
-    uniforms:scalar?scale(source):arrows?{}:{phaseColor:{value:new T.Color(source)}},
+function studioMaterial(source:Field|number){
+  const scalar=typeof source==='object'
+  const mat=new T.ShaderMaterial({toneMapped:false,
+    uniforms:scalar?scale(source):{phaseColor:{value:new T.Color(source)}},
     vertexShader:`varying vec3 vNormal;
-      ${scalar?'attribute float kelvin; varying float value;':'varying vec3 tint;'}
-      ${!scalar&&!arrows?'uniform vec3 phaseColor;':''}
+      ${scalar?'attribute float kelvin; varying float value;':'uniform vec3 phaseColor; varying vec3 tint;'}
       void main(){
-        ${scalar?'value=kelvin;':arrows?'tint=color;':'tint=phaseColor;'}
+        ${scalar?'value=kelvin;':'tint=phaseColor;'}
         vNormal=normalMatrix*normal;
         gl_Position=projectionMatrix*modelViewMatrix*vec4(position,1.0);
       }`,

@@ -119,7 +119,7 @@ def probe_dpi(ui):
                                                                                deviceScaleFactor=factor, mobile=False)))
         else:
             ui.js(dict(method='Emulation.clearDeviceMetricsOverride', params={}))
-        ui.js("click('XY')")
+        ui.js("q('[data-view=\"+Z\"]').click()")
         ui.until("q('.surface canvas').width===Math.floor(q('.surface canvas').clientWidth*Math.min(devicePixelRatio,2))")
         size3 = ui.js("size('.surface canvas')")
         assert not factor or size3[0] == factor

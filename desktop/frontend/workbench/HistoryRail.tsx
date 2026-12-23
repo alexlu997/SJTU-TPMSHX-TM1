@@ -20,16 +20,21 @@ export function HistoryRail({version, runs, selected, busy, setup, select}: Prop
       {!runs.length && <p>计算完成后，可在这里切换结果。</p>}
       {runs.map(run => {
         const s = run.summary
-        const title = `#${run.number} ${run.label} · ${run.topology}`
+        const grid = (s?.shape ?? run.grid.actual_shape)?.join('×')
+        const title = `#${run.number} ${run.label} · ${run.topology} · ${grid}`
         return <button key={run.job.id} data-job={run.job.id} data-run={run.number}
           aria-pressed={selected?.number === run.number} disabled={busy}
           onClick={() => select(run)} title={title}>
-          <strong><b>#{run.number}</b> {run.label}</strong>
-          <small>{run.topology} · {(s?.shape ?? run.grid.actual_shape)?.join('×')}</small>
+          <span className="run-title"><b>#{run.number}</b><strong>{run.label}</strong><small>{grid}</small></span>
+          <small>{run.topology}</small>
           {s ? <>
             <span className="quantity">Q {s.q.value?.toFixed(2) ?? '—'} {s.q.unit}</span>
-            <small className={s.converged ? 'green' : 'warn'}>{s.converged ? '已收敛' : '未收敛'}</small>
-            <small className={s.status === 'eligible' ? 'green' : 'warn'}>设计资格 · {qualification(s.status)}</small>
+            <span className="run-badges">
+              <small className={s.converged ? 'ok' : 'caution'}>{s.converged ? '已收敛' : '未收敛'}</small>
+              <small className={s.status === 'eligible' && s.applicability ? 'ok' : 'caution'}>
+                {s.applicability === false ? '范围超限' : s.status === 'eligible' ? '资格通过' : qualification(s.status)}
+              </small>
+            </span>
           </> : <small>已完成 · 读取结果</small>}
         </button>
       })}
