@@ -105,13 +105,17 @@ def main():
                   'Both 2D presets refused a 3D lattice. Setup tested Gyroid and Diamond plus S/A/B changes. Fixed isometric',
                   'same-frame readPixels verified nonblank surfaces and differences between modes, phases and fields.',
                   'The table shows occupied pixels and framebuffer checksums, not portable golden image hashes.', '',
-                  '| Case | Exterior | S/Ts | S/Ta | B/Ta | Orthogonal slices | After sliders |', '|---|---|---|---|---|---|---|'])
+                  '| Case | Exterior | S/Ts | S/Ta | B/Ta | Y cut | X cut | Z cut |', '|---|---|---|---|---|---|---|---|'])
     for i in (1, 3, 4):
         scene = report[report['cases'][i]['label'] + ' scene']
-        data = [f"{scene[key]['occupied']} / {scene[key]['hash']:08x}" for key in ('shell', 'solid', 'recolored', 'b', 'slices', 'moved')]
+        shots = [scene[key] for key in ('shell', 'solid', 'recolored', 'b')]
+        shots.extend(cut['half'] for cut in scene['clip']['cuts'])
+        data = [f"{shot['occupied']} / {shot['hash']:08x}" for shot in shots]
         lines.append('| ' + labels[i] + ' | ' + ' | '.join(data) + ' |')
-    lines.extend(['', 'All twelve ray picks matched the saved HDF5 cell indices and three original float64 temperatures.',
-                  'All six lattice picks matched the hit triangle, position and barycentric interpolation before and after recoloring.',
+    lines.extend(['', 'All fifteen ray picks matched the saved HDF5 cell indices and three original float64 temperatures.',
+                  'All twelve lattice picks matched the hit triangle, position and barycentric interpolation.',
+                  'Each Y cut exposed the nearest retained back face. The X cut removed all hits on the same ray.',
+                  'Each axis changed the framebuffer and restored its checksum without new mesh requests or builds.',
                   'Ts to Ta to Ts to Ta used no extra mesh requests or geometry builds. The wire digest stayed fixed.',
                   'The displayed float32 vertex digests matched Python sampling and the next independent Ta mesh export.',
                   'Three.js reported zero live geometries and textures after each 3D view closed. The shared renderer remained available.', '',

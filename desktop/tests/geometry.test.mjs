@@ -11,7 +11,7 @@ after(()=>server.close())
 const {maps,defaultMap,tables,colorIndex,extent}=await server.ssrLoadModule('/frontend/colormaps.ts')
 const {axisTarget,guides,projectAxis}=await server.ssrLoadModule('/frontend/guides.ts')
 const {flowSymbol,leaders,crosses,overlap}=await server.ssrLoadModule('/frontend/leaders.ts')
-const {gridMaterial,lattice,pick,planes,setScale,updateLatticeScalars}=await server.ssrLoadModule('/frontend/geometry.ts')
+const {contactShadow,gridMaterial,lattice,pick,planes,setClip,setScale,updateLatticeScalars,visibleHit}=await server.ssrLoadModule('/frontend/geometry.ts')
 const {trilinearSampleCellField}=await server.ssrLoadModule('/frontend/recolor.ts')
 const axes=[[0,.125,.5,1],[0,.25,1],[0,.75,1]].map(a=>new Float64Array(a))
 const f={axes,shape:[3,2,2],values:[Float64Array.from({length:12},(_,i)=>300+i)],limits:[300,311]}
@@ -55,17 +55,16 @@ test('changing the scale updates the LUT in place without touching grid data',()
   let released=false;tex.addEventListener('dispose',()=>{released=true});mat.dispose();assert.ok(released)
 })
 
-test('shell normals follow winding and slice triangles keep axis order',()=>{
-  for(const cuts of [undefined,[1,1,1]]){
-    const g=planes(f,cuts),{position,normal}=g.attributes
-    for(let i=0;i<position.count;i+=3){
-      const n=new T.Vector3().fromBufferAttribute(normal,i),axis=Math.floor(i/(cuts?6:12))
-      assert.equal(n.getComponent(axis),!cuts&&i%12<6?-1:1)
-      const tri=new T.Triangle().setFromAttributeAndIndices(position,i,i+1,i+2)
-      assert.equal(tri.getNormal(new T.Vector3()).dot(n),1)
-    }
-    g.dispose()
+test('the six exterior faces follow winding and axis order',()=>{
+  const g=planes(f),{position,normal}=g.attributes
+  assert.equal(position.count,36)
+  for(let i=0;i<position.count;i+=3){
+    const n=new T.Vector3().fromBufferAttribute(normal,i),axis=Math.floor(i/12)
+    assert.equal(n.getComponent(axis),i%12<6?-1:1)
+    const tri=new T.Triangle().setFromAttributeAndIndices(position,i,i+1,i+2)
+    assert.equal(tri.getNormal(new T.Vector3()).dot(n),1)
   }
+  g.dispose()
 })
 
 test('overlapping axial ports use separate labels and avoid controls',()=>{
@@ -109,19 +108,17 @@ test('gizmo axes follow the camera and the front pole flips to its hidden antipo
   }
 })
 
-test('port outlines toggle in place and slice frames reuse the same buffer',()=>{
+test('port outlines toggle in place without spare slice frames',()=>{
   const h=guides({domain_m:[1,1,1],ports:['inlet','outlet'].map((role,i)=>({side:'A',role,flow_direction:[1,0,0],
     physical_opening:{center_m:[i,.5,.5],ranges_m:{y:[0,1],z:[0,1]}}}))})
   const frame=h.lines.geometry,rgba=frame.attributes.color
-  assert.ok(h.lines.isLineSegments);assert.equal(frame.drawRange.count,24+2*8)
+  assert.ok(h.lines.isLineSegments);assert.equal(frame.attributes.position.count,24+2*8)
   assert.deepEqual(h.ports.map(p=>p.center.toArray()),[[0,.5,.5],[1,.5,.5]])
-  const slices=planes(f,[1,1,1]),count=frame.drawRange.count
-  h.update(true,slices);assert.equal(frame.drawRange.count,count+24)
-  h.update(false);assert.equal(h.lines.geometry,frame);assert.equal(frame.drawRange.count,count)
+  h.update(false);assert.equal(h.lines.geometry,frame)
   assert.ok(rgba.getW(0)>0);assert.equal(rgba.getW(24),0)
   h.update(true);assert.ok(rgba.getW(24)>.97)
   let released=false;frame.addEventListener('dispose',()=>{released=true})
-  h.dispose();assert.ok(released);slices.dispose()
+  h.dispose();assert.ok(released)
 })
 
 test('nonuniform cell centers, interior, outer clamps and singleton axes',()=>{
@@ -133,8 +130,8 @@ test('nonuniform cell centers, interior, outer clamps and singleton axes',()=>{
 
 test('recolor updates the live probe and preserves geometry, material and wire scalars',()=>{
   const positions=new Float32Array([0,0,.5,1,0,.5,0,1,.5]),scalars=trilinearSampleCellField(f.values[0],axes,positions)
-  const data={positions,normals:new Float32Array(9),indices:new Uint32Array([0,1,2]),descriptor:{field:'Ta'},scalars}
-  const obj=lattice(data,f),{geometry,material}=obj,attr=geometry.getAttribute('kelvin'),array=attr.array
+  const data={positions,normals:new Float32Array(9),indices:new Uint32Array([0,1,2]),descriptor:{field:'Ta',domain_m:[1,1,1]},scalars}
+  const obj=lattice(data,new T.Vector4(),f),{geometry,material}=obj,attr=geometry.getAttribute('kelvin'),array=attr.array
   const original=scalars.slice(),before=probe(obj,.25,.125).vertex.kelvin
   assert.notEqual(array.buffer,scalars.buffer)
   updateLatticeScalars(obj,data,{...f,values:[f.values[0],f.values[0].map(v=>v+10)]},1)
@@ -172,18 +169,41 @@ test('CSS picks select the same 2D and 3D cells at 150% and 200% scale',async()=
   obj.geometry.dispose();obj.material.dispose()
 })
 
-test('moving the XY slice updates its physical depth and cell index',()=>{
-  for(const [k,z] of [[0,.375],[1,.875]]){
-    const obj=new T.Mesh(planes(f,[2,1,k]),gridMaterial(f,0))
-    const p=probe(obj,.25,.125)
-    assert.deepEqual(p.world,[.25,.125,z]);assert.deepEqual(p.slice(),[1,0,k]);assert.equal(p.vertex,undefined)
-    obj.geometry.dispose();obj.material.dispose()
-  }
+test('clipping skips the near face, picks the nearest retained back face and rejects an empty ray',()=>{
+  const positions=new Float32Array([0,0,.8,1,0,.8,0,1,.8, 0,0,.3,0,1,.3,1,0,.3, 0,0,.1,1,0,.1,0,1,.1])
+  const obj=lattice({positions,normals:new Float32Array(27),indices:new Uint32Array([0,1,2,3,4,5,6,7,8]),
+    descriptor:{domain_m:[1,1,1]},scalars:new Float32Array([320,320,320,310,310,310,300,300,300])},new T.Vector4(),f)
+  obj.position.set(-.5,-.5,-.5);obj.updateMatrixWorld()
+  const hits=new T.Raycaster(new T.Vector3(-.25,-.375,2),new T.Vector3(0,0,-1)).intersectObject(obj)
+  assert.equal(hits.length,3)
+  const plane=obj.material.uniforms.uClip.value
+  assert.equal(obj.material.side,T.DoubleSide);assert.equal(visibleHit(hits),hits[0])
+  setClip(plane,2,.3);assert.equal(plane.w,Math.fround(.3))
+  assert.equal(visibleHit(hits),hits[1]);assert.ok(hits[1].face.normal.z<0)
+  const p=pick(hits[1],f,'Ta');assert.equal(p.vertex.kelvin,310);assert.deepEqual(p.slice(),[1,0,0])
+  setClip(plane,2,.05);assert.equal(visibleHit(hits),undefined)
+  setClip(plane,1,.126);assert.equal(visibleHit(hits),undefined)
+  setClip(plane,1,.125);assert.equal(visibleHit(hits),hits[0])
+  setClip(plane,0,.24);assert.equal(visibleHit(hits),undefined)
+  setClip(plane,-1,0);assert.equal(visibleHit(hits),hits[0])
+  assert.deepEqual(obj.material.uniforms.domain.value.toArray(),[1,1,1])
+  for(const term of ['gl_FrontFacing','discard','smoothstep','reflect','temperature(value)'])assert.ok(obj.material.fragmentShader.includes(term))
+  obj.geometry.dispose();obj.material.dispose()
+})
+
+test('contact shadow faces up below the domain and consumes no texture or depth writes',()=>{
+  const clip=new T.Vector4(),shadow=contactShadow([2,3,4],clip),{geometry,material}=shadow
+  assert.deepEqual(shadow.position.toArray(),[1,1.5,-.48]);assert.equal(geometry.index.count,6)
+  assert.equal(geometry.attributes.normal.getZ(0),1);assert.equal(material.side,T.FrontSide)
+  assert.equal(material.transparent,true);assert.equal(material.depthWrite,false)
+  assert.equal(material.uniforms.uClip.value,clip);assert.doesNotMatch(material.fragmentShader,/sampler/)
+  assert.ok(Object.values(material.uniforms).every(u=>!u.value.isTexture))
+  geometry.dispose();material.dispose()
 })
 
 test('indexed lattice probes interpolate vertex kelvin, not cell or palette values',()=>{
   const obj=lattice({positions:new Float32Array([0,0,.5,1,0,.5,0,1,.5]),normals:new Float32Array([0,0,1,0,0,1,0,0,1]),
-    indices:new Uint32Array([0,1,2]),scalars:new Float32Array([300,304,308])},f)
+    descriptor:{domain_m:[1,1,1]},indices:new Uint32Array([0,1,2]),scalars:new Float32Array([300,304,308])},new T.Vector4(),f)
   const p=probe(obj,.25,.125)
   assert.deepEqual(p.world,[.25,.125,.5]);assert.deepEqual(p.slice(),[1,0,0])
   assert.deepEqual(p.vertex,{field:'Ta',kelvin:302,indices:[0,1,2],weights:[.625,.25,.125]});assert.equal(f.values[0][4],304)

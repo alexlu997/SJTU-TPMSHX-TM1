@@ -28,24 +28,14 @@ export function guides(grid:Preview){
     return {port,center,flow,inlet,color}
   })
   const portCount=positions.length/3
-  // Reserve the final twelve segments for the three moving planes.
-  for(let i=0;i<12;i++)edge(corners[0],corners[0],'#293e50',.82)
   const pos=new T.Float32BufferAttribute(positions,3),rgba=new T.Float32BufferAttribute(colors,4)
   const lines=new T.LineSegments(new T.BufferGeometry().setAttribute('position',pos).setAttribute('color',rgba),
     new T.LineBasicMaterial({vertexColors:true,transparent:true,depthWrite:false}))
   lines.frustumCulled=false
-  function update(show:boolean,planes?:T.BufferGeometry){
+  function update(show:boolean){
     for(let i=domainCount;i<portCount;i++)rgba.setW(i,show ? .98 : 0)
     rgba.needsUpdate=true
-    let count=portCount
-    if(planes){
-      const p=planes.attributes.position
-      for(let i=0;i<18;i+=6)for(const j of [0,1,1,2,2,5,5,0])pos.setXYZ(count++,p.getX(i+j),p.getY(i+j),p.getZ(i+j))
-      pos.needsUpdate=true
-    }
-    lines.geometry.setDrawRange(0,count)
   }
-  update(true)
   return {lines,ports,corners,update,dispose(){lines.geometry.dispose();lines.material.dispose()}}
 }
 

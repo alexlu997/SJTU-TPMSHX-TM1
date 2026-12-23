@@ -126,12 +126,41 @@ def test_pipeline(tmp_path, i):
         compare_sampler(edges, [saved.fields[k] for k in ('Ta', 'Tb', 'Ts')], points)
 
 
-def check_mesh(shot, cfg, topology, phase, saved=None, field=None, probe=None):
+def check_clip_ray(mesh, front, clip, domain):
+    # Along the isometric ray (-1, 1, -1), x+y and z+y are constant.
+    origin = np.array(front['world'])
+    vertices = mesh.positions.astype(np.float64)
+    uv = vertices[:, [0, 2]] + vertices[:, 1:2] - (origin[[0, 2]] + origin[1])
+    triangles = uv[mesh.indices]
+    candidates = ((triangles.min(axis=1) <= 0) & (triangles.max(axis=1) >= 0)).all(axis=1)
+    ids = mesh.indices[candidates]
+    a, b, c = uv[ids].transpose(1, 0, 2)
+
+    def det(p, q):
+        return p[:, 0] * q[:, 1] - p[:, 1] * q[:, 0]
+
+    areas = np.column_stack([det(b, c), det(c, a), det(a, b)])
+    total = areas.sum(axis=1)
+    hit = ((areas >= 0).all(axis=1) | (areas <= 0).all(axis=1)) & (total != 0)
+    weights = areas[hit] / total[hit, None]
+    points = np.einsum('ij,ijk->ik', weights, vertices[ids[hit]])
+    np.testing.assert_allclose(points[points[:, 1].argmin()], origin, rtol=0, atol=1e-12)
+    assert origin[1] < clip['threshold']
+    retained = np.flatnonzero(points[:, 1].astype(np.float32) >= clip['threshold'])
+    nearest = retained[points[retained, 1].argmin()]
+    np.testing.assert_allclose(points[nearest], clip['back']['world'], rtol=0, atol=1e-12)
+    v0, v1, v2 = vertices[ids[hit][nearest]]
+    assert np.cross(v1 - v0, v2 - v0) @ [-1, 1, -1] > 0  # Back face.
+    limit = np.float32(.08 * domain[0])
+    assert np.float32(clip['tipProbe']['world'][0]) <= limit < points[:, 0].astype(np.float32).min()
+
+
+def check_mesh(shot, cfg, topology, phase, saved=None, field=None, probe=None, clip=None):
     transfer = shot['transfers']
     desc = transfer['descriptor']
     assert desc['format'] == 'tm1.surface-mesh/0' and desc['topology'] == topology
     assert desc['phase'] == phase and desc['detail'] == 'low'
-    assert shot['occupied'] > 100 and shot['geometries'] == 2 and shot['textures'] == int(saved is not None)
+    assert shot['occupied'] > 100 and shot['geometries'] == 3 and shot['textures'] == int(saved is not None)
     if saved is None:
         assert desc['source'] == 'config' and desc['field'] is field is None
         g = cfg.geometry
@@ -165,11 +194,15 @@ def check_mesh(shot, cfg, topology, phase, saved=None, field=None, probe=None):
         values = wire if field == desc['field'] else trilinear_sample_cell_field(
             saved.fields[field], centers, mesh.positions).astype('<f4')
         assert hashlib.sha256(values).hexdigest() == transfer['displayHash']
-        if probe is not None:
-            v = probe['vertex']
+        probes = [probe] if probe else []
+        if clip:
+            check_clip_ray(mesh, probe, clip, domain)
+            probes.extend([clip['back'], clip['tipProbe']])
+        for point in probes:
+            v = point['vertex']
             ids, weights = v['indices'], np.array(v['weights'])
             assert v['field'] == field and np.any(np.all(mesh.indices == ids, axis=1))
-            np.testing.assert_allclose(weights @ mesh.positions[ids], probe['world'], rtol=0, atol=1e-12)
+            np.testing.assert_allclose(weights @ mesh.positions[ids], point['world'], rtol=0, atol=1e-12)
             np.testing.assert_allclose(weights @ values[ids], v['kelvin'], rtol=0, atol=1e-10)
     assert h.hexdigest() == transfer['lastHash'] and size == desc['byte_length'], (topology, phase, field)
     return size
@@ -179,21 +212,28 @@ def check_scene(report, label, saved, i):
     cfg = reference(i)
     setup, scene = report[label + ' setup'], report[label + ' scene']
     meshes = []
-    for key in ('shell', 'slices', 'moved'):
-        assert scene[key]['geometries'] == 2 and scene[key]['textures'] == 2
+    assert scene['shell']['geometries'] == 3 and scene['shell']['textures'] == 2
+    clip, solid = scene['clip'], scene['solid']
+    assert [cut['name'] for cut in clip['cuts']] == ['Y', 'X', 'Z']
+    assert clip['full']['hash'] == solid['hash'] and clip['full']['transfers'] == solid['transfers']
+    for cut in clip['cuts']:
+        assert cut['half']['hash'] == cut['restored']['hash'] != cut['moved']['hash']
+        assert cut['half']['hash'] != solid['hash']
+        for shot in (cut['half'], cut['moved'], cut['restored']):
+            assert shot['geometries'] == 3 and shot['textures'] == 1
+            assert shot['transfers'] == solid['transfers']
     for key, topology, phase in [('gyroid', 'Gyroid', 'S'), ('diamond', 'Diamond', 'S'),
                                  ('a', 'Diamond', 'A'), ('b', 'Diamond', 'B'), ('final', cfg.geometry.tpms, 'S')]:
         meshes.append(check_mesh(setup[key], cfg, topology, phase))
     if i == 1:
         meshes.append(check_mesh(report['stale'], cfg, 'Diamond', 'A'))
-    for key in ('shellProbe', 'sliceProbe', 'meshProbe', 'recoloredProbe'):
-        p = scene[key]
+    for p in (scene['shellProbe'], scene['meshProbe'], scene['recoloredProbe'], clip['back'], clip['tipProbe']):
         index = tuple(p['index'])
         for axis, x, j in zip('xyz', p['world'], index, strict=True):
             a = saved.grid[axis + '_edges']
             assert a[0] <= x <= a[-1] and j == min(np.searchsorted(a, x, side='right') - 1, len(a) - 2)
         np.testing.assert_array_equal([saved.fields[k][index] for k in ('Ta', 'Tb', 'Ts')], p['values'])
-        assert ('vertex' in p) == (key in ('meshProbe', 'recoloredProbe'))
+        assert ('vertex' in p) == (p is not scene['shellProbe'])
     wire = scene['solid']['transfers']
     for key in ('recolored', 'restored', 'repeated'):
         for attr in ('described', 'opened', 'consumed', 'geometryRebuilds', 'lastHash', 'geometryHash', 'descriptor'):
@@ -203,7 +243,7 @@ def check_scene(report, label, saved, i):
     for key, phase, field in [('solid', 'S', 'Ts'), ('b', 'B', 'Ta'), ('again', 'S', 'Ta')]:
         assert scene[key]['transfers']['descriptor']['field'] == field
         meshes.append(check_mesh(scene[key], cfg, cfg.geometry.tpms, phase, saved, field,
-                                 scene['meshProbe'] if key == 'solid' else None))
+                                 scene['meshProbe'] if key == 'solid' else None, clip if key == 'solid' else None))
     assert report[label + ' cleanup'] == dict(geometries=0, textures=0)
     return meshes
 
