@@ -1,4 +1,5 @@
 import {Box, Check, ChevronDown, FolderOpen, PanelRight, Pause, Play, Square} from 'lucide-react'
+import sjtuLogo from '../assets/sjtu-emblem.svg'
 import {presets, type Job, type Session} from '../data'
 import type {Selection} from './history'
 
@@ -30,7 +31,7 @@ export function Header({session, preset, project, setProject, reset, selection, 
     f?.status === 'rejected' ? '设计资格未通过' : f?.status !== 'eligible' ? '设计资格未核实' :
     selection?.run.job.warnings.length ? '计算有警告' : null
   return <header>
-    <div className="brand">TM</div><h1>{selection ? `计算结果 #${selection.run.number}` : '算例设置'}</h1><i/>
+    <img className="brand" src={sjtuLogo} alt="SJTU"/><h1>{selection ? `计算结果 #${selection.run.number}` : '算例设置'}</h1><i/>
     {selection ? <strong>{selection.run.label} · {selection.run.topology}</strong> :
       <div className="project" onClick={e => e.stopPropagation()}>
         <button disabled={!session || busy || paused} onClick={() => setProject(!project)} aria-expanded={project}>

@@ -136,7 +136,7 @@ export function Fields({f,probe,onPick}:{f:Field;probe:Probe|null;onPick:(p:Prob
     obs.observe(bounds.current);return ()=>obs.disconnect()
   },[surface,n,ratio])
   const colors={map,independent},limits=independent?f.ranges[phase]:f.limits
-  const dimensions=`　/　${f.axes.map(a=>+(1000*span(a)).toFixed(3)).join(' × ')} mm`
+  const dimensions=` · ${f.axes.map(a=>+(1000*span(a)).toFixed(3)).join(' × ')} mm`
   return <>
     <div className="tools field-tools"><Thermometer/><strong>温度</strong><i/>
       <div className="seg">{!surface&&<button aria-pressed={sel===-1} onClick={()=>setSel(-1)}>三相</button>}
