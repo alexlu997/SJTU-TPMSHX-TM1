@@ -9,6 +9,7 @@ from uuid import uuid4
 
 from installed_checks import (HERE, REPORTS, children, clean_env, install, kill_worker, post, processes,
                               sha, wait, window)
+from test_engine import check_job_inlets
 
 
 class Desktop:
@@ -123,15 +124,25 @@ def probe_dpi(ui):
         ui.until("q('.surface canvas').width===Math.floor(q('.surface canvas').clientWidth*Math.min(devicePixelRatio,2))")
         size3 = ui.js("size('.surface canvas')")
         assert not factor or size3[0] == factor
-        ui.js("{let s=size('.surface canvas'),scale=s[2]/(1.28*Math.hypot(60,30,30));hit('.surface canvas',.5-4.5*1.25*scale/s[1],.5-2.5*1.25*scale/s[2])}")
+        # The full-face ports locate the projected domain independently of legend clearance.
+        ui.js('''{const s=size('.surface canvas'),port=face=>q(`[data-port=${face}] circle`),
+          left=port('x_min').cx.baseVal.value,right=port('x_max').cx.baseVal.value,
+          top=port('y_max').cy.baseVal.value,bottom=port('y_min').cy.baseVal.value;
+          hit('.surface canvas',(left+(right-left)*19.5/48)/s[1],(bottom-(bottom-top)*14.5/24)/s[2])}''')
         ui.until("q('.hint button')")
         xyz = ui.js("text('.hint')")
-        ui.js("click('切片')")
-        ui.until("q('.plot canvas')?.hasAttribute('height')&&Math.abs(size('.plot canvas')[3]-devicePixelRatio*size('.plot canvas')[1])<=2")
-        size2 = ui.js("size('.plot canvas')")
+        ui.js("click('二维')")
+        ui.until("q('.plot canvas')?.hasAttribute('height')")
+        # The plot and its backing store have separate ResizeObservers. Sample one settled frame.
+        ui.js('new Promise(done=>requestAnimationFrame(()=>requestAnimationFrame(()=>done(true))))')
+        def plot_size():
+            s = ui.js("size('.plot canvas')")
+            return s if all(abs(s[i+2]-s[0]*s[i]) <= 2 for i in (1, 2)) else None
+        size2 = wait(plot_size)
         ui.js("hit('.plot canvas',.47,.53)")
         ui.until("q('.hint button')")
         xy = ui.js("text('.hint')")
+        assert ui.js("q('.pointer').dataset.kelvin===q('.reading').dataset.exact&&!q('.delta')")
         rows.append(dict(factor=factor, xyz=xyz, xy=xy, size3=size3, size2=size2))
         print(rows[-1], flush=True)
         assert '(19, 14, 23)' in xyz and '22，11，12' in xy, (xyz, xy)
@@ -206,7 +217,39 @@ def reconnect(ui, peer, child=None):
                 worker=ui.worker, retired=history)
 
 
+def check_settings(ui):
+    def key(name, code):
+        for event in ('keyDown', 'keyUp'):
+            ui.js(dict(method='Input.dispatchKeyEvent', params=dict(type=event, key=name, code=name,
+                                                                    windowsVirtualKeyCode=code)))
+
+    ui.js("q('.palette>button').click()")
+    ui.until("document.activeElement===q('[aria-selected=true]')")
+    for name, code, expected in [('End', 35, 'Inferno'), ('ArrowUp', 38, 'Plasma'), ('Home', 36, 'Turbo'),
+                                 ('ArrowDown', 40, 'Coolwarm')]:
+        key(name, code)
+        ui.until(f"document.activeElement.dataset.colormap==='{expected}'")
+    for _ in range(8):
+        key('Tab', 9)
+        assert ui.js("!!document.activeElement.closest('[role=dialog]')")
+    key('Home', 36)
+    assert ui.js("document.activeElement.ariaLabel==='端口标注'&&q('.palette>button').dataset.colormap==='Coolwarm'")
+    key('Escape', 27)
+    ui.until("!q('[role=dialog]')&&document.activeElement===q('.palette>button')")
+    ui.js("q('aside button').click()")
+    ui.until("!q('aside')")
+    ui.js("q('.status button').click()")
+    ui.until("document.activeElement===q('.verdict')")
+    ui.until("getComputedStyle(q('.hint')).opacity==='1'")
+    for event, dx, buttons in [('mousePressed', 0, 1), ('mouseMoved', 38, 1), ('mouseReleased', 38, 0)]:
+        ui.js(dict(method='Input.dispatchMouseEvent', params=dict(type=event, x=540+dx, y=370, button='left',
+                                                                 buttons=buttons, clickCount=1)))
+    ui.until("getComputedStyle(q('.hint')).opacity==='0'")
+
+
 def pause_resume(ui):
+    ui.js("edit(q('[aria-label=\"A 侧入口温度\"]'), 415.375)")
+    ui.until("text('footer').includes('415.38')&&button('开始计算')")
     child, pid = ui.solve()
     assert ui.js("q('[data-run]').disabled")
     assert_error(ui, "rpc('describe',{id:q('[data-run]').dataset.job})", '计算中')
@@ -236,13 +279,18 @@ def pause_resume(ui):
     final = ui.run/'jobs'/job['id']
     output = json.loads((final/'terminal.json').read_text())['outputs']
     assert json.loads((final/'job.json').read_text())['route'] == 'run.resume'
-    ui.js("click('TPMS 晶格')")
+    wire = ui.js("rpc('describe',{id:q('[data-run]').dataset.job})")
+    ui.js("rpc('fields',{id:'" + wire['descriptor']['resource_id'] + "',discard:true}).then(()=>true)")
+    check_job_inlets(child / 'job.json', wire['inletsK'])
+    assert wire['inletsK'] == [415.375, 322.0]
+    ui.js("click('晶格')")
     ui.until("q('.scene[data-ready=true][data-mode=\\\"1\\\"]')&&q('[data-triangles]')")
     tri = ui.js("q('[data-triangles]').dataset.triangles")
-    ui.js("click('简化外表面')")
+    check_settings(ui)
+    ui.js("click('外表面')")
     ui.until("q('.scene[data-mode=\\\"0\\\"][data-ready=true]')")
     return dict(paused=child.name, pid=pid, checkpointBytes=checkpoint.stat().st_size, failed=error,
-                resumed=job['id'], outputs=output, triangles=tri)
+                resumed=job['id'], outputs=output, triangles=tri, inletsK=wire['inletsK'])
 
 
 def faults(ui, result):

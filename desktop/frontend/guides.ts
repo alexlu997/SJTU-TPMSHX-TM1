@@ -1,5 +1,6 @@
 import * as T from 'three'
-import type {Preview} from './Plan'
+import {fluid,type Preview} from './Plan'
+import type {Case,Field} from './data'
 import {caption,flowSymbol,leaders,portColors} from './leaders'
 
 const axes=['x','y','z']
@@ -40,36 +41,49 @@ export function guides(grid:Preview){
 }
 
 const ns='http://www.w3.org/2000/svg'
-export function portLeaders(helpers:ReturnType<typeof guides>,offset:T.Vector3){
+export function portLeaders(helpers:ReturnType<typeof guides>,offset:T.Vector3,f?:Field,setup?:Case){
   const svg=document.createElementNS(ns,'svg')
   svg.setAttribute('class','port-leaders');svg.setAttribute('pointer-events','none')
   const corners=helpers.corners.map(p=>p.clone().add(offset))
-  const ports=helpers.ports.map(({port,center,flow,inlet,color})=>{
+  const ports=helpers.ports.map(({port,center,flow,inlet})=>{
     const g=document.createElementNS(ns,'g'),line=document.createElementNS(ns,'polyline')
     const dot=document.createElementNS(ns,'circle'),text=document.createElementNS(ns,'text')
-    g.dataset.port=port.face;g.setAttribute('color',color)
-    dot.setAttribute('r','4.5');dot.setAttribute('fill','#ffffff');dot.setAttribute('stroke','currentColor');dot.setAttribute('stroke-width','2.1')
+    g.dataset.port=port.face
+    const name=port.side+(inlet?' 入口':' 出口')+(setup?' · '+fluid(setup,port.side):'')
+    const title=document.createElementNS(ns,'tspan');text.append(title)
+    if(f){
+      const value=inlet?f.inletsK[port.side==='A'?0:1]:f.metrics['T_out_'+port.side].value
+      const temp=document.createElementNS(ns,'tspan')
+      temp.setAttribute('x','0');temp.setAttribute('dy','16');temp.textContent=value==null?'—':`${value.toFixed(1)} K`
+      text.append(temp)
+    }
+    dot.setAttribute('r','3.5');dot.setAttribute('fill','#ffffff');dot.setAttribute('stroke','currentColor');dot.setAttribute('stroke-width','1.5')
     g.append(line,dot,text);svg.append(g)
     const origin=center.clone().add(offset),end=origin.clone().addScaledVector(flow,offset.length()*.25)
-    return {g,line,dot,text,origin,end,inlet,flow,name:port.side+(inlet?' 入口':' 出口'),symbol:''}
+    return {g,line,dot,text,title,origin,end,inlet,flow,name,symbol:'',width:0,height:0,baseline:0}
   })
   function draw(show:boolean,camera:T.Camera,project:(p:T.Vector3)=>number[],w:number,h:number,reserved:number[][]){
     if(!show){for(const {g} of ports)g.toggleAttribute('hidden',true);return}
-    const anchors=ports.map(({origin,end,inlet})=>{
-      const [x,y]=project(origin),[u,v]=project(end)
-      return {x,y,dx:u-x,dy:v-y,inlet}
+    const anchors=ports.map(item=>{
+      const {origin,end,inlet,flow,name}=item,[x,y]=project(origin),[u,v]=project(end)
+      const symbol=flowSymbol(u-x,v-y,flow.dot(camera.position)>0,item.symbol)
+      if(symbol!==item.symbol){
+        item.g.removeAttribute('hidden');item.symbol=symbol;item.title.textContent=caption(name,symbol,inlet)
+        const {width,height,y}=item.text.getBBox()
+        item.width=width;item.height=height;item.baseline=-y-height/2
+      }
+      return {x,y,dx:u-x,dy:v-y,inlet,width:item.width,height:item.height}
     })
     const slots=leaders(anchors,w,h,corners.map(project),reserved)
     ports.forEach((item,i)=>{
-      const {g,line,dot,text,flow,name,inlet}=item,slot=slots[i]
+      const {g,line,dot,text}=item,slot=slots[i]
       g.toggleAttribute('hidden',!slot)
       if(!slot)return
-      const {x,y,dx,dy}=anchors[i],{k,e}=slot
+      const {x,y}=anchors[i],{k,e}=slot
       dot.setAttribute('cx',String(x));dot.setAttribute('cy',String(y))
       line.setAttribute('points',`${x},${y} ${k} ${e}`)
-      text.setAttribute('x',String((k[0]+e[0])/2));text.setAttribute('y',String(k[1]-6))
-      const symbol=flowSymbol(dx,dy,flow.dot(camera.position)>0,item.symbol)
-      if(symbol!==item.symbol){item.symbol=symbol;text.textContent=caption(name,symbol,inlet)}
+      text.setAttribute('text-anchor',slot.align)
+      text.setAttribute('transform',`translate(${slot.tx} ${k[1]+item.baseline})`)
     })
   }
   return {svg,draw}

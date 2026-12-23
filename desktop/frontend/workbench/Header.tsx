@@ -45,11 +45,14 @@ export function Header({session, preset, project, setProject, reset, selection, 
       </div>}
     <div className="grow"/>
     <div role="status" className="status">
-      {selection && f ? <>
+      {selection && f ? <button aria-label="查看结果核查" onClick={() => {
+        setPanel('检查器')
+        requestAnimationFrame(() => document.querySelector<HTMLElement>('.verdict')?.focus())
+      }}>
         {paused && <span className="caution">{presets[preset]} 已暂停</span>}
         <span className={f.converged ? 'ok' : 'caution'}>{f.converged ? '已收敛' : '未收敛'}</span>
         <span className={issue ? 'caution' : 'ok'}>{issue ?? '通过计算门槛'}</span>
-      </> : <span className={busy ? 'active' : ready && session && !paused && message === '就绪' ? 'ok' : 'caution'}>
+      </button> : <span className={busy ? 'active' : ready && session && !paused && message === '就绪' ? 'ok' : 'caution'}>
         {message}
         {progress != null && <><progress aria-label="计算进度" max={100} value={progress}/><b>{progress}%</b></>}
       </span>}

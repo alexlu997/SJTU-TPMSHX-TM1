@@ -12,6 +12,8 @@ const {maps,defaultMap,tables,colorIndex,extent}=await server.ssrLoadModule('/fr
 const {axisTarget,guides,projectAxis}=await server.ssrLoadModule('/frontend/guides.ts')
 const {flowSymbol,leaders,crosses,overlap}=await server.ssrLoadModule('/frontend/leaders.ts')
 const {contactShadow,gridMaterial,lattice,pick,planes,setClip,setScale,updateLatticeScalars,visibleHit}=await server.ssrLoadModule('/frontend/geometry.ts')
+const {scalePoint,pressure,reading,cell}=await server.ssrLoadModule('/frontend/data.ts')
+const {relative}=await server.ssrLoadModule('/frontend/dpi.ts')
 const {trilinearSampleCellField}=await server.ssrLoadModule('/frontend/recolor.ts')
 const axes=[[0,.125,.5,1],[0,.25,1],[0,.75,1]].map(a=>new Float64Array(a))
 const f={axes,shape:[3,2,2],values:[Float64Array.from({length:12},(_,i)=>300+i)],limits:[300,311]}
@@ -67,13 +69,26 @@ test('the six exterior faces follow winding and axis order',()=>{
   g.dispose()
 })
 
+test('temperature endpoints clamp without expanding the LUT; probes retain the selected source',()=>{
+  const limits=[300,418]
+  assert.deepEqual(scalePoint(422,limits),{y:0,outside:'超上限'})
+  assert.deepEqual(scalePoint(299,limits),{y:100,outside:'低于下限'})
+  assert.deepEqual(scalePoint(300,[300,300]),{y:50,outside:''})
+  assert.deepEqual(scalePoint(359,limits),{y:50,outside:''})
+  const p=Object.assign([0,0,0],{phase:1}),f={values:[[300],[301]],shape:[1,1]}
+  assert.equal(reading(f,p),301);p.vertex={kelvin:301.25};assert.equal(reading(f,p),301.25)
+})
+test('pressure labels keep small drops in pascals',()=>{
+  assert.deepEqual([24257.98,721.44,0.0001,0,null].map(pressure),['24.26 kPa','0.72 kPa','0.0001 Pa','0 Pa','—'])
+})
 test('overlapping axial ports use separate labels and avoid controls',()=>{
-  const ports=[true,false].map(inlet=>({x:200,y:150,dx:0,dy:0,inlet}))
+  const ports=[true,false].map(inlet=>({x:200,y:150,dx:0,dy:0,inlet,width:60,height:35}))
   const gizmo=[7,209,201,295],scale=[295,15,393,285]
   for(const reserved of [[gizmo],[gizmo,scale]]){
     const slots=leaders(ports,400,300,[[120,65],[280,235]],reserved)
     assert.ok(!overlap(slots[0].label,slots[1].label))
     for(const {k,e,label} of slots)for(const rect of reserved){
+      assert.ok(Math.abs(Math.abs(k[0]-e[0])-14)<1e-12);assert.equal(k[1],e[1]);assert.ok(label[3]-label[1]>=35)
       assert.ok(!overlap(label,rect)&&!crosses([200,150],k,rect)&&!crosses(k,e,rect))
     }
   }
@@ -155,9 +170,7 @@ test('shell picks half-open nonuniform cells, including the maximum corner',()=>
   obj.geometry.dispose();material.dispose();assert.ok(released)
 })
 
-test('CSS picks select the same 2D and 3D cells at 150% and 200% scale',async()=>{
-  const {relative}=await server.ssrLoadModule('/frontend/dpi.ts')
-  const {cell}=await server.ssrLoadModule('/frontend/data.ts')
+test('CSS picks select the same 2D and 3D cells at 150% and 200% scale',()=>{
   const obj=new T.Mesh(planes(f),gridMaterial(f,0))
   const camera=new T.OrthographicCamera(0,1,1,0,.1,5);camera.position.z=2;camera.updateMatrixWorld()
   for(const scale of [1.5,2]){

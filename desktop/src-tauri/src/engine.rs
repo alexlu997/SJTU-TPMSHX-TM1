@@ -217,8 +217,19 @@ fn take_live<T>(slot: &mut Option<(String, T)>, id: &str) -> Reply<T> {
     Ok(slot.take().unwrap().1)
 }
 
+fn inlets(config: &Value) -> Reply<[f64; 2]> {
+    let read = |side: &str| {
+        config[side]["T_in_K"]
+            .as_f64()
+            .filter(|t| t.is_finite() && *t > 0.)
+            .ok_or("入口温度无效")
+    };
+    Ok([read("fluid_A")?, read("fluid_B")?])
+}
+
 // The registry key is the job ID. Only the current Worker can populate it.
 struct CompletedRun {
+    inlets_k: [f64; 2],
     output_dir: PathBuf,
     converged: bool,
     result_id: Option<String>,
@@ -231,6 +242,7 @@ pub struct Worker {
     deadline: Duration,
     replay: Option<Value>,
     resume_origin: Option<Value>,
+    inlets_k: Option<[f64; 2]>,
     session: PathBuf,
     seq: u64,
     pub hello: Value,
@@ -320,6 +332,7 @@ impl Worker {
             deadline: Duration::from_secs(60),
             replay: None,
             resume_origin: None,
+            inlets_k: None,
             session,
             seq: 0,
             hello: Value::Null,
@@ -342,6 +355,7 @@ impl Worker {
     pub async fn replay(&mut self) -> Reply<Value> {
         let record = self.replay.take().ok_or("未指定基准任务")?;
         let mut config = record["args"]["config"].clone();
+        let temperatures = inlets(&config)?;
         let topology = config["geometry"]["tpms"].clone();
         let obj = config.as_object_mut().ok_or("基准算例无效")?;
         obj.remove("fluid_A");
@@ -364,6 +378,7 @@ impl Worker {
         }
         self.out = path.parent().ok_or("基准目录无效")?.to_owned();
         self.job = job;
+        self.inlets_k = Some(temperatures);
         self.report = json!({"warnings":[]});
         Ok(json!({"job":self.status(),"topology":topology,"grid":grid}))
     }
@@ -373,6 +388,7 @@ impl Worker {
         self.completed.clear();
         self.job = Value::Null;
         self.resume_origin = None;
+        self.inlets_k = None;
         self.report = Value::Null;
         self.exchange.take();
         self.child.stdin.take();
@@ -504,6 +520,12 @@ impl Worker {
         self.submit("run.full", json!({"config":cfg})).await
     }
     async fn submit(&mut self, route: &str, mut args: Value) -> Reply<Value> {
+        // A resume submits only a checkpoint. Keep the original inlet pair.
+        let temperatures = if route == "run.resume" {
+            self.inlets_k.ok_or("缺少原始入口温度")?
+        } else {
+            inlets(&args["config"])?
+        };
         let key = format!("run-{}", self.seq);
         let out = self.session.join(&key);
         args["output_dir"] = json!(out);
@@ -516,6 +538,7 @@ impl Worker {
             .await?;
         self.resume_origin = (route == "run.resume").then(|| self.job.take());
         self.job = submitted;
+        self.inlets_k = Some(temperatures);
         self.out = out;
         Ok(self.status())
     }
@@ -529,10 +552,11 @@ impl Worker {
             }
         }
         if self.job["state"] == "completed" {
-            if let Some(id) = self.job["job_id"].as_str() {
+            if let (Some(id), Some(inlets_k)) = (self.job["job_id"].as_str(), self.inlets_k) {
                 self.completed
                     .entry(id.to_owned())
                     .or_insert_with(|| CompletedRun {
+                        inlets_k,
                         output_dir: self.out.clone(),
                         converged: self.job["summary"]["converged"] == true,
                         result_id: None,
@@ -672,6 +696,7 @@ impl Worker {
         }
         let run = self.completed_run(job)?;
         let converged = run.converged;
+        let inlets_k = run.inlets_k;
         let start = Instant::now();
         let folder = Pinned::new(run.output_dir.clone())?;
         let n = run
@@ -739,7 +764,7 @@ impl Worker {
         self.completed.get_mut(job).unwrap().result_id = Some(result.to_owned());
         self.handles.live_field = Some((id, layout));
         Ok(
-            json!({"descriptor":desc,"metrics":metrics,"status":design["status"],"requirements":design["requirements"],"converged":converged}),
+            json!({"descriptor":desc,"inletsK":inlets_k,"metrics":metrics,"status":design["status"],"requirements":design["requirements"],"converged":converged}),
         )
     }
     pub async fn consume(&mut self, id: &str, discard: bool) -> Reply<Vec<u8>> {
@@ -847,6 +872,7 @@ mod tests {
         assert!(session.current(next).await.is_ok());
     }
     fn complete(w: &mut Worker, id: &str, converged: bool) {
+        w.inlets_k = Some(inlets(&fixture(1).unwrap()).unwrap());
         w.job = json!({"job_id":id,"state":"completed","summary":{"converged":converged}});
         w.out = w.session.join(id);
         w.status();
@@ -878,6 +904,29 @@ mod tests {
             if state == "running" {
                 assert!(w.describe("first").await.unwrap_err().contains("计算中"));
             }
+        }
+    }
+    #[tokio::test]
+    async fn submitted_and_resumed_runs_keep_their_inlets() {
+        let mut w = mock_worker();
+        complete(&mut w, "first", true);
+        let mut cfg = fixture(1).unwrap();
+        cfg["fluid_A"]["T_in_K"] = json!(392.75);
+        w.inlets_k = Some(inlets(&cfg).unwrap());
+        w.resume_origin = Some(json!({"state":"paused"}));
+        w.job = json!({"job_id":"resumed","state":"completed"});
+        w.status();
+        assert_eq!(w.completed["first"].inlets_k, [422., 322.]);
+        assert_eq!(w.completed["resumed"].inlets_k, [392.75, 322.]);
+    }
+    #[tokio::test]
+    async fn replay_checks_inlets_before_preview() {
+        let mut w = mock_worker();
+        for value in [Value::Null, json!("300"), json!(0), json!(-1)] {
+            let mut cfg = fixture(3).unwrap();
+            cfg["fluid_B"]["T_in_K"] = value;
+            w.replay = Some(json!({"args":{"config":cfg}}));
+            assert_eq!(w.replay().await.unwrap_err(), "入口温度无效");
         }
     }
     #[tokio::test]

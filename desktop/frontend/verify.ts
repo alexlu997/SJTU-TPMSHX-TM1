@@ -33,6 +33,8 @@ function checkLeaders(hasLegend:boolean,view='等轴'){
   }
   const obstacles=Array.from(document.querySelectorAll('.scene-frame .gizmo,.scene-frame .scale,.clip-controls'),bounds)
   assert(obstacles.length===1+Number(hasLegend)+Number(!!q('.scene[data-mode="2"]')),'missing scene overlay')
+  const hint=q('.scene-frame .hint:not(.faded)')
+  if(hint)obstacles.push(bounds(hint))
   const tags=[...svg.querySelectorAll('g[data-port]:not([hidden])')]
   assert(tags.length===4,'missing port: '+view)
   const labels=tags.map(tag=>bounds(tag.querySelector('text')!))
@@ -42,7 +44,8 @@ function checkLeaders(hasLegend:boolean,view='等轴'){
     const points=lines[i]
     const dot=bounds(tag.querySelector('circle')!)
     assert(box[2]>box[0]&&box[0]>=0&&box[1]>=0&&box[2]<=origin.width&&box[3]<=origin.height,'clipped port')
-    assert(points.length===3&&points[1][1]===points[2][1]&&others.every(b=>!overlap(box,b)&&!overlap(dot,b)&&
+    if(hasLegend)assert(tag.querySelectorAll('tspan').length===2,'missing temperature')
+    assert(points.length===3&&Math.abs(Math.abs(points[2][0]-points[1][0])-14)<.001&&points[1][1]===points[2][1]&&others.every(b=>!overlap(box,b)&&!overlap(dot,b)&&
       !crosses(points[0],points[1],b)&&!crosses(points[1],points[2],b)),'port collision: '+view+tag.getAttribute('data-port'))
     for(const [a,k,e] of lines.slice(0,i)){
       for(const [p,q] of [[a,k],[k,e]])assert(!intersect(p,q,points[0],points[1])&&!intersect(p,q,points[1],points[2]),'crossing leaders')
@@ -90,7 +93,7 @@ async function probe3D(shot:{x:number;y:number},lattice=false){
     assert(index===p.index[d],'wrong picked cell')
     return index
   })
-  const rows=document.querySelectorAll<HTMLElement>('[data-probe] [data-exact]')
+  const rows=document.querySelectorAll<HTMLElement>('[data-probe] .cell-value [data-exact]')
   assert(rows.length===3,'missing original values')
   const values=Array.from(rows,(row,n)=>{
     const t=f.values[n][(i*f.shape[1]+j)*f.shape[2]+k]
@@ -98,7 +101,18 @@ async function probe3D(shot:{x:number;y:number},lattice=false){
     return Number(row.dataset.exact)
   })
   assert(lattice?Number.isFinite(p.vertex?.kelvin)&&text('[data-probe]').includes('顶点插值'):!p.vertex,'vertex temperature')
+  const value=p.vertex?.kelvin??values[['Ta','Tb','Ts'].indexOf(q('.scene')!.getAttribute('data-field')!)]
+  assert(q('.pointer')?.getAttribute('data-kelvin')===String(value)&&q('.reading')?.getAttribute('data-exact')===String(value),'probe pointer')
   return {...p,values}
+}
+function checkToolbar(){
+  const bar=q('.field-tools')!,{top,bottom}=bar.getBoundingClientRect()
+  assert(bar.scrollWidth<=bar.clientWidth,'toolbar overflow')
+  for(const item of bar.querySelectorAll(':scope > *,button')){
+    const b=item.getBoundingClientRect()
+    if(!b.width)continue
+    assert(Math.abs(b.top+b.bottom-top-bottom)<3&&item.scrollWidth<=item.clientWidth+1,'wrapped or clipped: '+item.textContent)
+  }
 }
 async function openPalette(){
   const trigger=q('.palette > button') as HTMLButtonElement
@@ -117,7 +131,7 @@ async function setShared(shared:boolean){
   await wait(()=>!q('.palette [role=dialog]')&&document.activeElement===trigger,'dismiss palette')
 }
 async function checkClip(solid:Awaited<ReturnType<typeof capture>>,frontY:number){
-  choose('三维模式','晶格剖切')
+  choose('三维模式','剖切')
   await wait(()=>q('.clip-controls input'),'clip controls')
   const slider=q('.clip-controls input') as HTMLInputElement
   async function move(value:number){
@@ -151,7 +165,7 @@ async function checkClip(solid:Awaited<ReturnType<typeof capture>>,frontY:number
   const tipProbe=await probe3D(tip,true)
   clickRay(solid);await new Promise(requestAnimationFrame)
   assert(!q('[data-probe]'),'fully clipped ray still picked a wall')
-  choose('三维模式','TPMS 晶格')
+  choose('三维模式','晶格')
   const full=await capture(1,'S','Ts')
   assert(full.hash===solid.hash,'clip did not restore the lattice')
   for(const k of ['described','opened','consumed','geometryRebuilds','recolorCount','geometryHash','displayHash','descriptor'] as const)
@@ -160,11 +174,13 @@ async function checkClip(solid:Awaited<ReturnType<typeof capture>>,frontY:number
 }
 async function checkScene(){
   const shell=await capture(0,'S','Ts'),shellProbe=await probe3D(shell)
-  choose('三维模式','TPMS 晶格')
+  choose('三维模式','晶格')
   const solid=await capture(1,'S','Ts'),meshProbe=await probe3D(solid,true)
   const clip=await checkClip(solid,meshProbe.world[1])
   const palette=q('.palette > button[aria-haspopup=dialog]') as HTMLButtonElement
   assert(palette.dataset.colormap==='Turbo','wrong default palette')
+  const width=palette.offsetWidth
+  checkToolbar()
   async function changeScale(value:ColorMap|'all'|'field'){
     if(value==='all'||value==='field'){
       await setShared(value==='all')
@@ -178,13 +194,16 @@ async function checkScene(){
       await wait(()=>palette.dataset.colormap===value&&!q(option),'select palette')
     }
     await new Promise(requestAnimationFrame)
+    checkToolbar()
+    assert(palette.offsetWidth===width&&!!q('.delta')===(text('.scale small')==='统一温标'),'settings changed layout or arrows')
     const shot=await capture(1,'S','Ts')
     for(const k of ['described','opened','consumed','geometryRebuilds','recolorCount','displayHash'] as const)
       assert(shot.transfers[k]===solid.transfers[k],'scale changed mesh: '+k)
     return shot.hash
   }
   const cool=await changeScale('Coolwarm'),viridis=await changeScale('Viridis'),plasma=await changeScale('Plasma')
-  assert(new Set([solid.hash,cool,viridis,plasma]).size===4,'palette unchanged')
+  const inferno=await changeScale('Inferno')
+  assert(new Set([solid.hash,cool,viridis,plasma,inferno]).size===5,'palette unchanged')
   await changeScale('field')
   await changeScale(defaultMap)
   assert(await changeScale('all')===solid.hash,'unstable scale restore')
@@ -204,15 +223,17 @@ async function checkScene(){
     assert(t.recolorCount===wire.recolorCount+i+1,'missing in-place update')
   }
   assert(restored.transfers.displayHash===wire.displayHash&&repeated.transfers.displayHash===recolored.transfers.displayHash,'unstable recolor')
-  choose('晶格相','流体 B')
+  await openPalette();choose('晶格相','流体 B');palette.click()
   const b=await capture(1,'B','Ta')
   assert(b.hash!==recolored.hash,'phase did not change pixels')
-  choose('晶格相','固体 S')
+  await openPalette();choose('晶格相','固体 S');palette.click()
   const again=await capture(1,'S','Ta')
   assert(again.transfers.geometryHash===wire.geometryHash&&again.transfers.displayHash===recolored.transfers.displayHash,'local and wire scalars differ')
-  const toggle=q('.port-switch input') as HTMLInputElement
+  await openPalette()
+  const toggle=q('.palette [aria-label="端口标注"]') as HTMLButtonElement
   toggle.click();await wait(()=>document.querySelectorAll('[data-port][hidden]').length===4,'hide ports')
-  toggle.click();await wait(()=>!q('[data-port][hidden]'),'restore ports')
+  toggle.click();palette.click()
+  await wait(()=>!q('.palette [role=dialog]')&&!q('[data-port][hidden]'),'restore ports')
   const ball=(id:string)=>q(`.gizmo [data-view="${id}"]`) as HTMLButtonElement
   function checkAxis(id:string,front:string,back:string){
     const button=ball(id),b=button.getBoundingClientRect()
@@ -261,7 +282,7 @@ async function historyCheck(){
   const pixels = await plots()
   const second = await select(2)
   const shell = await capture(0,'S','Ts')
-  choose('三维模式','TPMS 晶格')
+  choose('三维模式','晶格')
   const solid = await capture(1,'S','Ts')
   click('流体 A')
   const recolored = await capture(1,'S','Ta')
@@ -321,13 +342,26 @@ export async function verify(){
         report[label+' setup']={gyroid,diamond,a,b,final}
       }
       click('求解网格');await wait(()=>q('.plan > svg path[data-grid-lines]')?.getAttribute('d'),'grid lines')
+      if(isDiamond){
+        edit(q('[aria-label="A 侧入口温度"]') as HTMLInputElement,'420.125')
+        edit(q('[aria-label="B 侧入口温度"]') as HTMLInputElement,'320.375')
+        await wait(()=>text('footer').includes('320.38')&&q('header .primary:not(:disabled)'),'changed inlets')
+      }
       click('开始计算')
       if(dim3){
         await wait(()=>q('.surface canvas')||text('.surface').includes('WebGL'),label+' WebGL')
         assert((q('.surface canvas') as HTMLCanvasElement)?.getContext('webgl2'),'WebGL2 unavailable')
         assert(text('.field-head').includes(isDiamond?'Diamond':'Gyroid'),'result topology')
+        const {inletsK,metrics}=current().tm1Field
+        for(const [j,side] of ['A','B'].entries()){
+          const outlet=metrics['T_out_'+side].value!
+          const ports=[...document.querySelectorAll('.port-leaders text')]
+          for(const [name,temp] of [['入口',inletsK[j]],['出口',outlet]] as const)
+            assert(ports.some(el=>el.textContent!.includes(side+' '+name)&&el.lastChild?.textContent===`${temp.toFixed(1)} K`),'port temperature')
+          assert(text('.delta.'+side).includes(Math.abs(outlet-inletsK[j]).toFixed(1)),'wrong temperature change')
+        }
         report[label+' scene']=await checkScene()
-        click('切片')
+        click('二维')
       }
       await wait(()=>q('.plot canvas')?.getAttribute('height'),label+' field')
       if(dim3){
@@ -337,7 +371,8 @@ export async function verify(){
       }
       const canvas=q('.plot canvas') as HTMLCanvasElement,box=canvas.getBoundingClientRect()
       assert(Math.abs(box.width/box.height-(i===1?2:182/42))<.01,'aspect ratio')
-      assert(document.querySelectorAll('.plot').length===3,'phase count')
+      checkToolbar()
+      assert(!q('.delta')&&document.querySelectorAll('.plot').length===3,'phase count')
       assert(text('aside').includes(shape.join(' × '))&&text('footer').includes(dim3?'W':'W/m'),'grid and units')
       const pixel=()=>canvas.getContext('2d')!.getImageData(0,0,canvas.width,canvas.height).data
       if(ordinal===0)report.initialPixels=await plots()
@@ -361,7 +396,7 @@ export async function verify(){
         assert(inlet.cell_count===22&&inlet.aligned_edges===false,'B inlet coverage')
         assert(grid.warnings.some(({code,details:d})=>code==='grid.stream_under_resolved'&&d.side==='B'&&d.axis==='y'&&d.cells===14),'stream warning')
       }
-      cases.push({label,wire,grid,summary:text('footer'),status:text('.status'),probe:text('.scroll section:nth-child(2)'),width:box.width,height:box.height})
+      cases.push({label,wire,grid,summary:text('footer'),status:text('.status'),probe:text('.readings'),width:box.width,height:box.height})
       click('算例');await wait(()=>q('.plan > svg'),'setup')
     }
     report.history=await historyCheck()

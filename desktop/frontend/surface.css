@@ -22,6 +22,26 @@
   max-height: calc(100% - 24px);
   pointer-events: none;
 }
+.scene-frame .scale.shared {width: 144px; padding-left: 67px;}
+.delta {position: absolute; height: 100%; left: -49px; color: #a74522;}
+.delta.B {left: -21px; color: #086ca3;}
+.delta small {
+  position: absolute; top: 50%; left: -12px; white-space: nowrap;
+  transform: translate(-50%, -50%) rotate(-90deg); font-size: 11px; font-weight: 600;
+}
+.delta i {position: absolute; border-left: 1.5px solid;}
+.delta b, .delta em {position: absolute; transform: translate(-45%, -50%);}
+.delta em, .delta b[data-direction="0"] {width: 6px; height: 6px; border-radius: 50%; background: currentColor;}
+.delta b[data-direction="1"] {transform: translateX(-45%); border: 4px solid transparent; border-bottom: 7px solid; border-top: none;}
+.delta b[data-direction="-1"] {transform: translate(-45%, -100%); border: 4px solid transparent; border-top: 7px solid; border-bottom: none;}
+.scene-frame .hint {
+  position: absolute; bottom: 10px; right: 12px; height: 28px; margin: 0;
+  padding: 0 8px; border-radius: 6px; background: #ffffffac; pointer-events: none;
+  transition: opacity .45s ease;
+}
+.scene-frame .hint button {pointer-events: auto; padding: 0 4px;}
+.hint.faded {opacity: 0;}
+@media (prefers-reduced-motion: reduce) {.scene-frame .hint {transition: none;}}
 .scene .surface {
   position: absolute;
   inset: 0;
@@ -158,7 +178,9 @@
 @container (max-width: 590px) {
   .scene-tools .seg button {padding: 0 2px; min-width: 20px;}
   .scene-tools .seg {padding: 2px;}
-  .clip-controls {gap: 5px;}
+  .scene-frame .hint {font-size: 10px; max-width: calc(100% - 220px); height: auto; min-height: 27px;}
+  .scene-frame .scale {right: 6px;}
+  .clip-controls {gap: 5px; left: 10px; transform: none;}
   .clip-controls .seg button {min-width: 23px; padding: 0 4px;}
   .port-switch {gap: 0;}
 }

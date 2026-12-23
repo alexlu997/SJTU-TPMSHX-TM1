@@ -1,9 +1,9 @@
 // Use screen coordinates for both the plan and the orthographic viewport.
 export const portColors={A:'#d9531e',B:'#078bcb'}
-type Anchor={x:number;y:number;dx:number;dy:number;inlet:boolean}
+type Anchor={x:number;y:number;dx:number;dy:number;inlet:boolean;width?:number;height?:number}
 type Point=number[]
 type Rect=number[]
-type Leader={k:Point;e:Point;label:Rect;cost:number}
+type Leader={k:Point;e:Point;label:Rect;cost:number;tx:number;align:'start'|'end'}
 
 export function flowSymbol(dx:number,dy:number,toward:boolean,previous=''){
   // Hysteresis keeps a slowly rotating view stable near axial and diagonal poses.
@@ -26,10 +26,10 @@ export function intersect(a:Point,b:Point,p:Point,q:Point){
   return side(a,b,p)*side(a,b,q)<0&&side(p,q,a)*side(p,q,b)<0
 }
 
-export function leaders(ports:Anchor[],w:number,h:number,corners:Point[],reserved:Rect[],width=66){
+export function leaders(ports:Anchor[],w:number,h:number,corners:Point[],reserved:Rect[],defaultWidth=66){
   const taken=reserved.slice(),lines:Point[][]=[]
   for(const {x,y} of ports)taken.push([x-7,y-7,x+7,y+7])
-  return ports.map(({x,y,dx,dy,inlet},i)=>{
+  return ports.map(({x,y,dx,dy,inlet,width=defaultWidth,height=18},i)=>{
     const a=[x,y],ring=taken[reserved.length+i]
     if(x<6||y<6||x>w-6||y>h-6||reserved.some(b=>overlap(ring,b)))return
     const axial=Math.hypot(dx,dy)<3
@@ -39,22 +39,22 @@ export function leaders(ports:Anchor[],w:number,h:number,corners:Point[],reserve
     for(let j=0;j<16;j++){
       const angle=normal+(j%2?j+1:-j)*Math.PI/16,c=Math.cos(angle),s=Math.sin(angle)
       const reach=Math.max(...corners.map(([u,v])=>(u-x)*c+(v-y)*s))
-      for(const d of [56,80,32,110,148])for(const side of [1,-1]){
-        const k=[x+d*c,y+d*s],e=[k[0]+side*width,k[1]]
-        const l=Math.min(k[0],e[0]),r=l+width
-        if(l<5||r>w-5||k[1]<26||k[1]>h-5)continue
-        // Do not fold a downward leader back through its own caption.
-        if(s>0&&side*c<0)continue
-        const cost=24*(1-Math.cos(angle-normal))+Math.abs(d-56)*.35+Math.max(0,reach+24-d)*.6+
+      for(const d of [56,80,32,110,148,18,194])for(const side of [1,-1]){
+        const k=[x+d*c,y+d*s],e=[k[0]+side*14,k[1]],tx=e[0]+side*5
+        const l=side>0?tx:tx-width,r=l+width
+        if(Math.min(l,k[0])<5||Math.max(r,k[0])>w-5||k[1]<height/2+5||k[1]>h-height/2-5)continue
+        // Penalize the label corner nearest the projected domain, not just the bend.
+        const near=d+19*side*c+Math.min(0,width*side*c)-height*Math.abs(s)/2
+        const cost=24*(1-Math.cos(angle-normal))+Math.abs(d-56)*.35+Math.max(0,reach+10-near)*1.4+
           (side*c<0?38:0)+(Math.abs(s)<.25||Math.abs(c)<.2?16:0)
         if(best&&cost>=best.cost)continue
-        const label=[l-2,k[1]-23,r+2,k[1]+3]
-        if(taken.some(b=>overlap(label,b))||lines.some(([p,q])=>crosses(p,q,label)||intersect(a,k,p,q)))continue
-        if(taken.some(b=>!overlap(ring,b)&&crosses(a,k,b)))continue
-        best={k,e,label,cost}
+        const label=[l-3,k[1]-height/2-3,r+3,k[1]+height/2+3]
+        if(crosses(a,k,label)||taken.some(b=>overlap(label,b)||crosses(k,e,b)||(!overlap(ring,b)&&crosses(a,k,b))))continue
+        if(lines.some(([p,q])=>crosses(p,q,label)||intersect(a,k,p,q)||intersect(k,e,p,q)))continue
+        best={k,e,label,cost,tx,align:side>0?'start':'end'}
       }
     }
-    if(best){taken.push(best.label);lines.push([a,best.k])}
+    if(best){taken.push(best.label);lines.push([a,best.k],[best.k,best.e])}
     return best
   })
 }

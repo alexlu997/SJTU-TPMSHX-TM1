@@ -2,7 +2,7 @@ import {useEffect, useRef, useState} from 'react'
 import {createRoot} from 'react-dom/client'
 import {CircleAlert, PanelRight, X} from 'lucide-react'
 import {benchmark, call, open} from './bridge'
-import {presets, type Job, type Probe, type Session} from './data'
+import {presets, pressure, type Field, type Job, type Probe, type Session} from './data'
 import {Fields} from './Fields'
 import {gridErrorMessage, Plan} from './Plan'
 import {Header} from './workbench/Header'
@@ -13,7 +13,19 @@ import {useDraft} from './workbench/useDraft'
 import {loadRun, type Run, type Selection} from './workbench/history'
 import './theme.css'
 
-const readouts = [['Q','换热量 Q'], ['dP_A','A 侧压降'], ['dP_B','B 侧压降'], ['T_out_A','A 侧出口温度'], ['T_out_B','B 侧出口温度']]
+function Metrics({metrics}: Pick<Field,'metrics'>) {
+  const {Q} = metrics
+  return <>
+    <div><small>换热量 Q</small><strong title={String(Q.value)}>{Q.value?.toLocaleString('en-US', {minimumFractionDigits: 1, maximumFractionDigits: 1}) ?? '—'}</strong> {Q.unit}</div>
+    {['A','B'].map(side => {
+      const t = metrics['T_out_'+side].value, pa = metrics['dP_'+side].value
+      return <div key={side}><small>流体 {side}</small>
+        <span>出口 <strong>{t?.toFixed(1) ?? '—'}</strong> K</span>
+        <span title={pa == null ? undefined : `${pa} Pa`}>压降 <strong>{pressure(pa)}</strong></span>
+      </div>
+    })}
+  </>
+}
 
 function App() {
   const [session, setSession] = useState<Session>()
@@ -157,10 +169,7 @@ function App() {
         </div>}
         {selection ? <Fields key={selection.run.job.id} f={selection.field} probe={probe} onPick={setProbe}/> :
           c ? <Plan p={grid} input={snapshot?.input} locked={locked} c={c} invalid={!!gridError}/> : <div className="grow"/>}
-        <footer>{selection ? readouts.map(([key,label]) => {
-          const m = selection.field.metrics[key]
-          return <div key={key}><small>{label}</small><strong>{m.value?.toFixed(2) ?? '—'}</strong> {m.unit}</div>
-        }) : c && <>
+        <footer className={selection ? 'metrics' : ''}>{selection ? <Metrics metrics={selection.field.metrics}/> : c && <>
           <div><small>求解网格</small><strong>{grid?.actual_shape?.join(' × ') ?? '—'}</strong></div>
           <div><small>入口 A · 空气</small><strong>{form.ta ? +Number(form.ta).toFixed(2) : '—'}</strong> K</div>
           <div><small>入口 B · {preset > 1 ? '水' : '空气'}</small><strong>{form.tb ? +Number(form.tb).toFixed(2) : '—'}</strong> K</div>

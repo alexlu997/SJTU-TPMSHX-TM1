@@ -22,6 +22,7 @@ export function gridErrorMessage({code,details:d}:Diagnostic){
     default:return `请核查网格和几何参数（${code}）。`
   }
 }
+export function fluid(c:Case,side:'A'|'B'){return c[`fluid_${side}`].type==='air'?'空气':'水'}
 const names=['x','y','z']
 const types:Record<string,string>={'uniform':'均匀网格','port-aligned':'端口对齐网格','fixed-x-uniform-yz':'固定分段网格'}
 function Diagram({p,mesh,c}:{p:Preview;mesh:boolean;c:Case}){
@@ -62,11 +63,10 @@ function Diagram({p,mesh,c}:{p:Preview;mesh:boolean;c:Case}){
       const slot=slots[i]
       if(!slot)return null
       const {x,y,dx,dy,inlet}=anchors[i],{k,e}=slot
-      const fluid=c[`fluid_${side}`].type==='air'?'空气':'水'
-      return <g key={side+role} color={portColors[side]}>
+      return <g key={side+role}>
         <polyline points={`${x},${y} ${k} ${e}`}/>
-        <circle cx={x} cy={y} r="4.5" fill="#ffffff" stroke="currentColor" strokeWidth="2.1"/>
-        <text x={(k[0]+e[0])/2} y={k[1]-6}>{caption(`${side} ${inlet?'入口':'出口'} · ${fluid}`,flowSymbol(dx,dy,false),inlet)}</text>
+        <circle cx={x} cy={y} r="3.5" fill="#ffffff" stroke="currentColor" strokeWidth="1.5"/>
+        <text x={slot.tx} y={k[1]+4} textAnchor={slot.align}>{caption(`${side} ${inlet?'入口':'出口'} · ${fluid(c,side)}`,flowSymbol(dx,dy,false),inlet)}</text>
       </g>
     })}</g>
     <g transform="translate(66,365)" fontWeight="600" fontSize="13">
@@ -84,6 +84,6 @@ export function Plan({p,input,locked,c,invalid}:{p?:Preview;input?:Input;locked:
   const [mode,setMode]=useState(0)
   return <><div className="tools"><div className="seg">{['端口布局','求解网格','TPMS 晶格'].map((s,i)=><button key={s} onClick={()=>setMode(i)} aria-pressed={i===mode}>{s}</button>)}</div><div className="grow"/><span className="muted">{input?.tpms??'—'}　/　{p?.cell_count.toLocaleString()??'—'} 单元</span></div>
     <div className="plan">{invalid?null:!p||!input?<p>正在更新网格…</p>:mode!==2?<Diagram c={c} p={p} mesh={mode===1}/>:p.dimension!==3?<p>二维算例没有三维晶格，请切换到三维算例。</p>:locked?<p>计算期间暂停晶格预览。</p>:
-      <Suspense fallback={<p>正在准备晶格…</p>}><Surface grid={p} input={input}/></Suspense>}</div>
+      <Suspense fallback={<p>正在准备晶格…</p>}><Surface grid={p} input={input} setup={c}/></Suspense>}</div>
   </>
 }
