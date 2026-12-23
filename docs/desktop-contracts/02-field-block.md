@@ -47,19 +47,21 @@ Echo `job_id`, header `result_id`, `schema_version`, and `backend_version`. `for
 
 ## 9. Errors and Missing Data
 
-Use `error.data = {code, message, details}`. Return `-32602 protocol.invalid_arguments` for malformed parameters and `-32000` for the codes below. Include safe context such as `job_id`, `field`, `required_bytes`, or `limit_bytes`, never local disk paths. Local Rust validation uses the same diagnostic structure. React localizes by code.
+On the Worker JSON-RPC boundary, return `error.data = {code, message, details}` with `-32602 protocol.invalid_arguments` for malformed parameters and `-32000` for the domain codes below. Include safe context such as `job_id`, `field`, `required_bytes`, or `limit_bytes`, never local disk paths. The Desktop Shell (Rust) validates descriptors, handles, and binary payloads locally and returns localized user-facing error strings over Tauri IPC rather than forwarding raw Worker error objects to React.
 
-| Code | Condition |
+| Code (Worker RPC) | Condition |
 | --- | --- |
 | `job.not_found` / `result.not_ready` | Unknown job / wrong route or state |
 | `result.missing` / `result.field_missing` | Missing registered result or metrics / absent required temperature |
 | `result.identity_mismatch` | Expected, header, field, or metrics identity differs |
 | `result.invalid` | Invalid source metadata, grid, arrays, or nonfinite values |
-| `block.too_large` / `block.busy` | Block exceeds cap / active reservations leave insufficient capacity |
-| `block.io` | Exchange write, read, or cleanup fails |
-| `block.invalid` / `block.unavailable` | Invalid descriptor or bytes / unknown, expired, released, or foreign handle |
+| `block.too_large` / `block.busy` | Block exceeds single-block cap / active reservations leave insufficient session capacity |
+| `block.io` | Exchange write or cleanup fails |
+| `block.unavailable` | Worker exchange session is not enabled |
 
-All three fields and all samples are required. Reject NaN and infinity. Never zero-fill, omit a field, silently resample, or display partial results. Return no usable handle on export failure. A well-formed unknown or already released ID returns `released: false` on release without filesystem lookup.
+Local Desktop Shell (Rust) validation additionally rejects unknown formats, mismatched/unsolicited descriptors, invalid or stale read handles, file-length/offset/encoding mismatches, and nonfinite or non-increasing edges before delivering bytes to the WebView.
+
+All three fields and all samples are required. Reject NaN and infinity. Never zero-fill, omit a field, silently resample, or display partial results. Return no usable handle on export failure. A well-formed unknown or already released ID returns `released: false` on `result.release_block` without filesystem lookup or error.
 
 ## 10. Publication, Access, and Cleanup
 

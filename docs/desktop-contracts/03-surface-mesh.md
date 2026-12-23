@@ -50,17 +50,19 @@ n_axis = max(2, round(span_m * samples_per_cell / L_cell_m) + 1)
 
 where `samples_per_cell` is `4.5` (`low`), `8.0` (`medium`), or `12.0` (`high`), matching the existing TM1 3D visualization lattice density.
 
-Reject oversized requests before full extraction, allocation, or file publication with `mesh.too_large`:
+Limits are enforced across four stages:
 
-- `sample_shape[0] * sample_shape[1] * sample_shape[2] <= 4_000_000`
-- **Combined raw Marching Cubes budgets** (default, enforced before vertex/face vector growth and accumulated across both wall isosurfaces and all six boundary caps):
-  - `max_raw_vertices`: `5_000_000` (defaults to `2 * max_vertices`)
-  - `max_raw_triangles`: `8_000_000` (defaults to `2 * max_triangles`)
-- **Post-weld output limits**:
-  - `vertex_count <= 2_500_000`
-  - `triangle_count <= 4_000_000`
-- **Single surface-mesh block cap**: **128 MiB (134,217,728 bytes)** (note: all byte quotas are binary `MiB`).
-- **Shared Worker `FieldExchange` session cap**: **128 MiB (134,217,728 bytes)** across `tm1.field-block/0` (64 MiB single-block cap) and `tm1.surface-mesh/0` (128 MiB single-block cap), including in-progress reservations.
+1. **Pre-extraction sample check (`mesh.too_large`)**:
+   - `sample_shape[0] * sample_shape[1] * sample_shape[2] <= 4_000_000`
+2. **Incremental raw Marching Cubes budgets (`mesh.too_large`)** (default, enforced before vertex/face vector growth and accumulated across both wall isosurfaces and all six boundary caps):
+   - `max_raw_vertices`: `5_000_000` (defaults to `2 * max_vertices`)
+   - `max_raw_triangles`: `8_000_000` (defaults to `2 * max_triangles`)
+3. **Post-weld output limits (`mesh.too_large`)**:
+   - `vertex_count <= 2_500_000`
+   - `triangle_count <= 4_000_000`
+4. **Exchange publication limits** (all byte quotas use binary `MiB`):
+   - Single surface-mesh block `> 128 MiB (134,217,728 bytes)` -> `mesh.too_large`.
+   - Total outstanding exchange bytes across `tm1.field-block/0` (64 MiB single-block cap) and `tm1.surface-mesh/0` (128 MiB single-block cap), including in-progress reservations, exceeding the **128 MiB (134,217,728 bytes)** per-Worker session cap -> `block.busy`.
 
 **Native cooperative cancellation**: `marching_cubes::mesh_bounded` (`native/geometry/marching_cubes.cpp`) checks its atomic cancellation flag at the start of each internal `z`-layer loop (where internal `nz = Nx` of the C-order `(Nx, Ny, Nz)` volume). This enables cooperative interruption inside C++ callers, not arbitrary mid-slice physical-Z interruption and not frontend RPC cancellation of an already running Worker query.
 
@@ -99,19 +101,19 @@ Reuse the `FieldExchange` session directory, `session.lock`, exclusive atomic te
 
 ## 8. Errors
 
-Use `error.data = {code, message, details}` with `-32602 protocol.invalid_arguments` for malformed arguments and `-32000` for domain errors. Never expose local filesystem paths.
+On the Worker JSON-RPC boundary, return `error.data = {code, message, details}` with `-32602 protocol.invalid_arguments` for malformed arguments and `-32000` for the domain codes below. Never expose local filesystem paths. Local Desktop Shell (Rust) validation rejects malformed descriptors, invalid handles, length/offset mismatches, nonfinite buffers, bad normals, and out-of-range indices locally and surfaces localized user-facing error strings over Tauri IPC.
 
-| Code | Condition |
+| Code (Worker RPC) | Condition |
 | --- | --- |
-| `geometry.not_3d` | Requested lattice preview or mesh on a 2D (`Nz == 1`) case or result |
-| `geometry.graded_l_unsupported` | Spatially varying `L_mm` / `L_field_m` has no defined uniform lattice cell rule |
-| `geometry.invalid` | Invalid topology, `L_cell`, `t_wall`, `2*t >= L`, `delta`, or domain dimensions |
-| `mesh.too_large` | Sample count, raw or post-weld vertex/triangle count, or byte length exceeds hard caps |
+| `geometry.not_3d` | Requested lattice preview or mesh on a 2D (`Nz == 1`) case/result, or setup config missing `geometry.Lz_m` |
+| `geometry.graded_l_unsupported` | Setup preview with `zones.enabled == true`, or saved result with spatially varying `L_field_m` |
+| `geometry.invalid` | Invalid setup config (`tpms`, `L_cell_mm`, `t_wall_mm`, `2*t >= L`, `delta_levelset`, or domain dimensions) |
+| `mesh.too_large` | Sample count, raw or post-weld vertex/triangle count, or single mesh block length exceeds hard caps |
 | `job.not_found` / `result.not_ready` | Unknown job or non-completed/non-simulation job |
 | `result.missing` / `result.field_missing` | Missing result/metrics/design field or temperature field |
 | `result.identity_mismatch` | `expected_result_id`, header, metrics, or field identity mismatch |
-| `result.invalid` | Corrupted grid, shape mismatch, or nonfinite source values |
-| `block.too_large` / `block.busy` / `block.io` / `block.invalid` / `block.unavailable` | Exchange quota, IO, validation, or handle errors |
+| `result.invalid` | Corrupted grid, shape mismatch, nonfinite source values, invalid saved `tpms_type`, missing/invalid saved `delta_levelset`, or saved `L_field_m`/`t_field_m` violating `0 < 2*t < L` |
+| `block.busy` / `block.io` / `block.unavailable` | Insufficient shared 128 MiB session capacity / exchange write or cleanup failure / Worker exchange session not enabled |
 
 ## 9. Minimal Reference Descriptor
 

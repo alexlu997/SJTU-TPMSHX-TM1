@@ -42,7 +42,6 @@ def _pid_alive(pid: int) -> bool:
         kernel32.CloseHandle.restype = wintypes.BOOL
 
         PROCESS_QUERY_LIMITED_INFORMATION = 0x1000
-        ERROR_ACCESS_DENIED = 5
         ERROR_INVALID_PARAMETER = 87
         STILL_ACTIVE = 259
         handle = kernel32.OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, False, int(pid))
@@ -50,8 +49,6 @@ def _pid_alive(pid: int) -> bool:
             err = ctypes.get_last_error()
             if err == ERROR_INVALID_PARAMETER:
                 return False
-            if err == ERROR_ACCESS_DENIED:
-                return True
             raise OSError(err, f'OpenProcess failed for pid {pid}')
         try:
             code = wintypes.DWORD(0)

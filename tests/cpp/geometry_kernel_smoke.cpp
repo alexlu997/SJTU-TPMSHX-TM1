@@ -572,6 +572,7 @@ void check_lattice_surface() {
         std::atomic<bool> worker_ready{false};
         std::atomic<bool> mid_cancel{false};
         std::atomic<bool> stop_done{false};
+        std::atomic<bool> timed_out{false};
         std::atomic<std::size_t> slices_started{0};
         struct ThreadGuard {
             std::atomic<bool>& done;
@@ -587,10 +588,12 @@ void check_lattice_surface() {
             while (slices_started.load(std::memory_order_relaxed) < 1
                    && !stop_done.load(std::memory_order_acquire)) {
                 if ((++spins & 4095U) == 0U && std::chrono::steady_clock::now() >= deadline) {
-                    break;
+                    timed_out.store(true, std::memory_order_release);
+                    return;
                 }
             }
-            if (!stop_done.load(std::memory_order_acquire)) {
+            if (slices_started.load(std::memory_order_acquire) >= 1
+                && !stop_done.load(std::memory_order_acquire)) {
                 mid_cancel.store(true, std::memory_order_release);
             }
         })};
@@ -603,6 +606,8 @@ void check_lattice_surface() {
         }, "mid-loop Z-slice cancel inside mesh_bounded did not stop");
         stop_done.store(true, std::memory_order_release);
         guard.worker.join();
+        check(!timed_out.load(std::memory_order_acquire),
+              "mid-loop Z-slice cancel stopper timed out before observing slice 0");
         const std::size_t scanned = slices_started.load(std::memory_order_acquire);
         check(scanned >= 1 && scanned < big - 1,
               "mid-loop Z-slice cancel did not stop inside the Z loop before completion");

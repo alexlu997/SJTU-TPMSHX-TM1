@@ -12,13 +12,13 @@ Provide a single-source-of-truth, pure-geometry preview of the primary computati
 
 - **Worker method**: `case.preview_grid` (advertised in `protocol.hello.operations`, string RPC IDs; frontend discards late replies by request ID).
 - **Params**: `{"config": { ... }}` (reject unknown top-level parameters with `-32602 protocol.invalid_arguments`).
-  - Required inside `config`: `geometry` (`L_dom_m`, `H_dom_m`, optional `Lz_m`, `tpms`, `L_cell_mm`, `t_wall_mm`, `k_s_W_mK`), `solver` (`Nx`, `Ny`, `Nz` as positive integers), `bc_A`, `bc_B`, and optional `flags` (`fixed_port_x_cells` omitted or `null` means none).
+  - Inside `config`: `geometry` (`L_dom_m` and `H_dom_m` required; `Lz_m` required and finite positive when `Nz >= 2`; `tpms` is not read by grid preview; `L_cell_mm` and `t_wall_mm` run geometry checks only when both are present, with `k_s_W_mK` defaulting to `16.0`), `solver` (`Nx` and `Ny` required positive integers; `Nz` optional positive integer defaulting to `1`), optional `bc_A` and `bc_B` (defaulting to `{}` with default directions `A: 0`, `B: 3`), and optional `flags` (`fixed_port_x_cells` omitted or `null` means none).
   - **Dimension rule**: `Nz == 1` is **2D** even when `Lz_m` is present; `Nz >= 2` is **3D** and requires a finite positive `Lz_m`.
-  - **Cell-count and frame safety**: `Nx`, `Ny`, and `Nz` must be positive integers (`>= 1`). Validate total cell count against `max_cells_3d()` (3D) and axis edge counts against a pre-allocation limit (`Nx + Ny + Nz <= 200_000`) before allocating arrays so responses remain well below the 16 MiB JSON-RPC frame cap.
+  - **Cell-count and frame safety**: `Nx`, `Ny`, and `Nz` must be positive integers (`>= 1`). Validate total cell count against `max_cells_3d()` (3D) and axis edge counts against a pre-allocation limit (`Nx + Ny <= 200_000` in 2D; `Nx + Ny + Nz <= 200_000` in 3D) before allocating arrays so responses remain well below the 16 MiB JSON-RPC frame cap.
   - **Partial-fluid tolerance**: `fluid_A` and `fluid_B` may be omitted or contain incomplete velocity, temperature, or pressure values during geometry editing. Reject obsolete `flags.port_wall_refine` and `flags.wall_refine_3d` with `-32000 input.invalid` (`field='config'`).
   - **Port defaults and validation**:
-    - 2D: omitting width/center or setting both `in_w <= 0` and `out_w <= 0` normalizes to full-face along the cross axis; setting only one end non-positive is an error. `in_z_*` and `out_z_*` are disallowed in 2D.
-    - 3D: `in_z_ctr` / `in_z_w` (and `out_z_ctr` / `out_z_w`) must be provided in pairs; when omitted (`null`), default to full coverage of the second cross axis (`z` for x/y flow, `y` for z flow).
+    - First cross axis (`in_w`/`out_w`, `in_ctr`/`out_ctr`): omitting both widths or setting both `in_w <= 0` and `out_w <= 0` (or `null`) normalizes to full-face along the first cross axis; setting only one end non-positive is an error. Omitting only `in_ctr` or `out_ctr` defaults that center to `0.0` (it does not imply full-face when width `> 0`).
+    - Second cross axis (`in_z_*`, `out_z_*`): in 2D, these fields must be omitted or `null` (any non-null value fails with `-32000 input.invalid`). In 3D, `in_z_ctr` / `in_z_w` (and `out_z_ctr` / `out_z_w`) must be provided in pairs; when both are omitted (`null`), default to full coverage of the second cross axis (`z` for x/y flow, `y` for z flow).
 
 ## 3. Units, Coordinate System, and Association
 
@@ -85,13 +85,13 @@ Provide a single-source-of-truth, pure-geometry preview of the primary computati
     - `grid.stream_under_resolved`: `{side, axis, cells, minimum}`
     - `grid.port_under_resolved`: `{side, role, axis, cells, minimum, width_m}`
     - `grid.richardson_large`: `{fine_nx, fine_ny, fine_cells, limit}`
-    - `geometry.warning`: `{field?, message}`
+    - `geometry.warning`: `{field?, detail}`
   - Errors:
     - `grid.build_failed`: `{reason}`
     - `grid.port_out_of_domain`: `{side, role, axis, lo_m, hi_m, span_m}`
     - `grid.port_zero_coverage`: `{side, role, axis, width_m}`
     - `grid.port_pair_incomplete`: `{side, role, axis}`
-    - `geometry.invalid`: `{field?, message}`
+    - `geometry.invalid`: `{field?, detail}`
 - When `errors` is non-empty due to invalid grid or port geometry, return `actual_shape: null`, `cell_count: 0`, `grid_kind: null`, `axes: null`, and `ports: []`.
 
 ## 5. Error, Missing Data, and Lifecycle Semantics
