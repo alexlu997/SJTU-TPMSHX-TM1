@@ -1,4 +1,4 @@
-import {useEffect, useRef, useState} from 'react'
+import {useEffect, useLayoutEffect, useRef, useState, type ReactNode} from 'react'
 import {createRoot} from 'react-dom/client'
 import {CircleAlert, PanelRight, X} from 'lucide-react'
 import {benchmark, call, open} from './bridge'
@@ -27,10 +27,33 @@ function Metrics({metrics}: Pick<Field,'metrics'>) {
   </>
 }
 
+const smallScreen = matchMedia('(width < 1120px)')
+function Drawer({side, close, children}: {side: string; close: () => void; children: ReactNode}) {
+  const dialog = useRef<HTMLDialogElement>(null)
+  useLayoutEffect(() => {
+    const el = dialog.current!
+    el.showModal()
+    el.querySelector<HTMLElement>('.verdict, .setup')?.focus()
+    return () => el.close()
+  }, [])
+  return <dialog ref={dialog} className={'drawer '+side} aria-label={side === 'left' ? '算例与运行历史' : '检查器'}
+    onCancel={e => {e.preventDefault(); close()}} onClick={e => {if (e.target === e.currentTarget) close()}}>
+    {children}
+  </dialog>
+}
+
 function App() {
   const [session, setSession] = useState<Session>()
   const [offline, setOffline] = useState('')
   const [panel, setPanel] = useState('检查器')
+  const [narrow, setNarrow] = useState(smallScreen.matches)
+  const [drawer, setDrawer] = useState<'left' | 'right' | null>(null)
+  useEffect(() => {
+    function resize() {setDrawer(null); setNarrow(smallScreen.matches)}
+    smallScreen.addEventListener('change', resize)
+    return () => smallScreen.removeEventListener('change', resize)
+  }, [])
+  const close = () => setDrawer(null)
   const [project, setProject] = useState(false)
   const [busy, setBusy] = useState(false)
   const [msg, setMsg] = useState('正在连接计算服务…')
@@ -51,6 +74,7 @@ function App() {
   const locked = busy || paused
 
   function setup() {
+    close()
     setSelection(undefined)
     setProbe(null)
     setPanel('检查器')
@@ -117,6 +141,7 @@ function App() {
   }
   async function execute(previous?: Run) {
     if (busy || (!previous && !ready)) return
+    close()
     const current = epoch.current
     setBusy(true)
     setErr('')
@@ -155,13 +180,26 @@ function App() {
     }
   }
   const report = (e: unknown) => setErr(String(e))
+  const history = <HistoryRail version={session?.hello.package_version} runs={runs} selected={selection?.run}
+    busy={busy} setup={setup} select={execute} close={narrow ? close : undefined}/>
+  const inspector = <aside>
+    <div className="tools"><PanelRight/><strong>检查器</strong><div className="grow"/>
+      <button aria-label="收起面板" onClick={narrow ? close : () => setPanel('')}><X/></button>
+    </div>
+    <div className="scroll">{selection ? <RunInspector selection={selection} probe={probe}/> : session &&
+      <SetupInspector session={session} preset={preset} form={form} suggested={draft.suggested} locked={locked}
+        paused={paused} suggest={draft.suggest} reset={() => reset(preset)} change={draft.change}/>}
+    </div>
+  </aside>
   return <div className="app" onClick={() => setProject(false)}>
     <Header session={session} preset={preset} project={project} setProject={setProject} reset={reset}
-      selection={selection} job={job} busy={busy} ready={ready} message={msg} panel={panel} setPanel={setPanel}
+      selection={selection} job={job} busy={busy} ready={ready} message={msg}
+      history={narrow ? {count:runs.length, open:() => setDrawer('left')} : undefined}
+      panel={narrow ? (drawer === 'right' ? '检查器' : '') : panel} setPanel={narrow ? () => setDrawer('right') : setPanel}
       run={() => execute()} control={action => call('job', {action}).catch(report)}
       files={jobId => call('show_files', {jobId}).catch(report)}/>
     <main>
-      <HistoryRail version={session?.hello.package_version} runs={runs} selected={selection?.run} busy={busy} setup={setup} select={execute}/>
+      {!narrow && history}
       <article>
         {alert && <div className="error" role="alert"><CircleAlert/><span>{alert}</span>
           {!session ? <button onClick={connect}>{form.tpms ? '重新连接' : '重试'}</button> :
@@ -175,15 +213,8 @@ function App() {
           <div><small>入口 B · {preset > 1 ? '水' : '空气'}</small><strong>{form.tb ? +Number(form.tb).toFixed(2) : '—'}</strong> K</div>
         </>}</footer>
       </article>
-      {panel && <aside>
-        <div className="tools"><PanelRight/><strong>{panel}</strong><div className="grow"/>
-          <button aria-label="收起面板" onClick={() => setPanel('')}><X/></button>
-        </div>
-        <div className="scroll">{selection ? <RunInspector selection={selection} probe={probe}/> : session &&
-          <SetupInspector session={session} preset={preset} form={form} suggested={draft.suggested} locked={locked}
-            paused={paused} suggest={draft.suggest} reset={() => reset(preset)} change={draft.change}/>}
-        </div>
-      </aside>}
+      {!narrow && panel && inspector}
+      {narrow && drawer && <Drawer key={drawer} side={drawer} close={close}>{drawer === 'left' ? history : inspector}</Drawer>}
     </main>
   </div>
 }

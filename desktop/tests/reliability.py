@@ -217,6 +217,58 @@ def reconnect(ui, peer, child=None):
                 worker=ui.worker, retired=history)
 
 
+def check_precision(ui):
+    ui.js("q('.project>button').click()")
+    ui.until("q('.menu button')")
+    ui.js("document.querySelectorAll('.menu button')[3].click()")
+    ui.until("text('footer').includes('92 × 14 × 10')&&q('.plan > svg')")
+    ui.js('''window.ta=q('[aria-label="A 侧入口温度"]');ta.focus()''')
+    raw = ui.js('ta.value')
+    assert raw == '422.0583382933427' and ui.js("getComputedStyle(ta.nextElementSibling).display==='none'")
+    ui.js('ta.blur()')
+    assert ui.js('[ta.value,ta.title,ta.nextElementSibling.textContent]') == [raw, f'完整值 {raw} K', '422.06']
+    ui.js("ta.focus();edit(ta,'420.125');ta.blur()")
+    ui.until("ta.value==='420.125'&&text('footer').includes('420.13')&&button('开始计算')")
+    ui.js("click('还原预设')")
+    ui.until(f"ta.value==='{raw}'&&button('开始计算')")
+    return dict(raw=raw, compact=ui.js('ta.nextElementSibling.textContent'))
+
+
+def check_drawers(ui):
+    rows = []
+    ui.js("click('等轴');click('剖切')")
+    ui.until("q('.scene[data-mode=\"2\"][data-ready=true]')", 60)
+    for width in (940, 1119, 1120, 1161, 1300):
+        ui.js(dict(method='Emulation.setDeviceMetricsOverride', params=dict(width=width, height=610,
+                                                                           deviceScaleFactor=1, mobile=False)))
+        ui.until(f"innerWidth==={width}&&!!q('.history-trigger')==={str(width < 1120).lower()}")
+        ui.js('new Promise(done=>requestAnimationFrame(()=>requestAnimationFrame(()=>done(true))))')
+        assert ui.js('''(()=>{const frame=q('.scene-frame').getBoundingClientRect(),
+          boxes=['.clip-controls','.gizmo','.scale','.hint'].map(s=>q('.scene-frame '+s).getBoundingClientRect());
+          return Math.abs(boxes[0].bottom-frame.bottom+(frame.width<920?46:10))<1&&
+            Math.abs(boxes[0].left+boxes[0].right-frame.left-frame.right)<1&&
+            boxes.every((a,i)=>boxes.slice(i+1).every(b=>a.right<=b.left||a.left>=b.right||a.bottom<=b.top||a.top>=b.bottom))})()''')
+        canvas = ui.js("size('.surface canvas')[1]")
+        rows.append(dict(width=width, canvas=canvas))
+        if width >= 1120:
+            assert ui.js("!!q('nav')&&!!q('aside')&&!q('.drawer')")
+            continue
+        assert canvas >= 890 and ui.js("!q('nav')&&!q('aside')")
+        for trigger, target in [('.history-trigger', '.setup'), ('.status button', '.verdict'),
+                                ('header>button:last-child', '.verdict')]:
+            ui.js(f"q('{trigger}').focus();q('{trigger}').click()")
+            ui.until(f"q('dialog:modal')&&document.activeElement===q('{target}')")
+            assert ui.js("!!q('nav')!==!!q('aside')")
+            for event in ('keyDown', 'keyUp'):
+                ui.js(dict(method='Input.dispatchKeyEvent', params=dict(type=event, key='Escape', code='Escape',
+                                                                        windowsVirtualKeyCode=27)))
+            ui.until(f"!q('.drawer')&&document.activeElement===q('{trigger}')")
+    ui.js(dict(method='Emulation.clearDeviceMetricsOverride', params={}))
+    ui.js("click('外表面')")
+    ui.until("q('.scene[data-mode=\"0\"][data-ready=true]')")
+    return rows
+
+
 def check_settings(ui):
     def key(name, code):
         for event in ('keyDown', 'keyUp'):
@@ -345,9 +397,11 @@ def matrix(dest):
         first = ui.js("q('[data-run]').dataset.job")
         ui.js("click('算例')")
         ui.until("q('.plan svg')")
+        report['precision'] = check_precision(ui)
         ui.air()
         report['resume'] = pause_resume(ui)
         print('Resume:', report['resume'], flush=True)
+        report['drawers'] = check_drawers(ui)
         report['dpi'] = probe_dpi(ui)
         report['faults'] = faults(ui, report['resume'])
         print(report['faults'], flush=True)

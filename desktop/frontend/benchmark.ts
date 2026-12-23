@@ -131,6 +131,9 @@ export async function run(replay:()=>Promise<Field>){
       report.meshSpans=await sample()
       const baseline={...transfers}
       click('剖切');await wait(()=>scene(2,'Ta')&&q('.clip-controls'),'剖切')
+      const cut=q('.clip-controls')!.getBoundingClientRect(),frameBox=q('.scene-frame')!.getBoundingClientRect()
+      if(Math.abs(cut.left+cut.right-frameBox.left-frameBox.right)>1||
+        Math.abs(frameBox.bottom-cut.bottom-(frameBox.width<920?46:10))>1)throw Error('剖切控制条未底部居中')
       const slider=q('.clip-controls input') as HTMLInputElement,label=q('.clip-controls output')!,before=label.textContent
       report.clipMs=await latency(()=>{
         Object.getOwnPropertyDescriptor(HTMLInputElement.prototype,'value')!.set!.call(slider,'.75')

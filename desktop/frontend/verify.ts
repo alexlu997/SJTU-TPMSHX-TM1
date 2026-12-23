@@ -35,6 +35,12 @@ function checkLeaders(hasLegend:boolean,view='等轴'){
   assert(obstacles.length===1+Number(hasLegend)+Number(!!q('.scene[data-mode="2"]')),'missing scene overlay')
   const hint=q('.scene-frame .hint:not(.faded)')
   if(hint)obstacles.push(bounds(hint))
+  for(const [i,a] of obstacles.entries())assert(!obstacles.slice(i+1).some(b=>overlap(a,b)),'overlapping controls')
+  if(!hasLegend){
+    const guide=q('.setup-guides')!
+    assert(guide.querySelectorAll(':scope > path:not([hidden])').length===4&&guide.textContent?.includes('mm'),'setup annotations')
+    obstacles.push(...Array.from(guide.querySelectorAll(':scope > path:not([hidden]),.dimensions:not([hidden])'),bounds))
+  }
   const tags=[...svg.querySelectorAll('g[data-port]:not([hidden])')]
   assert(tags.length===4,'missing port: '+view)
   const labels=tags.map(tag=>bounds(tag.querySelector('text')!))
@@ -307,7 +313,12 @@ export async function verify(){
       ;(q('.project>button') as HTMLElement).click();await wait(()=>q('.menu button'),'presets');(document.querySelectorAll('.menu button')[i] as HTMLElement).click()
       await wait(()=>text('.project').includes(presets[i])&&text('footer').includes(shape.join(' × '))&&q('.plan > svg'),label+' preview')
       assert(document.querySelectorAll('[data-face]').length===4&&document.querySelectorAll('.plan .port-leaders text').length===4,'ports')
+      assert(document.querySelectorAll('.plan pattern path').length===(dim3?6:2)&&document.querySelectorAll('[data-flow]').length===2,'CAD sections')
       if(i>=2){
+        const ta=q('[aria-label="A 侧入口温度"]') as HTMLInputElement
+        const raw=ta.value,compact=ta.nextElementSibling!
+        ta.focus();assert(getComputedStyle(compact).display==='none','focus precision');ta.blur()
+        assert(ta.value===raw&&ta.title===`完整值 ${raw} K`&&compact.textContent==='422.06','compact temperature')
         const range=JSON.parse(q('[data-face=y_max]')!.getAttribute('data-range')!).x
         assert(Math.abs(range[0]-.133)<1e-12&&Math.abs(range[1]-.175)<1e-12,'physical B inlet')
       }
@@ -316,6 +327,10 @@ export async function verify(){
       if(dim3){
         const gyroid=await capture(1)
         assert(document.querySelectorAll('[data-port]').length===4,'3D port labels')
+        const toggle=q('.port-switch input') as HTMLInputElement
+        toggle.click();await wait(()=>q('.setup-guides[hidden]'),'hide setup guides')
+        assert(window.tm1Pixels!().hash!==gyroid.hash,'port tint')
+        toggle.click();await wait(()=>q('.setup-guides:not([hidden])'),'restore setup guides')
         click('Diamond')
         await wait(()=>q('.scene[data-ready=true][data-topology=Diamond]'),'Diamond topology')
         const diamond=await capture(1)

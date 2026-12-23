@@ -1,7 +1,7 @@
 import * as T from 'three'
 import {fluid,type Preview} from './Plan'
 import type {Case,Field} from './data'
-import {caption,flowSymbol,leaders,portColors} from './leaders'
+import {caption,flowSymbol,leaders,overlap,portColors} from './leaders'
 
 const axes=['x','y','z']
 const cube=Array.from({length:8},(_,i)=>[i&1,(i>>1)&1,(i>>2)&1])
@@ -41,9 +41,64 @@ export function guides(grid:Preview){
 }
 
 const ns='http://www.w3.org/2000/svg'
+// Intersect the projected outward ray with the twelve frame edges. Use the farthest crossing.
+function silhouette(corners:number[][],x:number,y:number,u:number,v:number){
+  let reach=0
+  corners.forEach(([a,b],i)=>{
+    for(const bit of [1,2,4])if(!(i&bit)){
+      const [c,d]=corners[i+bit],det=u*(d-b)-v*(c-a)
+      if(Math.abs(det)<1e-8)continue
+      const t=((a-x)*v-(b-y)*u)/det
+      if(t>=0&&t<=1)reach=Math.max(reach,((a-x)*(d-b)-(b-y)*(c-a))/det)
+    }
+  })
+  return reach
+}
+function annotations(helpers:ReturnType<typeof guides>){
+  const svg=document.createElementNS(ns,'svg'),ruler=document.createElementNS(ns,'g')
+  const line=document.createElementNS(ns,'path'),size=document.createElementNS(ns,'text')
+  svg.setAttribute('class','setup-guides');svg.setAttribute('aria-label','外框尺寸与流向示意')
+  ruler.setAttribute('class','dimensions');ruler.append(line,size);svg.append(ruler)
+  size.textContent=helpers.corners[7].toArray().map(x=>+(x*1000).toFixed(5)).join(' × ')+' mm'
+  const arrows=helpers.ports.map(({color})=>{
+    const path=document.createElementNS(ns,'path');path.setAttribute('fill',color);svg.append(path)
+    return path
+  })
+  function draw(anchors:{x:number;y:number;dx:number;dy:number;inlet:boolean}[],corners:number[][],w:number,h:number,reserved:number[][]){
+    const xs=corners.map(p=>p[0]),left=Math.min(...xs),right=Math.max(...xs)
+    const y=Math.max(20,Math.min(...corners.map(p=>p[1]))-68)
+    const box=[Math.min(left,w/2-94)-4,y-13,Math.max(right,w/2+94)+4,y+13]
+    const visible=left>6&&right<w-6&&y+20<Math.min(...corners.map(p=>p[1]))
+    ruler.toggleAttribute('hidden',!visible)
+    if(visible){
+      reserved.push(box)
+      line.setAttribute('d',`M${left} ${y-6}v12m0 -6H${right}m0 -6v12`)
+      size.setAttribute('x',String(w/2));size.setAttribute('y',String(y+4))
+    }
+    anchors.forEach(({x,y,dx,dy,inlet},i)=>{
+      const length=Math.hypot(dx,dy),arrow=arrows[i]
+      if(length<4){arrow.toggleAttribute('hidden',true);return}
+      const dir=(inlet?-1:1)/length,u=dx*dir,v=dy*dir
+      const r=silhouette(corners,x,y,u,v)+16
+      const start=[x+r*u,y+r*v],end=[x+(r+34)*u,y+(r+34)*v]
+      const bounds=[Math.min(start[0],end[0])-7,Math.min(start[1],end[1])-7,
+        Math.max(start[0],end[0])+7,Math.max(start[1],end[1])+7]
+      const hide=bounds[0]<2||bounds[1]<2||bounds[2]>w-2||bounds[3]>h-2||reserved.some(b=>overlap(b,bounds))||
+        anchors.some(({x:a,y:b})=>overlap([a-7,b-7,a+7,b+7],bounds))
+      arrow.toggleAttribute('hidden',hide)
+      if(hide)return
+      reserved.push(bounds)
+      arrow.setAttribute('d','M0 -2H22V-6L34 0 22 6V2H0Z')
+      arrow.setAttribute('transform',`translate(${inlet?end:start}) rotate(${Math.atan2(dy,dx)*180/Math.PI})`)
+    })
+  }
+  return {svg,draw}
+}
+
 export function portLeaders(helpers:ReturnType<typeof guides>,offset:T.Vector3,f?:Field,setup?:Case){
   const svg=document.createElementNS(ns,'svg')
   svg.setAttribute('class','port-leaders');svg.setAttribute('pointer-events','none')
+  const extra=setup?annotations(helpers):undefined
   const corners=helpers.corners.map(p=>p.clone().add(offset))
   const ports=helpers.ports.map(({port,center,flow,inlet})=>{
     const g=document.createElementNS(ns,'g'),line=document.createElementNS(ns,'polyline')
@@ -63,6 +118,7 @@ export function portLeaders(helpers:ReturnType<typeof guides>,offset:T.Vector3,f
     return {g,line,dot,text,title,origin,end,inlet,flow,name,symbol:'',width:0,height:0,baseline:0}
   })
   function draw(show:boolean,camera:T.Camera,project:(p:T.Vector3)=>number[],w:number,h:number,reserved:number[][]){
+    extra?.svg.toggleAttribute('hidden',!show)
     if(!show){for(const {g} of ports)g.toggleAttribute('hidden',true);return}
     const anchors=ports.map(item=>{
       const {origin,end,inlet,flow,name}=item,[x,y]=project(origin),[u,v]=project(end)
@@ -74,7 +130,9 @@ export function portLeaders(helpers:ReturnType<typeof guides>,offset:T.Vector3,f
       }
       return {x,y,dx:u-x,dy:v-y,inlet,width:item.width,height:item.height}
     })
-    const slots=leaders(anchors,w,h,corners.map(project),reserved)
+    const projected=corners.map(project),obstacles=extra?reserved.slice():reserved
+    extra?.draw(anchors,projected,w,h,obstacles)
+    const slots=leaders(anchors,w,h,projected,obstacles)
     ports.forEach((item,i)=>{
       const {g,line,dot,text}=item,slot=slots[i]
       g.toggleAttribute('hidden',!slot)
@@ -86,7 +144,7 @@ export function portLeaders(helpers:ReturnType<typeof guides>,offset:T.Vector3,f
       text.setAttribute('transform',`translate(${slot.tx} ${k[1]+item.baseline})`)
     })
   }
-  return {svg,draw}
+  return {svg,draw,guide:extra?.svg}
 }
 
 export type AxisView=`${'+'|'-'}${'X'|'Y'|'Z'}`

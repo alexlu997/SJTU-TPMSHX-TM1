@@ -54,7 +54,7 @@ export default function Surface(props:Props){
   useLayoutEffect(()=>{
     const v=view.current
     if(!v||failed)return
-    const obj=hasMesh?(mesh?.indices.length?lattice(mesh,v.clip,f):null):
+    const obj=hasMesh?(mesh?.indices.length?lattice(mesh,v.clip,f??grid):null):
       f&&planeField!==undefined?new T.Mesh(planes(f),gridMaterial(f,planeField)):null
     setReady(!!obj)
     if(obj){
@@ -92,6 +92,7 @@ export default function Surface(props:Props){
   useLayoutEffect(()=>{
     const v=view.current,obj=surface.current?.obj
     if(!v||failed)return
+    if(obj&&!f)obj.material.uniforms.showPorts.value=showPorts
     if(obj&&f)setScale(obj.material,map,independent?f.ranges[field]:f.limits)
     v.render()
     if(benchmark&&obj&&f&&mode===0&&fieldTimings.unpacked&&!fieldTimings.submitted)fieldTimings.submitted=performance.now()

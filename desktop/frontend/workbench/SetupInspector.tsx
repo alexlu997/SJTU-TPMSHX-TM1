@@ -8,6 +8,12 @@ const inputs = [
   ['tb', 'B 侧入口温度', 'K'], ['ub', 'B 侧入口速度', 'm/s'],
 ]
 
+export function compact(raw:string, unit:string) {
+  const n = Number(raw)
+  if (!raw || !Number.isFinite(n)) return raw
+  return String(+(unit === 'K' && n >= 100 ? n.toFixed(2) : n.toPrecision(4)))
+}
+
 export function request(preset: number, {tpms, ...form}: Form): Input {
   if (tpms !== 'Gyroid' && tpms !== 'Diamond') throw Error('未知晶格拓扑')
   const values = Object.fromEntries(Object.entries(form).map(([k,v]) => [k, Number(v)]))
@@ -63,7 +69,8 @@ export function SetupInspector({session, preset, form, suggested, locked, paused
         {i === 2 && fluid('A')}{i === 4 && fluid('B')}
         <label className="row"><span>{label}</span><div className="number">
           <input aria-label={label} type="number" min="0" step="any" disabled={locked} value={form[k]}
-            onChange={e => change({...form, [k]: e.target.value})}/>{unit}
+            title={`完整值 ${form[k]} ${unit}`} onChange={e => change({...form, [k]: e.target.value})}/>
+          <span aria-hidden="true">{compact(form[k], unit)}</span>{unit}
         </div></label>
       </div>)}
     </section>

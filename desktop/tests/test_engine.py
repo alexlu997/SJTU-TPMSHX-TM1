@@ -12,6 +12,7 @@ from tests.python.worker.client import HELLO, worker
 from tests.python.worker.test_m02_contracts import _shanghai_config
 from tm1.applications.worker.job_store import TERMINAL
 from tm1.compute import compute
+from tm1.cpp_interface import _native_geometry
 from tm1.file_io.config_io import load_config
 from tm1.file_io.metrics_io import load_metrics
 from tm1.file_io.result_io import load_result
@@ -68,6 +69,9 @@ def verify(folder, i, wire=None):
         arrays.append(edges)
     arrays.extend(direct.fields[k] for k in ('Ta', 'Tb', 'Ts'))
     digest = hashlib.sha256(b''.join(np.asarray(a, dtype='<f8').tobytes(order='C') for a in arrays)).hexdigest()
+    if i in (2, 3):
+        assert digest == {2: 'e9edc57dee38cdfdf2e1d0d0af31b4000fa72963996c5ffde40ae59285eab4ab',
+                          3: 'f8a7e141645b6a3944e1caf68f24b651e8a6ff26681e83b1040a077ef7facd34'}[i]
     if wire is not None:
         assert wire['inletsK'] == [cfg.fluid_A.T_in_K, cfg.fluid_B.T_in_K]
         assert set(wire['metrics']) == {'Q', 'T_out_A', 'T_out_B', 'dP_A', 'dP_B', 'energy_imbalance_rel'}
@@ -103,6 +107,21 @@ def compare_sampler(edges, fields, points):
                                   input=json.dumps(payload).encode(), cwd=DESKTOP, timeout=30)
     expected = [trilinear_sample_cell_field(a, centers, positions) for a in fields]
     np.testing.assert_array_equal(np.frombuffer(raw, '<f4'), np.asarray(expected, dtype='<f4').ravel())
+
+
+def test_section_levels():
+    rows = [[topology, cell, wall] for topology in ('Gyroid', 'Diamond')
+            for cell, wall in [(7, .6), (6.75, .431), (4.25, 1.1)]]
+    script = """
+    import {readFileSync} from 'node:fs'
+    import {levels} from './frontend/sections.ts'
+    console.log(JSON.stringify(JSON.parse(readFileSync(0,'utf8')).map(row=>levels(...row))))
+    """
+    raw = subprocess.check_output(['node', '--experimental-strip-types', '--input-type=module', '-e', script],
+                                  input=json.dumps(rows).encode(), cwd=DESKTOP, timeout=30)
+    for (topology, cell, wall), pair in zip(rows, json.loads(raw), strict=True):
+        c = float(_native_geometry.threshold(topology, wall / cell))
+        np.testing.assert_allclose(pair, [-c, c], rtol=2e-15, atol=0)
 
 
 def test_nonuniform_recolor():

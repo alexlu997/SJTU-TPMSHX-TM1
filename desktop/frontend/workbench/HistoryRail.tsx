@@ -1,7 +1,8 @@
-import {Box, Cpu, History} from 'lucide-react'
+import {Box, Cpu, History, X} from 'lucide-react'
 import {qualification, type Run} from './history'
 
 type Props = {
+  close?: () => void
   version?: string
   runs: Run[]
   selected?: Run
@@ -10,8 +11,9 @@ type Props = {
   select: (run: Run) => void
 }
 
-export function HistoryRail({version, runs, selected, busy, setup, select}: Props) {
+export function HistoryRail({version, runs, selected, busy, setup, select, close}: Props) {
   return <nav aria-label="算例导航">
+    {close && <button className="close-history" aria-label="收起历史" onClick={close}><X/></button>}
     <button className="setup" aria-label="算例设置" aria-pressed={!selected} disabled={busy} onClick={setup}>
       <Box/>算例
     </button>

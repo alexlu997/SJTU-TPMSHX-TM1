@@ -1,4 +1,4 @@
-import {Box, Check, ChevronDown, FolderOpen, PanelRight, Pause, Play, Square} from 'lucide-react'
+import {Box, Check, ChevronDown, FolderOpen, History, PanelRight, Pause, Play, Square} from 'lucide-react'
 import sjtuLogo from '../assets/sjtu-emblem.svg'
 import {presets, type Job, type Session} from '../data'
 import type {Selection} from './history'
@@ -14,6 +14,7 @@ type Props = {
   busy: boolean
   ready: boolean
   message: string
+  history?: {count: number; open: () => void}
   panel: string
   setPanel: (name: string) => void
   run: () => void
@@ -22,7 +23,7 @@ type Props = {
 }
 
 export function Header({session, preset, project, setProject, reset, selection, job, busy, ready,
-  message, panel, setPanel, run, control, files}: Props) {
+  message, history, panel, setPanel, run, control, files}: Props) {
   const paused = job?.state === 'paused'
   const running = busy && job && ['submitted','running'].includes(job.state)
   const f = selection?.field
@@ -31,6 +32,8 @@ export function Header({session, preset, project, setProject, reset, selection, 
     f?.status === 'rejected' ? '设计资格未通过' : f?.status !== 'eligible' ? '设计资格未核实' :
     selection?.run.job.warnings.length ? '计算有警告' : null
   return <header>
+    {history && <button className="history-trigger" aria-label={`算例和运行历史，${history.count} 条`} aria-haspopup="dialog" onClick={history.open}>
+      <History/><small>{history.count}</small></button>}
     <img className="brand" src={sjtuLogo} alt="SJTU"/><h1>{selection ? `计算结果 #${selection.run.number}` : '算例设置'}</h1><i/>
     {selection ? <strong>{selection.run.label} · {selection.run.topology}</strong> :
       <div className="project" onClick={e => e.stopPropagation()}>
@@ -45,7 +48,7 @@ export function Header({session, preset, project, setProject, reset, selection, 
       </div>}
     <div className="grow"/>
     <div role="status" className="status">
-      {selection && f ? <button aria-label="查看结果核查" onClick={() => {
+      {selection && f ? <button aria-label="查看结果核查" aria-haspopup={history ? 'dialog' : undefined} onClick={() => {
         setPanel('检查器')
         requestAnimationFrame(() => document.querySelector<HTMLElement>('.verdict')?.focus())
       }}>
@@ -62,6 +65,6 @@ export function Header({session, preset, project, setProject, reset, selection, 
         <button onClick={() => control('pause')}><Pause/>暂停</button>
         <button className="primary" onClick={() => control('cancel')}><Square/>取消</button>
       </> : <button className="primary" disabled={!ready || busy} onClick={run}><Play/>{paused ? '恢复计算' : '开始计算'}</button>}
-    <i/><button aria-pressed={!!panel} onClick={() => setPanel(panel ? '' : '检查器')}><PanelRight/>检查器</button>
+    <i/><button aria-haspopup={history ? 'dialog' : undefined} aria-pressed={!!panel} onClick={() => setPanel(panel ? '' : '检查器')}><PanelRight/>检查器</button>
   </header>
 }

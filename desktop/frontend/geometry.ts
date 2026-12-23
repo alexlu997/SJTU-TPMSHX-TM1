@@ -1,6 +1,7 @@
 import * as T from 'three'
 import {cell, type Field, type Probe} from './data'
 import {defaultMap,tables,type ColorMap,type Limits} from './colormaps'
+import type {Preview} from './Plan'
 import type {SurfaceData} from './mesh'
 import {fieldCodes,trilinearSampleCellField} from './recolor'
 
@@ -44,11 +45,38 @@ vec3 studio(vec3 base){
 const output=`
   #include <colorspace_fragment>
 }`
-function studioMaterial(source:Field|number,domain:number[],clip:T.Vector4){
-  const scalar=typeof source==='object'
+// Each opening is a zero-depth box in local meters. The fourth component identifies its side.
+function openings(grid:Preview){
+  const centers:T.Vector4[]=[],extents:T.Vector3[]=[]
+  for(const {physical_opening:{center_m,ranges_m},side} of grid.ports){
+    centers.push(new T.Vector4(...center_m).setW(side==='A'?0:1))
+    extents.push(new T.Vector3().fromArray(['x','y','z'].map(axis=>{
+      const range=ranges_m[axis]
+      return range?(range[1]-range[0])/2:0
+    })))
+  }
+  return {centers:{value:centers},extents:{value:extents},showPorts:{value:true}}
+}
+const clay=`
+  uniform vec4 centers[4];uniform vec3 extents[4];uniform bool showPorts;
+  vec3 porcelain(){
+    vec3 base=vec3(.92,.94,.96);
+    if(!showPorts)return base;
+    float falloff=.17*min(domain.x,min(domain.y,domain.z));
+    vec3 tint=vec3(0.);float weight=0.;
+    for(int i=0;i<4;i++){
+      vec3 d=max(abs(vPos-centers[i].xyz)-extents[i],vec3(0.));
+      float amount=exp(-dot(d,d)/(falloff*falloff));
+      tint+=amount*mix(vec3(.99,.30,.12),vec3(.05,.52,.80),centers[i].w);
+      weight+=amount;
+    }
+    return mix(base,tint/max(weight,.001),min(weight,1.)*.75);
+  }`
+function studioMaterial(source:Field|Preview,domain:number[],clip:T.Vector4){
+  const scalar=!('ports' in source)
   const mat=new T.ShaderMaterial({toneMapped:false,side:T.DoubleSide,
     uniforms:{domain:{value:new T.Vector3().fromArray(domain)},uClip:{value:clip},
-      ...(scalar?scale(source):{phaseColor:{value:new T.Color(source)}})},
+      ...(scalar?scale(source):openings(source))},
     vertexShader:`varying vec3 vNormal,vPos;
       ${scalar?'attribute float kelvin; varying float value;':''}
       void main(){
@@ -56,10 +84,10 @@ function studioMaterial(source:Field|number,domain:number[],clip:T.Vector4){
         vPos=position;vNormal=normalMatrix*normal;
         gl_Position=projectionMatrix*modelViewMatrix*vec4(position,1.0);
       }`,
-    fragmentShader:studio+(scalar?ramp+'varying float value;':'uniform vec3 phaseColor;')+`
+    fragmentShader:studio+(scalar?ramp+'varying float value;':clay)+`
       void main(){
         if(dot(vPos,uClip.xyz)+uClip.w<0.)discard;
-        gl_FragColor=vec4(studio(${scalar?'temperature(value)':'phaseColor'}),1.);`+output})
+        gl_FragColor=vec4(studio(${scalar?'temperature(value)':'porcelain()'}),1.);`+output})
   if(scalar)mat.addEventListener('dispose',()=>mat.uniforms.lut.value.dispose())
   return mat
 }
@@ -102,17 +130,13 @@ export function visibleHit(hits:T.Intersection<T.Mesh<T.BufferGeometry,T.ShaderM
   })
 }
 
-export function lattice(data:SurfaceData,clip:T.Vector4,f?:Field){
+export function lattice(data:SurfaceData,clip:T.Vector4,source:Field|Preview){
   const g=new T.BufferGeometry()
   g.setAttribute('position',new T.BufferAttribute(data.positions,3))
   g.setAttribute('normal',new T.BufferAttribute(data.normals,3))
   g.setIndex(new T.BufferAttribute(data.indices,1))
-  if(f&&data.scalars){
-    g.setAttribute('kelvin',new T.BufferAttribute(data.scalars.slice(),1))
-    return new T.Mesh(g,studioMaterial(f,data.descriptor.domain_m,clip))
-  }
-  const color={A:0xe67b42,B:0x479fdb,S:0x6b8db8}[data.descriptor.phase as 'A'|'B'|'S']
-  return new T.Mesh(g,studioMaterial(color,data.descriptor.domain_m,clip))
+  if(data.scalars)g.setAttribute('kelvin',new T.BufferAttribute(data.scalars.slice(),1))
+  return new T.Mesh(g,studioMaterial(source,data.descriptor.domain_m,clip))
 }
 
 export function updateLatticeScalars(obj:T.Mesh,data:SurfaceData,f:Field,fieldIndex:number){

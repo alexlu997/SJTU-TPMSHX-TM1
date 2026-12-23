@@ -10,10 +10,54 @@ const server=await createServer({root,configFile:false,server:{middlewareMode:tr
 after(()=>server.close())
 const {maps,defaultMap,tables,colorIndex,extent}=await server.ssrLoadModule('/frontend/colormaps.ts')
 const {axisTarget,guides,projectAxis}=await server.ssrLoadModule('/frontend/guides.ts')
-const {flowSymbol,leaders,crosses,overlap}=await server.ssrLoadModule('/frontend/leaders.ts')
+const {flowSymbol,leaders,crosses,overlap,flowRoutes}=await server.ssrLoadModule('/frontend/leaders.ts')
 const {contactShadow,gridMaterial,lattice,pick,planes,setClip,setScale,updateLatticeScalars,visibleHit}=await server.ssrLoadModule('/frontend/geometry.ts')
 const {scalePoint,pressure,reading,cell}=await server.ssrLoadModule('/frontend/data.ts')
 const {relative}=await server.ssrLoadModule('/frontend/dpi.ts')
+const {section,levels}=await server.ssrLoadModule('/frontend/sections.ts')
+const {compact,request}=await server.ssrLoadModule('/frontend/workbench/SetupInspector.tsx')
+
+test('compact inputs never change the raw request',()=>{
+  const form={tpms:'Gyroid',nx:'92',ny:'14',nz:'10',ta:'422.0583382933427',tb:'300.03908245097393',ua:'22.059876',ub:'.1337456'}
+  const before=request(3,form)
+  assert.deepEqual(['ta','tb','ua','ub'].map(k=>compact(form[k],k[0]==='t'?'K':'m/s')),['422.06','300.04','22.06','0.1337'])
+  assert.equal(compact('7','mm'),'7');assert.equal(compact('','mm'),'')
+  assert.deepEqual(request(3,form),before);assert.equal(before.ta,422.0583382933427)
+})
+
+test('both signed wall contours use the model coefficients and the actual face phase',async()=>{
+  const {default:model}=await import('../../src/tm1/model_configs/model_parameters_v1.json',{with:{type:'json'}})
+  for(const topology of ['Gyroid','Diamond']){
+    const [a,b]=model.geometry.level_set_coefficients[topology],r=.6/7,c=a*r+b*r*r
+    assert.deepEqual(levels(topology,7,.6,.01),[.01-c,.01+c])
+    for(const [u,v] of [[0,1],[0,2],[2,1]]){
+      const pair=section(topology,7,.6,u,v,0)
+      assert.equal(new Set(pair).size,2);assert.ok(pair.every(d=>d.startsWith('M')))
+      assert.notDeepEqual(pair,section(topology,7,.6,u,v,1.1))
+      assert.notDeepEqual(pair,section(topology,7,.7,u,v,0))
+    }
+  }
+})
+
+test('flow routes pair physical openings by side and role',()=>{
+  const port=(side,role,face,center_m,flow_direction)=>({side,role,face,physical_opening:{center_m},flow_direction})
+  const ports=[port('A','outlet','x_max',[182,21],[1,0]),port('B','inlet','y_max',[154,42],[0,-1]),
+    port('A','inlet','x_min',[0,21],[1,0]),port('B','outlet','y_min',[28,0],[0,-1])]
+  const [b,a]=flowRoutes(ports,p=>p,5)
+  assert.deepEqual(b.points,[[154,47],[154,42],[154,28],[28,28],[28,0],[28,-5]])
+  assert.deepEqual(a.points,[[-5,21],[0,21],[182,21],[187,21]])
+})
+
+test('leaders clear the bottom clip bar and adjacent controls',()=>{
+  for(const w of [620,721,894,1962]){
+    const h=417,d=w<920?150:202,y=h-(w<920?46:10)
+    const reserved=[[12,h-86,w<720?110:198,h-10],[w/2-d,y-41,w/2+d,y],[w-264,h-38,w-12,h-10]]
+    assert.ok(reserved.every((r,i)=>!reserved.slice(i+1).some(b=>overlap(r,b))))
+    const ports=[{x:w/2,y:290,dx:0,dy:20,inlet:false,height:32}]
+    const [slot]=leaders(ports,w,h,[[0,0],[w,300]],reserved)
+    assert.ok(slot&&reserved.every(b=>!overlap(b,slot.label)&&!crosses([w/2,290],slot.k,b)&&!crosses(slot.k,slot.e,b)))
+  }
+})
 const {trilinearSampleCellField}=await server.ssrLoadModule('/frontend/recolor.ts')
 const axes=[[0,.125,.5,1],[0,.25,1],[0,.75,1]].map(a=>new Float64Array(a))
 const f={axes,shape:[3,2,2],values:[Float64Array.from({length:12},(_,i)=>300+i)],limits:[300,311]}

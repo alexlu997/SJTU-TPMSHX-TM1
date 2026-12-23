@@ -54,7 +54,9 @@ export function viewport(target:HTMLDivElement,grid:Preview,onHit:(hit?:T.Inters
   const axes=gizmo(target.parentElement!.querySelector<HTMLElement>('.gizmo-dial')!,orient)
   root.position.fromArray(grid.domain_m).multiplyScalar(-.5)
   const labels=portLeaders(helpers,root.position,f,setup)
-  root.add(data,helpers.lines,shadow);scene.add(root,camera);target.append(labels.svg)
+  root.add(data,helpers.lines,shadow);scene.add(root,camera)
+  if(labels.guide)target.append(labels.guide)
+  target.append(labels.svg)
   camera.up.set(0,0,1);camera.near=.01*diag;camera.far=6*diag
   const controls=new OrbitControls(camera,canvas)
   controls.enablePan=false;controls.minZoom=.4;controls.maxZoom=8
@@ -105,6 +107,9 @@ export function viewport(target:HTMLDivElement,grid:Preview,onHit:(hit?:T.Inters
     camera.updateProjectionMatrix();r!.setSize(w,h);render()
   }
   const unobserve=observeSize(target,resize)
+  // Recheck overlays when a modal drawer or a breakpoint changes the layout.
+  const layout=new MutationObserver(()=>{measure();render()})
+  layout.observe(target.closest('main')!,{childList:true})
   function intersect(e:MouseEvent){
     const rect=canvas.getBoundingClientRect(),ray=new T.Raycaster()
     const [u,v]=relative(e,rect)
@@ -144,12 +149,12 @@ export function viewport(target:HTMLDivElement,grid:Preview,onHit:(hit?:T.Inters
     mark(p?:number[]){point=p?new T.Vector3().fromArray(p).add(root.position):undefined;render()},
     dispose(){
       delete window.tm1Pixels
-      delete window.tm1Rotate;finish();controls.removeEventListener('end',finish);unobserve();controls.removeEventListener('change',render);controls.dispose()
+      delete window.tm1Rotate;layout.disconnect();finish();controls.removeEventListener('end',finish);unobserve();controls.removeEventListener('change',render);controls.dispose()
       canvas.removeEventListener('pointermove',navigate,true);canvas.removeEventListener('wheel',navigate,true)
       canvas.removeEventListener('pointerdown',start,true);canvas.removeEventListener('click',click)
       shadow.geometry.dispose();shadow.material.dispose()
       canvas.removeEventListener('webglcontextlost',onLost)
-      labels.svg.remove()
+      labels.guide?.remove();labels.svg.remove()
       axes.dispose();helpers.dispose();marker.remove();canvas.remove();scene.clear();data.clear();r.renderLists.dispose()
     }}
 }
