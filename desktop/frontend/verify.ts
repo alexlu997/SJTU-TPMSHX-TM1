@@ -1,5 +1,5 @@
 import {invoke} from '@tauri-apps/api/core'
-import {holdNextDescriptor,transfers} from './mesh'
+import {digest,holdNextDescriptor,transfers} from './mesh'
 import {bilinear,cell,idx,presets,weights,type Field,type Report} from './data'
 const q=(s:string)=>document.querySelector(s)
 const text=(s:string)=>q(s)?.textContent||''
@@ -89,6 +89,44 @@ async function checkScene(){
   for(const view of ['XY','XZ','YZ','复位']){click(view);assert(window.tm1Pixels!().occupied>50,'blank '+view)}
   return {shell,shellProbe,slices,moved,sliceProbe,solid,meshProbe,recolored,recoloredProbe,restored,repeated,b,again}
 }
+type Wire = Report & {sha256:string}
+const current = () => window as unknown as {tm1Check:Wire;tm1Field:Field}
+const plots = () => Promise.all([...document.querySelectorAll<HTMLCanvasElement>('.plot canvas')].map(canvas => {
+  const pixels = canvas.getContext('2d')!.getImageData(0,0,canvas.width,canvas.height)
+  return digest(pixels.data.buffer)
+}))
+async function historyCheck(){
+  const list = text('.history')
+  assert(document.querySelectorAll('[data-run]').length===5,'missing completed jobs')
+  edit(q('.counts input') as HTMLInputElement,'11')
+  await wait(()=>text('footer').includes('11 × 6 × 4'),'draft grid')
+  edit(q('[aria-label="A 侧入口温度"]') as HTMLInputElement,'392.75')
+  await wait(()=>text('footer').includes('392.75'),'draft temperature')
+  const draft = () => [...document.querySelectorAll<HTMLInputElement>('aside input')].map(el=>el.value)
+  const before = draft()
+  async function select(n:number){
+    const button = q(`[data-run="${n}"]`) as HTMLButtonElement
+    button.click()
+    await wait(()=>button.getAttribute('aria-pressed')==='true',`history #${n}`)
+    const {tm1Check:wire,tm1Field:field} = current()
+    assert(wire.descriptor.job_id===button.dataset.job,'wrong history job')
+    return {wire,grid:field.grid,summary:text('footer'),status:text('.status')}
+  }
+  const first = await select(1)
+  await wait(()=>q('.plot canvas[height]'),'restored 2D')
+  const pixels = await plots()
+  const second = await select(2)
+  const shell = await capture(0,'S','Ts')
+  choose('三维模式','TPMS 晶格')
+  const solid = await capture(1,'S','Ts')
+  click('流体 A')
+  const recolored = await capture(1,'S','Ta')
+  click('算例')
+  await wait(()=>q('.plan svg'),'return to draft')
+  assert(JSON.stringify(before)===JSON.stringify(draft()) && q('.row .seg [aria-pressed=true]')?.textContent==='Diamond','draft lost')
+  assert(list===text('.history'),'history changed')
+  return {first,second,pixels,shell,solid,recolored,before,after:draft()}
+}
 export async function verify(){
   const cases:unknown[]=[],report:Record<string,unknown>={passed:false,cases}
   try{
@@ -160,15 +198,17 @@ export async function verify(){
       assert(document.querySelectorAll('.plot').length===3,'phase count')
       assert(text('aside').includes(shape.join(' × '))&&text('footer').includes(dim3?'W':'W/m'),'grid and units')
       const pixel=()=>canvas.getContext('2d')!.getImageData(0,0,canvas.width,canvas.height).data
+      if(ordinal===0)report.initialPixels=await plots()
       const original=pixel();assert(original.some((v,j)=>j%4===3&&v!==0),'blank field')
       canvas.dispatchEvent(new MouseEvent('click',{bubbles:true,clientX:box.x+box.width*.47,clientY:box.y+box.height*.52}))
       await wait(()=>text('aside').includes('固体 原值'),'cell probe');click('连续插值')
       await wait(()=>text('aside').includes('插值显示')&&pixel().some((v,j)=>v!==original[j]),'continuous mode')
-      const wire=(window as unknown as {tm1Check:Report&{sha256:string}}).tm1Check
+      const {tm1Check:wire,tm1Field:{grid}}=current()
       assert(wire.descriptor.cell_shape.join()===shape.join(),'wire shape')
-      cases.push({label,wire,diagnostics,summary:text('footer'),status:text('.status'),probe:text('.scroll section:nth-child(2)'),width:box.width,height:box.height})
+      cases.push({label,wire,grid,diagnostics,summary:text('footer'),status:text('.status'),probe:text('.scroll section:nth-child(2)'),width:box.width,height:box.height})
       click('算例');await wait(()=>q('.plan svg'),'setup')
     }
+    report.history=await historyCheck()
     const t=performance.now(),raw=await invoke<ArrayBuffer>('probe_transport'),dt=performance.now()-t
     const values=new Float64Array(raw)
     assert(values.length===3000000&&values.every((v,i)=>v===i),'f64 transport')

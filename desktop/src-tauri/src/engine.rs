@@ -16,6 +16,7 @@ use serde_json::{json, Value};
 #[cfg(not(feature = "portable"))]
 use std::path::Path;
 use std::{
+    collections::HashMap,
     fs,
     path::PathBuf,
     process::Stdio,
@@ -216,6 +217,13 @@ fn take_live<T>(slot: &mut Option<(String, T)>, id: &str) -> Reply<T> {
     Ok(slot.take().unwrap().1)
 }
 
+// The registry key is the job ID. Only the current Worker can populate it.
+struct CompletedRun {
+    output_dir: PathBuf,
+    converged: bool,
+    result_id: Option<String>,
+}
+
 pub struct Worker {
     child: Child,
     tree: Arc<Tree>,
@@ -233,7 +241,7 @@ pub struct Worker {
     _root: Pinned,
     exchange: Option<Pinned>,
     handles: Handles,
-    result_id: Option<String>,
+    completed: HashMap<String, CompletedRun>,
 }
 
 impl Worker {
@@ -322,7 +330,7 @@ impl Worker {
             _root: pinned,
             exchange: None,
             handles: Handles::default(),
-            result_id: None,
+            completed: HashMap::new(),
         })
     }
     pub fn sample(&self) -> Reply<Value> {
@@ -362,7 +370,7 @@ impl Worker {
     fn disconnect(&mut self) {
         self.connected = false;
         self.handles = Handles::default();
-        self.result_id = None;
+        self.completed.clear();
         self.job = Value::Null;
         self.resume_origin = None;
         self.report = Value::Null;
@@ -486,7 +494,6 @@ impl Worker {
             return Err("已有计算任务".into());
         }
         self.discard_all().await?;
-        self.result_id = None;
         let cfg = input.apply()?;
         let report = self.rpc("case.preflight", json!({"config":cfg})).await?;
         let errors = report["errors"].as_array().ok_or("预检响应无效")?;
@@ -519,6 +526,17 @@ impl Worker {
                     paused["resume_failed"] = json!(true);
                     self.job = paused;
                 }
+            }
+        }
+        if self.job["state"] == "completed" {
+            if let Some(id) = self.job["job_id"].as_str() {
+                self.completed
+                    .entry(id.to_owned())
+                    .or_insert_with(|| CompletedRun {
+                        output_dir: self.out.clone(),
+                        converged: self.job["summary"]["converged"] == true,
+                        result_id: None,
+                    });
             }
         }
         json!({"id":self.job["job_id"],"state":self.job["state"],"progress":self.job["latest"]["progress"]["data"]["percent"],"error":self.job["error"]["code"],"resumeFailed":self.job["resume_failed"]==true, "warnings":self.report["warnings"]})
@@ -574,6 +592,17 @@ impl Worker {
         let field = self.discard_field().await;
         field.and(self.discard_mesh().await)
     }
+    fn completed_run(&self, id: &str) -> Reply<&CompletedRun> {
+        self.completed
+            .get(id)
+            .ok_or_else(|| "本次会话中没有该已完成任务".into())
+    }
+    fn check_mesh_result(&self, job_id: &str, result_id: &str) -> Reply<()> {
+        if self.completed_run(job_id)?.result_id.as_deref() != Some(result_id) {
+            return Err("晶格与当前结果不匹配".into());
+        }
+        Ok(())
+    }
     pub async fn describe_mesh(
         &mut self,
         request: MeshRequest,
@@ -603,11 +632,8 @@ impl Worker {
                 result_id,
                 field,
             } => {
-                if self.job["state"] != "completed"
-                    || self.job["job_id"] != job_id
-                    || self.result_id.as_ref() != Some(&result_id)
-                    || !matches!(field.as_str(), "Ta" | "Tb" | "Ts")
-                {
+                self.check_mesh_result(&job_id, &result_id)?;
+                if !matches!(field.as_str(), "Ta" | "Tb" | "Ts") {
                     return Err("晶格与当前结果不匹配".into());
                 }
                 (
@@ -641,14 +667,15 @@ impl Worker {
         Ok(desc)
     }
     pub async fn describe(&mut self, job: &str) -> Reply<Value> {
-        if self.job["state"] != "completed" || self.job["job_id"] != job {
-            return Err("结果与任务不匹配".into());
+        if self.active() {
+            return Err("计算中暂停历史结果切换".into());
         }
-        self.discard_field().await?;
+        let run = self.completed_run(job)?;
+        let converged = run.converged;
         let start = Instant::now();
-        let folder = Pinned::new(self.out.clone())?;
-        let n = self
-            .out
+        let folder = Pinned::new(run.output_dir.clone())?;
+        let n = run
+            .output_dir
             .join("metrics.json")
             .metadata()
             .map_err(io_error)?
@@ -661,6 +688,10 @@ impl Worker {
         let result = report["source_result_id"]
             .as_str()
             .ok_or("指标缺少结果标识")?;
+        if run.result_id.as_deref().is_some_and(|id| id != result) {
+            return Err("指标与已登记结果不匹配（result.identity_mismatch）".into());
+        }
+        self.discard_field().await?;
         let design = &report["qualification"]["design"];
         let mut metrics = json!({});
         for k in [
@@ -705,10 +736,10 @@ impl Worker {
             }
         };
         bench::mark("fieldDescriptor", start);
-        self.result_id = Some(result.to_owned());
+        self.completed.get_mut(job).unwrap().result_id = Some(result.to_owned());
         self.handles.live_field = Some((id, layout));
         Ok(
-            json!({"descriptor":desc,"metrics":metrics,"status":design["status"],"requirements":design["requirements"],"converged":self.job["summary"]["converged"]}),
+            json!({"descriptor":desc,"metrics":metrics,"status":design["status"],"requirements":design["requirements"],"converged":converged}),
         )
     }
     pub async fn consume(&mut self, id: &str, discard: bool) -> Reply<Vec<u8>> {
@@ -749,12 +780,15 @@ impl Worker {
         bench::mark("releaseRpc", release);
         data
     }
-    pub fn show_files(&self) -> Reply<()> {
-        if self.job["state"] != "completed" {
-            return Err("尚无已完成结果".into());
-        }
+    fn result_directory(&self, job_id: Option<&str>) -> Reply<&PathBuf> {
+        let id = job_id
+            .or_else(|| self.job["job_id"].as_str())
+            .ok_or("尚无已完成结果")?;
+        Ok(&self.completed_run(id)?.output_dir)
+    }
+    pub fn show_files(&self, job_id: Option<&str>) -> Reply<()> {
         std::process::Command::new("explorer.exe")
-            .arg(&self.out)
+            .arg(self.result_directory(job_id)?)
             .spawn()
             .map_err(io_error)?;
         Ok(())
@@ -812,9 +846,44 @@ mod tests {
         assert!(session.current(id).await.is_err());
         assert!(session.current(next).await.is_ok());
     }
+    fn complete(w: &mut Worker, id: &str, converged: bool) {
+        w.job = json!({"job_id":id,"state":"completed","summary":{"converged":converged}});
+        w.out = w.session.join(id);
+        w.status();
+        w.completed.get_mut(id).unwrap().result_id = Some(format!("result-{id}"));
+        w.status();
+    }
+    #[tokio::test]
+    async fn completed_runs_are_bound_to_their_own_directory_and_identity() {
+        let mut w = mock_worker();
+        assert!(w.result_directory(None).is_err());
+        complete(&mut w, "first", true);
+        complete(&mut w, "second", false);
+        assert_eq!(w.result_directory(None).unwrap(), &w.session.join("second"));
+        assert!(w.show_files(Some("unknown")).is_err());
+        assert!(w.describe("unknown").await.is_err());
+        assert!(w.check_mesh_result("unknown", "result-first").is_err());
+        assert!(w.check_mesh_result("first", "result-second").is_err());
+        for state in ["running", "paused", "cancelled", "failed"] {
+            w.job = json!({"job_id":"third","state":state});
+            w.status();
+            assert_eq!(w.completed.len(), 2);
+            assert!(w.completed_run("first").unwrap().converged);
+            assert!(!w.completed_run("second").unwrap().converged);
+            assert_eq!(
+                w.result_directory(Some("first")).unwrap(),
+                &w.session.join("first")
+            );
+            w.check_mesh_result("first", "result-first").unwrap();
+            if state == "running" {
+                assert!(w.describe("first").await.unwrap_err().contains("计算中"));
+            }
+        }
+    }
     #[tokio::test]
     async fn failed_resume_keeps_the_previous_checkpoint() {
         let mut w = mock_worker();
+        complete(&mut w, "old", true);
         w.job = json!({"state":"failed"});
         w.resume_origin =
             Some(json!({"state":"paused","job_id":"original","outputs":{"checkpoint":"saved.h5"}}));
@@ -825,6 +894,7 @@ mod tests {
                 && w.needs_confirmation()
         );
         assert_eq!(w.job["outputs"]["checkpoint"], "saved.h5");
+        w.check_mesh_result("old", "result-old").unwrap();
     }
     #[tokio::test]
     async fn timeout_and_exit_retire_handles() {
@@ -832,7 +902,7 @@ mod tests {
             let mut w = mock_worker();
             w.handles.live_field = Some(("f".into(), Layout::default()));
             w.handles.live_mesh = Some(("m".into(), MeshLayout::default()));
-            w.result_id = Some("result".into());
+            complete(&mut w, "old", true);
             w.job = json!({"state":"running"});
             if exit {
                 w.child.kill().await.unwrap();
@@ -847,13 +917,18 @@ mod tests {
             }
             assert!(
                 !w.connected
-                    && w.result_id.is_none()
+                    && w.completed.is_empty()
                     && w.job.is_null()
                     && w.exchange.is_none()
                     && w.handles.live_field.is_none()
                     && w.handles.live_mesh.is_none()
             );
             assert!(w.rpc("test", json!({})).await.is_err());
+            for worker in [&mut w, &mut mock_worker()] {
+                assert!(worker.describe("old").await.is_err());
+                assert!(worker.check_mesh_result("old", "result").is_err());
+                assert!(worker.show_files(Some("old")).is_err());
+            }
         }
     }
     #[test]

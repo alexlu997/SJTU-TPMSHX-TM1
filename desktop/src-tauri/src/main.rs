@@ -168,8 +168,15 @@ async fn mesh_bytes(
     Ok(Response::new(raw))
 }
 #[tauri::command]
-async fn show_files(generation: u32, session: State<'_, Session>) -> Reply<()> {
-    session.current(generation).await?.show_files()
+async fn show_files(
+    job_id: Option<String>,
+    generation: u32,
+    session: State<'_, Session>,
+) -> Reply<()> {
+    session
+        .current(generation)
+        .await?
+        .show_files(job_id.as_deref())
 }
 fn self_check() -> bool {
     std::env::args_os().any(|a| a == "--self-check")
@@ -330,7 +337,8 @@ mod tests {
         assert!(service.start_run(example(3)).await.is_err());
         service.control("cancel").await.unwrap();
         assert_eq!(terminal(&mut service).await["state"], "cancelled");
-        for dim in [2, 3] {
+        let mut history = vec![];
+        for dim in [3, 2] {
             service.start_run(example(dim)).await.unwrap();
             if dim == 2 {
                 service.control("pause").await.unwrap();
@@ -394,11 +402,33 @@ mod tests {
                 meta["metrics"]["Q"]["unit"],
                 if dim == 2 { "W/m" } else { "W" }
             );
+            history.push((id.to_owned(), meta.clone(), bytes));
             println!(
                 "{dim}D {} {} {}",
                 meta["metrics"]["Q"], meta["status"], descriptor["result_id"]
             );
         }
+        let (id, first, bytes) = &history[0];
+        let restored = service.describe(id).await.unwrap();
+        assert_eq!(restored["metrics"], first["metrics"]);
+        let resource = restored["descriptor"]["resource_id"].as_str().unwrap();
+        assert_eq!(&service.consume(resource, false).await.unwrap(), bytes);
+        let mesh = service
+            .describe_mesh(
+                engine::MeshRequest::Result {
+                    job_id: id.clone(),
+                    result_id: first["descriptor"]["result_id"].as_str().unwrap().into(),
+                    field: "Ts".into(),
+                },
+                "S".into(),
+                "low".into(),
+            )
+            .await
+            .unwrap();
+        service
+            .consume_mesh(mesh["resource_id"].as_str().unwrap(), false)
+            .await
+            .unwrap();
         service.shutdown().await;
     }
 }

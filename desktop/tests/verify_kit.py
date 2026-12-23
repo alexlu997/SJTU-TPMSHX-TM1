@@ -56,6 +56,7 @@ def main():
     embedded = json.loads(audit)
     print('Embedded checks:', embedded, flush=True)
     rows, meshes = check_webview(dest)
+    print('History: Air 2D and 3D reloaded with new handles, identical fields, metrics, grids and pixels. Draft retained.')
     print('Mesh wire hashes matched:', len(meshes), 'bytes:', sum(meshes))
     print('Local recolor hashes and probes matched: Air, Shanghai and Air Diamond 3D; no mesh requests or rebuilds.')
     REPORTS.mkdir(exist_ok=True)
@@ -92,6 +93,11 @@ def main():
                      f"{row['converged']} | {row['qualification']} | `{row['digest']}` |")
     transfers = report['transfers']
     lines.extend(['', 'Shanghai convergence does not imply design eligibility. Inspect the applicability diagnostics.', '',
+                  '## Session history', '',
+                  'After five solves, the WebView edited the Diamond draft and reopened Air 2D and Air 3D.',
+                  'Both field exports had fresh handles and identical SHA-256, metrics, qualification and grid data.',
+                  'All three 2D plots, the 3D exterior and the Ts and Ta lattice frames matched the first view.',
+                  'The draft retained all nine numeric inputs and its topology. No extra solve ran.', '',
                   '## 3D rendering and transport', '',
                   f"All {len(meshes)} consumed mesh blocks ({sum(meshes):,} bytes) matched direct geometry and HDF5-based scalar SHA-256 digests.",
                   f"Of {transfers['opened']} nonempty mesh handles, {transfers['discarded']} late reply was deliberately superseded and discarded; "
