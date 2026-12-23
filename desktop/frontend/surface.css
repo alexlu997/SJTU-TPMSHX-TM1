@@ -94,33 +94,13 @@
 .scene-status[role=alert] {
   color: var(--err);
 }
-.port-tag {
+.surface .port-leaders {
   position: absolute;
-  left: 0;
-  top: 0;
-  font-size: 12px;
-  font-weight: 600;
-  pointer-events: none;
-  white-space: nowrap;
-  background: #fffffff5;
-  color: var(--text-secondary);
-  line-height: 23px;
-  padding: 0 7px;
-  border: 1px solid var(--border-panel);
-  border-radius: 15px;
-  box-shadow: 0 2px 5px #14203310;
+  inset: 0;
+  width: 100%;
+  height: 100%;
 }
-.port-tag:before {
-  display: inline-block;
-  content: '';
-  border-radius: 50%;
-  width: 7px;
-  height: 7px;
-  margin-right: 4px;
-  background: #0ea5e9;
-}
-.port-tag.a:before {background: #d9531e;}
-.port-tag:after {content: attr(data-axial);}
+.port-leaders [hidden] {display: none;}
 .port-switch {display: inline-flex; align-items: center; gap: 3px; cursor: pointer;}
 .port-switch input {accent-color: var(--accent-main);}
 .triad {

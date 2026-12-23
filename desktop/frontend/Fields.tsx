@@ -2,11 +2,12 @@ import {lazy,Suspense,useLayoutEffect,useRef,useState,type MouseEvent} from 'rea
 import {observeSize,relative} from './dpi'
 import {ChevronDown,Crosshair,Thermometer} from 'lucide-react'
 import {bilinear,weights,cell,center,idx,phases,span,type Field,type Probe} from './data'
-import {colorIndex,defaultMap,mapNames,maps,tables,type ColorMap,type Limits} from './colormaps'
+import {colorIndex,defaultMap,maps,tables,type ColorMap,type Limits} from './colormaps'
 import {fieldCodes} from './recolor'
 const Surface=lazy(()=>import('./Surface'))
 
-function Palette({map,select}:{map:ColorMap;select:(m:ColorMap)=>void}){
+type Colors={map:ColorMap;independent:boolean}
+function Palette({map,select,independent,toggle}:Colors & {select:(m:ColorMap)=>void;toggle:()=>void}){
   const [open,setOpen]=useState(false)
   const root=useRef<HTMLDivElement>(null),trigger=useRef<HTMLButtonElement>(null)
   useLayoutEffect(()=>{
@@ -17,33 +18,36 @@ function Palette({map,select}:{map:ColorMap;select:(m:ColorMap)=>void}){
     return ()=>document.removeEventListener('pointerdown',outside)
   },[open])
   function close(){setOpen(false);trigger.current!.focus()}
-  const swatch=(m:ColorMap)=><><i style={{background:tables[m].preview}}/>{mapNames[m]}</>
+  const swatch=(m:ColorMap)=><><i style={{background:tables[m].preview}}/>{m}</>
   return <div ref={root} className="palette" onBlur={e=>{
     if(!e.currentTarget.contains(e.relatedTarget))setOpen(false)
   }} onKeyDown={e=>{
-    if(open&&(e.key==='Escape'||e.key==='Tab')){close();return}
-    if(!['ArrowDown','ArrowUp','Home','End'].includes(e.key))return
+    if(open&&e.key==='Escape'){close();return}
+    if(!['ArrowDown','ArrowUp','Home','End'].includes(e.key)||(e.target as HTMLElement).closest('[role=switch]'))return
     e.preventDefault()
     if(!open){setOpen(true);return}
     const options=Array.from(e.currentTarget.querySelectorAll<HTMLButtonElement>('[role=option]'))
     const index=options.indexOf(e.target as HTMLButtonElement),last=options.length-1
     const next=e.key==='ArrowDown'?Math.min(last,index+1):Math.max(0,index-1)
-    options[e.key==='Home'?0:e.key==='End'?last:next].focus()
+    const i=e.key==='Home'?0:e.key==='End'?last:next
+    options[i].focus();select(maps[i])
   }}>
-    <button ref={trigger} aria-label={`色图：${mapNames[map]}`} data-colormap={map} aria-haspopup="listbox"
+    <button ref={trigger} aria-label={`色表：${map}`} data-colormap={map} aria-haspopup="dialog"
       aria-expanded={open} aria-controls={open?'colormaps':undefined} onClick={()=>setOpen(!open)}>{swatch(map)}<ChevronDown/></button>
-    {open&&<div role="listbox" id="colormaps" aria-label="色图">
-      {maps.map(m=><button key={m} role="option" tabIndex={-1} aria-selected={m===map} data-colormap={m}
-        onClick={()=>{select(m);close()}}>{swatch(m)}</button>)}
+    {open&&<div role="dialog" id="colormaps" aria-label="色表与温标">
+      <div role="listbox" aria-label="色表">
+        {maps.map(m=><button key={m} role="option" tabIndex={m===map?0:-1} aria-selected={m===map} data-colormap={m}
+          onClick={()=>{select(m);close()}}>{swatch(m)}</button>)}
+      </div>
+      <button role="switch" aria-checked={!independent} onClick={toggle}>各相统一温标<span/></button>
     </div>}
   </div>
 }
 
-type Colors={map:ColorMap;independent:boolean}
 function Scale({map,independent,limits:[lo,hi],small=false}:Colors & {limits:Limits;small?:boolean}){
   const table=tables[map],steps=lo===hi?0:small?2:4
   return <div className={'scale'+(small?' compact':'')}>
-    <b>T / K</b><small>{independent?'单场自动':'三相共用'}</small>
+    <b>T / K</b><small>{independent?'独立温标':'统一温标'}</small>
     <div style={{background:lo===hi?table.css[128]:table.gradient}}>
       {Array.from({length:steps+1},(_,i)=>{
         const t=steps?i/steps:.5
@@ -140,12 +144,7 @@ export function Fields({f,probe,onPick}:{f:Field;probe:Probe|null;onPick:(p:Prob
       {dim3&&<div className="seg">{['切片','三维'].map((s,i)=><button key={s} aria-pressed={Number(surface)===i} onClick={()=>{setSurface(!!i);onPick(null)}}>{s}</button>)}</div>}
       {surface&&<span className="field-head" title={f.topology+dimensions}>{f.topology}<span>{dimensions}</span></span>}
       <div className="grow"/>{!surface&&<div className="seg">{['原始单元','连续插值'].map((s,i)=><button key={s} aria-pressed={smooth===!!i} onClick={()=>{setSmooth(!!i);if(probe){const next:Probe=[probe[0],probe[1],probe[2]];next.cursor=probe.cursor;next.smooth=!!i;onPick(next)}}}>{s}</button>)}</div>}
-      <div className="color-tools">
-        <Palette map={map} select={setMap}/>
-        <select aria-label="色阶范围" value={independent?'field':'all'} onChange={e=>setIndependent(e.target.value==='field')}>
-          <option value="all">三相共用色阶</option><option value="field">单场自动色阶</option>
-        </select>
-      </div>
+      <Palette {...colors} select={setMap} toggle={()=>setIndependent(v=>!v)}/>
     </div>
     {!surface&&<div className="field-head"><strong>{dim3?'XY 温度切片':'二维温度场'}</strong><span>{f.topology}{dimensions}</span>
       {dim3&&<label>z = {center(f.axes[2],k).toFixed(2)} mm<input aria-label="切片位置" type="range" min={0} max={f.shape[2]-1} value={k} onChange={e=>{setK(+e.target.value);onPick(null)}}/></label>}

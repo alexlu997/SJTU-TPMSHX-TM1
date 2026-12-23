@@ -10,6 +10,7 @@ const server=await createServer({root,configFile:false,server:{middlewareMode:tr
 after(()=>server.close())
 const {maps,defaultMap,tables,colorIndex,extent}=await server.ssrLoadModule('/frontend/colormaps.ts')
 const {guides}=await server.ssrLoadModule('/frontend/guides.ts')
+const {flowSymbol,leaders,crosses,overlap}=await server.ssrLoadModule('/frontend/leaders.ts')
 const {gridMaterial,lattice,pick,planes,setScale,updateLatticeScalars}=await server.ssrLoadModule('/frontend/geometry.ts')
 const {trilinearSampleCellField}=await server.ssrLoadModule('/frontend/recolor.ts')
 const axes=[[0,.125,.5,1],[0,.25,1],[0,.75,1]].map(a=>new Float64Array(a))
@@ -25,7 +26,7 @@ function probe(obj,x,y){
 
 test('scientific tables clamp and round sRGB samples, including a constant field',()=>{
   assert.equal(defaultMap,'Turbo')
-  assert.deepEqual(maps,['Turbo','Plasma','Inferno','Viridis','RdYlBu_r'])
+  assert.deepEqual(maps,['Turbo','Coolwarm','Viridis','Plasma','Inferno'])
   assert.deepEqual([...tables.Plasma.bytes.slice(0,4)],[13,8,135,255])
   assert.deepEqual([...tables.Plasma.bytes.slice(-4)],[240,249,33,255])
   for(const name of maps){
@@ -33,8 +34,9 @@ test('scientific tables clamp and round sRGB samples, including a constant field
     assert.equal(bytes.length,1024);assert.equal(css.length,256)
     for(let i=0;i<256;i++)assert.equal(bytes[4*i+3],255)
   }
-  assert.deepEqual([...tables.RdYlBu_r.bytes.slice(0,4)],[49,54,149,255])
-  assert.deepEqual([...tables.RdYlBu_r.bytes.slice(-4)],[165,0,38,255])
+  assert.deepEqual([...tables.Coolwarm.bytes.slice(0,4)],[59,76,192,255])
+  assert.deepEqual([...tables.Coolwarm.bytes.slice(508,516)],[220,220,221,255,222,220,219,255])
+  assert.deepEqual([...tables.Coolwarm.bytes.slice(-4)],[180,4,38,255])
   const limits=extent(new Float64Array([309,300,310,304]))
   assert.deepEqual(limits,[300,310])
   assert.deepEqual([290,300,305,310,320].map(t=>colorIndex(t,limits)),[0,0,128,255,255])
@@ -66,15 +68,33 @@ test('shell normals follow winding and slice triangles keep axis order',()=>{
   }
 })
 
-test('port arrows stay outside the domain and slice frames reuse the same buffer',()=>{
+test('overlapping axial ports use separate labels and avoid controls',()=>{
+  const ports=[true,false].map(inlet=>({x:200,y:150,dx:0,dy:0,inlet}))
+  const reserved=[[0,0,200,45],[0,200,100,300],[300,15,400,285]]
+  const slots=leaders(ports,400,300,[[120,65],[280,235]],reserved)
+  assert.ok(!overlap(slots[0].label,slots[1].label))
+  for(const {k,e,label} of slots)for(const rect of reserved){
+    assert.ok(!overlap(label,rect)&&!crosses([200,150],k,rect)&&!crosses(k,e,rect))
+  }
+  assert.equal(flowSymbol(0,0,true),'⊙');assert.equal(flowSymbol(0,0,false),'⊗')
+  assert.equal(flowSymbol(3,0,true,'⊙'),'⊙');assert.equal(flowSymbol(10,10.2,false,'→'),'→')
+  assert.equal(flowSymbol(-10,0,false),'←');assert.equal(flowSymbol(0,-10,false),'↑')
+  assert.equal(flowSymbol(0,10,false),'↓')
+})
+
+test('port outlines toggle in place and slice frames reuse the same buffer',()=>{
   const h=guides({domain_m:[1,1,1],ports:['inlet','outlet'].map((role,i)=>({side:'A',role,flow_direction:[1,0,0],
     physical_opening:{center_m:[i,.5,.5],ranges_m:{y:[0,1],z:[0,1]}}}))})
-  const [arrows,lines]=h.group.children,p=arrows.geometry.attributes.position,frame=lines.geometry
-  for(let i=0;i<p.count;i++)assert.ok(i<p.count/2?p.getX(i)<0:p.getX(i)>1)
+  const frame=h.lines.geometry,rgba=frame.attributes.color
+  assert.ok(h.lines.isLineSegments);assert.equal(frame.drawRange.count,24+2*8)
+  assert.deepEqual(h.ports.map(p=>p.center.toArray()),[[0,.5,.5],[1,.5,.5]])
   const slices=planes(f,[1,1,1]),count=frame.drawRange.count
   h.update(true,slices);assert.equal(frame.drawRange.count,count+24)
-  h.update(false);assert.equal(lines.geometry,frame);assert.equal(frame.drawRange.count,count);assert.ok(!arrows.visible)
-  h.dispose();slices.dispose()
+  h.update(false);assert.equal(h.lines.geometry,frame);assert.equal(frame.drawRange.count,count)
+  assert.ok(rgba.getW(0)>0);assert.equal(rgba.getW(24),0)
+  h.update(true);assert.ok(rgba.getW(24)>.97)
+  let released=false;frame.addEventListener('dispose',()=>{released=true})
+  h.dispose();assert.ok(released);slices.dispose()
 })
 
 test('nonuniform cell centers, interior, outer clamps and singleton axes',()=>{

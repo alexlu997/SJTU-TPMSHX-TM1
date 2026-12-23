@@ -117,7 +117,7 @@ function App() {
         await call<Job>('simulate', {input: request(preset, form)})
       while (['submitted','running'].includes(s.state)) {
         setJob(s)
-        setMsg(s.state === 'submitted' ? '正在启动…' : `计算中${s.progress == null ? '' : ' · '+s.progress+'%'}`)
+        setMsg(s.state === 'submitted' ? '正在启动…' : '计算中')
         await new Promise(resolve => setTimeout(resolve, 180))
         if (current !== epoch.current) return
         s = await call<Job>('job', {action: 'status'})

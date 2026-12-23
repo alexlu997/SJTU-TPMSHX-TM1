@@ -131,7 +131,7 @@ def check_mesh(shot, cfg, topology, phase, saved=None, field=None, probe=None):
     desc = transfer['descriptor']
     assert desc['format'] == 'tm1.surface-mesh/0' and desc['topology'] == topology
     assert desc['phase'] == phase and desc['detail'] == 'low'
-    assert shot['occupied'] > 100 and shot['geometries'] == 3 and shot['textures'] == int(saved is not None)
+    assert shot['occupied'] > 100 and shot['geometries'] == 2 and shot['textures'] == int(saved is not None)
     if saved is None:
         assert desc['source'] == 'config' and desc['field'] is field is None
         g = cfg.geometry
@@ -180,7 +180,7 @@ def check_scene(report, label, saved, i):
     setup, scene = report[label + ' setup'], report[label + ' scene']
     meshes = []
     for key in ('shell', 'slices', 'moved'):
-        assert scene[key]['geometries'] == 3 and scene[key]['textures'] == 2
+        assert scene[key]['geometries'] == 2 and scene[key]['textures'] == 2
     for key, topology, phase in [('gyroid', 'Gyroid', 'S'), ('diamond', 'Diamond', 'S'),
                                  ('a', 'Diamond', 'A'), ('b', 'Diamond', 'B'), ('final', cfg.geometry.tpms, 'S')]:
         meshes.append(check_mesh(setup[key], cfg, topology, phase))

@@ -1,6 +1,7 @@
 import {invoke} from '@tauri-apps/api/core'
 import {digest,holdNextDescriptor,transfers} from './mesh'
 import {defaultMap,type ColorMap} from './colormaps'
+import {crosses,intersect,overlap} from './leaders'
 import {bilinear,cell,idx,presets,weights,type Field,type Report} from './data'
 const q=(s:string)=>document.querySelector(s)
 const text=(s:string)=>q(s)?.textContent||''
@@ -24,13 +25,39 @@ function choose(group:string,item:string){
   if(!button)throw Error(`${group}: ${item}`)
   button.click()
 }
+function checkLeaders(hasLegend:boolean,view='等轴'){
+  const svg=q('.surface .port-leaders')!,origin=svg.getBoundingClientRect()
+  const bounds=(el:Element)=>{
+    const b=el.getBoundingClientRect()
+    return [b.left-origin.left,b.top-origin.top,b.right-origin.left,b.bottom-origin.top]
+  }
+  const obstacles=Array.from(document.querySelectorAll('.scene-frame .angles,.scene-frame .scale,.triad'),bounds)
+  assert(obstacles.length===(hasLegend?3:2),'missing scene overlay')
+  const tags=[...svg.querySelectorAll('g[data-port]:not([hidden])')]
+  assert(tags.length===4,'missing port: '+view)
+  const labels=tags.map(tag=>bounds(tag.querySelector('text')!))
+  const lines=tags.map(tag=>Array.from(tag.querySelector('polyline')!.points,p=>[p.x,p.y]))
+  tags.forEach((tag,i)=>{
+    const box=labels[i],others=obstacles.concat(labels.filter((_,j)=>j!==i))
+    const points=lines[i]
+    const dot=bounds(tag.querySelector('circle')!)
+    assert(box[2]>box[0]&&box[0]>=0&&box[1]>=0&&box[2]<=origin.width&&box[3]<=origin.height,'clipped port')
+    assert(points.length===3&&points[1][1]===points[2][1]&&others.every(b=>!overlap(box,b)&&!overlap(dot,b)&&
+      !crosses(points[0],points[1],b)&&!crosses(points[1],points[2],b)),'port collision: '+view+tag.getAttribute('data-port'))
+    for(const [a,k,e] of lines.slice(0,i)){
+      for(const [p,q] of [[a,k],[k,e]])assert(!intersect(p,q,points[0],points[1])&&!intersect(p,q,points[1],points[2]),'crossing leaders')
+    }
+    const face=tag.getAttribute('data-port')!
+    if(view==='XZ'&&face.startsWith('y')||view==='YZ'&&face.startsWith('x'))assert(tag.textContent?.includes('⊙'),'axial direction')
+  })
+}
 async function capture(mode:number,phase='S',field=''){
   await wait(()=>window.tm1Pixels&&q(`.scene[data-ready=true][data-mode="${mode}"][data-phase="${phase}"][data-field="${field}"]`),'3D '+mode+phase+field)
   if(mode===1&&field)await wait(()=>transfers.displayField===field&&transfers.displayHash.length===64,'display hash')
   click('等轴')
   const shot=window.tm1Pixels!()
   assert(shot.occupied>100,'blank 3D view')
-  assert(shot.geometries===3&&shot.textures===(mode===1?Number(!!field):2),`GPU resources not retired: ${shot.geometries}/${shot.textures}`)
+  assert(shot.geometries===2&&shot.textures===(mode===1?Number(!!field):2),`GPU resources not retired: ${shot.geometries}/${shot.textures}`)
   const t=shot.transfers
   assert(!t.pending&&!t.errors&&t.opened===t.discarded+t.consumed,'unreleased mesh')
   if(mode===1){
@@ -38,12 +65,7 @@ async function capture(mode:number,phase='S',field=''){
     assert(q('.scene')?.getAttribute('data-topology')===t.descriptor?.topology&&
       Number(q('.scene')?.getAttribute('data-triangles'))===t.descriptor?.triangle_count,'wrong scene metadata')
   }
-  const overlays=Array.from(document.querySelectorAll('.scene-frame .angles, .scene-frame .scale'),el=>el.getBoundingClientRect())
-  assert(overlays.length===(field?2:1),'missing scene overlay')
-  for(const tag of document.querySelectorAll('[data-port]:not([hidden])')){
-    const rect=tag.getBoundingClientRect()
-    assert(overlays.every(b=>rect.right<=b.left||rect.left>=b.right||rect.top>=b.bottom||rect.bottom<=b.top),'port label overlap')
-  }
+  checkLeaders(!!field)
   return shot
 }
 async function probe3D(shot:{x:number;y:number},lattice=false){
@@ -72,6 +94,22 @@ async function probe3D(shot:{x:number;y:number},lattice=false){
   assert(lattice?Number.isFinite(p.vertex?.kelvin)&&text('[data-probe]').includes('顶点插值'):!p.vertex,'vertex temperature')
   return {...p,values}
 }
+async function openPalette(){
+  const trigger=q('.palette > button') as HTMLButtonElement
+  trigger.click()
+  await wait(()=>q('.palette [role=listbox]')&&q('.palette [role=switch]'),'open palette')
+  assert(document.activeElement===q('.palette [aria-selected=true]'),'palette focus')
+  return trigger
+}
+async function setShared(shared:boolean){
+  const trigger=await openPalette(),button=q('.palette [role=switch]') as HTMLButtonElement
+  assert(!button.closest('[role=listbox]')&&button.ariaChecked===String(!shared),'wrong initial range')
+  button.focus();button.click()
+  await wait(()=>button.ariaChecked===String(shared)&&text('.scale small')===(shared?'统一温标':'独立温标'),'switch range')
+  assert(button.isConnected&&document.activeElement===button,'switch closed palette')
+  button.dispatchEvent(new KeyboardEvent('keydown',{key:'Escape',bubbles:true}))
+  await wait(()=>!q('.palette [role=dialog]')&&document.activeElement===trigger,'dismiss palette')
+}
 async function checkScene(){
   const shell=await capture(0,'S','Ts'),shellProbe=await probe3D(shell)
   choose('三维模式','正交切片')
@@ -82,14 +120,13 @@ async function checkScene(){
   const moved=await capture(2,'S','Ts'),sliceProbe=await probe3D(moved)
   choose('三维模式','TPMS 晶格')
   const solid=await capture(1,'S','Ts'),meshProbe=await probe3D(solid,true)
-  const palette=q('button[aria-haspopup=listbox]') as HTMLButtonElement
+  const palette=q('.palette > button[aria-haspopup=dialog]') as HTMLButtonElement
   assert(palette.dataset.colormap==='Turbo','wrong default palette')
   async function changeScale(value:ColorMap|'all'|'field'){
     if(value==='all'||value==='field'){
-      const el=q('select[aria-label="色阶范围"]') as HTMLSelectElement
-      el.value=value;el.dispatchEvent(new Event('change',{bubbles:true}))
+      await setShared(value==='all')
     }else{
-      palette.click()
+      await openPalette()
       const option=`[role=option][data-colormap="${value}"]`
       await wait(()=>q(option),'open palette')
       const button=q(option) as HTMLButtonElement,b=button.getBoundingClientRect()
@@ -103,8 +140,8 @@ async function checkScene(){
       assert(shot.transfers[k]===solid.transfers[k],'scale changed mesh: '+k)
     return shot.hash
   }
-  const viridis=await changeScale('Viridis'),plasma=await changeScale('Plasma')
-  assert(new Set([solid.hash,viridis,plasma]).size===3,'palette unchanged')
+  const cool=await changeScale('Coolwarm'),viridis=await changeScale('Viridis'),plasma=await changeScale('Plasma')
+  assert(new Set([solid.hash,cool,viridis,plasma]).size===4,'palette unchanged')
   await changeScale('field')
   await changeScale(defaultMap)
   assert(await changeScale('all')===solid.hash,'unstable scale restore')
@@ -130,7 +167,12 @@ async function checkScene(){
   choose('晶格相','固体 S')
   const again=await capture(1,'S','Ta')
   assert(again.transfers.geometryHash===wire.geometryHash&&again.transfers.displayHash===recolored.transfers.displayHash,'local and wire scalars differ')
-  for(const view of ['XY','XZ','YZ','复位']){click(view);assert(window.tm1Pixels!().occupied>50,'blank '+view)}
+  const toggle=q('.port-switch input') as HTMLInputElement
+  toggle.click();await wait(()=>document.querySelectorAll('[data-port][hidden]').length===4,'hide ports')
+  toggle.click();await wait(()=>!q('[data-port][hidden]'),'restore ports')
+  for(const view of ['XY','XZ','YZ','复位']){
+    click(view);assert(window.tm1Pixels!().occupied>50,'blank '+view);checkLeaders(true,view)
+  }
   return {shell,shellProbe,slices,moved,sliceProbe,solid,meshProbe,recolored,recoloredProbe,restored,repeated,b,again}
 }
 type Wire = Report & {sha256:string}
@@ -154,6 +196,9 @@ async function historyCheck(){
     await wait(()=>button.getAttribute('aria-pressed')==='true',`history #${n}`)
     const {tm1Check:wire,tm1Field:field} = current()
     assert(wire.descriptor.job_id===button.dataset.job,'wrong history job')
+    assert(button.textContent?.includes(wire.converged?'已收敛':'未收敛'),'wrong history convergence')
+    assert(button.textContent?.includes('范围超限')===(wire.requirements.applicability===false),'wrong history applicability')
+    assert(text('.status').includes('适用范围未通过')===(wire.requirements.applicability===false),'wrong header applicability')
     return {wire,grid:field.grid,summary:text('footer'),status:text('.status')}
   }
   const first = await select(1)
@@ -185,7 +230,7 @@ export async function verify(){
       const isDiamond=ordinal===4,label=isDiamond?'Diamond 3D':presets[i],shape=shapes[i],dim3=shape.length===3
       ;(q('.project>button') as HTMLElement).click();await wait(()=>q('.menu button'),'presets');(document.querySelectorAll('.menu button')[i] as HTMLElement).click()
       await wait(()=>text('.project').includes(presets[i])&&text('footer').includes(shape.join(' × '))&&q('.plan > svg'),label+' preview')
-      assert(document.querySelectorAll('[data-face]').length===4,'ports')
+      assert(document.querySelectorAll('[data-face]').length===4&&document.querySelectorAll('.plan .port-leaders text').length===4,'ports')
       if(i>=2){
         const range=JSON.parse(q('[data-face=y_max]')!.getAttribute('data-range')!).x
         assert(Math.abs(range[0]-.133)<1e-12&&Math.abs(range[1]-.175)<1e-12,'physical B inlet')
@@ -243,14 +288,12 @@ export async function verify(){
       if(ordinal===0)report.initialPixels=await plots()
       const original=pixel();assert(original.some((v,j)=>j%4===3&&v!==0),'blank field')
       if(ordinal===2){
-        const range=q('select[aria-label="色阶范围"]') as HTMLSelectElement
-        const select=(value:string)=>{range.value=value;range.dispatchEvent(new Event('change',{bubbles:true}))}
         // The ResizeObserver draws after React mounts the scale cards.
         const before=await plots(),water=document.querySelectorAll<HTMLCanvasElement>('.plot canvas')[1]
         const pixels=()=>water.getContext('2d')!.getImageData(0,0,water.width,water.height).data
         const initial=pixels(),changed=()=>pixels().some((v,i)=>v!==initial[i])
-        select('field');await wait(()=>document.querySelectorAll('.plot .scale').length===3&&changed(),'individual color scales')
-        select('all');await wait(()=>q('.plots > .scale')&&!changed(),'shared color scale')
+        await setShared(false);await wait(()=>document.querySelectorAll('.plot .scale').length===3&&changed(),'individual color scales')
+        await setShared(true);await wait(()=>q('.plots > .scale')&&!changed(),'shared color scale')
         assert(JSON.stringify(before)===JSON.stringify(await plots()),'unstable 2D colors')
       }
       canvas.dispatchEvent(new MouseEvent('click',{bubbles:true,clientX:box.x+box.width*.47,clientY:box.y+box.height*.52}))

@@ -154,19 +154,29 @@ header > i, .tools > i {
   color: var(--accent-main);
 }
 .status {
-  color: var(--text-muted);
   gap: var(--space-md);
-  padding-right: 14px;
-  font-size: 12px;
+  border-right: 1px solid #bac8da;
+  padding-right: 16px;
+  margin-right: 9px;
+  font-weight: 600;
   white-space: nowrap;
 }
-.status span {
-  font-weight: 600;
+.ok {--dot: #159764;}
+.caution {--dot: #de8a10;}
+.active {--dot: var(--accent-main);}
+.status span, .run-badges small {display: inline-flex; align-items: center; gap: 7px;}
+.status span::before, .run-badges small::before {
+  content: '';
+  width: 8px;
+  height: 8px;
+  border-radius: 50%;
+  background: var(--dot);
 }
-.status span + span {
-  border-left: 1px solid var(--border-panel);
-  padding-left: 12px;
-}
+.status span + span {border-left: 1px solid #bac8da; padding-left: 12px;}
+.status progress {appearance: none; width: 78px; height: 4px; border: none;}
+.status progress::-webkit-progress-bar {background: #cad6e7; border-radius: 4px;}
+.status progress::-webkit-progress-value {background: var(--accent-main); border-radius: 4px;}
+.status b {font-family: var(--font-mono); min-width: 4ch;}
 .green {
   color: var(--ok) !important;
 }
@@ -279,6 +289,16 @@ aside {
   justify-content: center;
   min-height: 0;
 }
+.port-leaders polyline {fill: none; stroke: currentColor; stroke-width: 1.5; stroke-linejoin: round;}
+.port-leaders text {
+  text-anchor: middle;
+  font: 600 13px var(--font-sans);
+  fill: color-mix(in srgb, currentColor 76%, #142033);
+  paint-order: stroke;
+  stroke: #e9f0f8;
+  stroke-width: 3px;
+  stroke-linejoin: round;
+}
 .plan > svg {
   width: min(100%, 1400px);
   height: 100%;
@@ -330,24 +350,26 @@ aside {
   overflow: hidden;
   text-overflow: ellipsis;
 }
-.color-tools {display: flex; gap: inherit;}
-.palette {position: relative;}
-.palette > button, .field-tools select {
+.palette {position: relative; margin-left: auto;}
+.palette [data-colormap] {
+  font-family: "Segoe UI", system-ui, -apple-system, sans-serif;
+  font-weight: 500;
+  letter-spacing: .015em;
+}
+.palette > button {
   background: var(--surface-input);
   color: var(--text-secondary);
   border: 1px solid var(--border-panel);
-  font: inherit;
   border-radius: var(--radius-control);
-  padding: 0 6px;
+  padding: 0 8px;
   height: 30px;
 }
 .palette i {width: 46px; height: 10px; border-radius: 3px;}
-.palette [role=listbox] {
-  display: grid;
+.palette [role=dialog] {
   width: max-content;
   position: absolute;
   top: calc(100% + 5px);
-  left: 0;
+  right: 0;
   background: var(--surface-input);
   border: 1px solid var(--border-panel);
   border-radius: var(--radius-panel);
@@ -355,9 +377,14 @@ aside {
   z-index: 5;
   padding: 5px;
 }
+.palette [role=listbox] {display: grid; padding-bottom: 5px; border-bottom: 1px solid var(--border-divider);}
+.palette [role=switch] {width: 100%; margin-top: 5px; justify-content: space-between; font-weight: 500;}
+.palette [role=switch] span {display: flex; background: #9eacc0; width: 32px; border-radius: 12px; padding: 3px;}
+.palette [role=switch] span::after {content: ''; background: white; width: 12px; height: 12px; border-radius: 50%;}
+.palette [aria-checked=true] span {background: var(--accent-main); justify-content: flex-end;}
 .palette [role=option] {width: 100%; height: 35px; justify-content: flex-start; gap: 10px;}
 .palette [role=option] i {width: 90px;}
-.palette [aria-selected=true] {background: var(--accent-soft); color: var(--accent-focus);}
+.palette [aria-selected=true] {background: var(--accent-soft); color: var(--accent-focus); font-weight: 600;}
 @container (max-width: 800px) {
   .tools.field-tools {gap: 4px; padding-inline: 6px; font-size: 12px;}
   .tools.field-tools > :is(svg,i) {display: none;}
@@ -368,7 +395,8 @@ aside {
   .field-tools .field-head span {display: none;}
 }
 @container (max-width: 610px) {
-  .field-tools > strong, .palette > button svg {display: none;}
+  .field-tools > strong {display: none;}
+  .palette > button {padding: 0 4px; gap: 4px;}
 }
 .field-tools .seg button {min-width: 40px; padding: 0 8px;}
 .plot-title {
@@ -751,7 +779,7 @@ details p {
 
 /* Session history */
 nav {
-  width: clamp(162px, 15vw, 212px);
+  width: clamp(184px, 15vw, 212px);
   padding: 0 10px;
   flex: none;
   display: flex;
@@ -804,19 +832,36 @@ nav > strong {
   display: flex;
   flex-direction: column;
   align-items: flex-start;
-  white-space: normal;
-  overflow-wrap: anywhere;
-  gap: var(--space-xs);
-  padding: 10px var(--space-sm);
+  position: relative;
+  color: var(--text-muted);
+  gap: 5px;
+  padding: 10px 8px 10px 14px;
   margin-bottom: var(--space-sm);
   background: var(--surface-panel);
   border: 1px solid var(--border-divider);
 }
-.history button[aria-pressed=true] {
-  background: var(--accent-soft);
-  border-color: var(--accent-main);
-  box-shadow: inset 3px 0 var(--accent-main);
+.history button[aria-pressed=true], .history button[aria-pressed=true]:hover {
+  background: #ffffff;
+  border-color: #b8ccef;
+  box-shadow: var(--shadow-panel);
+  color: var(--text-muted);
+  font-weight: 400;
 }
+.history button[aria-pressed=true]::before {
+  content: '';
+  position: absolute;
+  inset: 8px auto 8px 4px;
+  width: 3px;
+  background: var(--accent-main);
+  border-radius: 99px;
+}
+.run-title, .run-badges {display: flex; align-items: center; gap: 5px; width: 100%;}
+.run-title strong {color: #142033; overflow: hidden; text-overflow: ellipsis;}
+.run-title small {margin-left: auto; font: 11px var(--font-mono);}
+.run-badges small {gap: 4px; padding: 2px 5px; border-radius: 6px; font-size: 11px;}
+.run-badges small::before {width: 5px; height: 5px;}
+.run-badges .ok {color: var(--ok); background: #eaf7f1;}
+.run-badges .caution {color: var(--warn); background: #fff4df;}
 .history b {
   font-family: var(--font-mono);
   color: var(--accent-main);
@@ -841,11 +886,12 @@ nav > strong {
 
 @media (max-width: 1160px) {
   nav {
-    width: 150px;
-    padding: 0 6px;
+    width: 164px;
+    padding: 0 5px;
   }
   .history button {
-    padding: var(--space-sm) 6px;
+    padding: 8px 4px 8px 11px;
+    font-size: 12px;
   }
   .history small {
     font-size: 11px;
@@ -879,14 +925,8 @@ nav > strong {
   .hint {
     line-height: 1.4;
   }
-  .status {
-    white-space: normal;
-    flex-wrap: wrap;
-  }
-  .status span + span {
-    border: none;
-    padding-left: 0;
-  }
+  .status {flex-wrap: wrap; font-size: 12px; margin-right: 2px;}
+  .status span + span {padding-left: 6px;}
   footer > div {
     padding: 0 6px;
   }

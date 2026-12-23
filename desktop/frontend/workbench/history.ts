@@ -9,7 +9,7 @@ export type Run = Readonly<{
   job: Job
   topology: Topology
   grid: Preview
-  summary?: {shape: number[]; q: Metric; converged: boolean; status: string}
+  summary?: {shape: number[]; q: Metric; converged: boolean; status: string; applicability: boolean}
 }>
 export type Selection = {run: Run; field: Field}
 
@@ -39,6 +39,6 @@ export async function loadRun(run: Run): Promise<Selection> {
     const sha256 = Array.from(bytes, b => b.toString(16).padStart(2, '0')).join('')
     Object.assign(window, {tm1Field: field, tm1Check: {...report, sha256}})
   }
-  const {shape, metrics: {Q: q}, converged, status} = field
-  return {field, run: {...run, summary: {shape, q, converged, status}}}
+  const {shape, metrics: {Q: q}, converged, status, requirements: {applicability}} = field
+  return {field, run: {...run, summary: {shape, q, converged, status, applicability}}}
 }

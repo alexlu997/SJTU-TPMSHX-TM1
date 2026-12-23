@@ -4,7 +4,7 @@ import type {Preview} from './Plan'
 import {testing,transfers} from './mesh'
 import {benchmark} from './bridge'
 import {observeSize,relative} from './dpi'
-import {guides,triad,chipSlot} from './guides'
+import {guides,triad,portLeaders} from './guides'
 
 let renderer:T.WebGLRenderer|undefined
 function sharedRenderer(){
@@ -47,47 +47,26 @@ export function viewport(target:HTMLDivElement,grid:Preview,onHit:(hit?:T.Inters
   const scene=new T.Scene(),root=new T.Group(),data=new T.Group(),camera=new T.OrthographicCamera()
   const diag=Math.hypot(...grid.domain_m),helpers=guides(grid),axes=triad()
   root.position.fromArray(grid.domain_m).multiplyScalar(-.5)
-  root.add(data,helpers.group);scene.add(root,camera);target.append(axes.svg)
+  const labels=portLeaders(helpers,root.position)
+  root.add(data,helpers.lines);scene.add(root,camera);target.append(labels.svg,axes.svg)
   camera.up.set(0,0,1);camera.near=.01*diag;camera.far=6*diag
   const controls=new OrbitControls(camera,canvas)
   controls.enablePan=false;controls.minZoom=.4;controls.maxZoom=8
-  let showPorts=true
-  const ports=helpers.ports.map(({port,inner,outer,inlet})=>{
-    const box=document.createElement('div')
-    box.className='port-tag '+port.side.toLowerCase()
-    box.textContent=port.side+(inlet?' 入口':' 出口')
-    box.dataset.port=port.face;target.appendChild(box)
-    return {box,origin:inner.clone().add(root.position),end:outer.clone().add(root.position),inlet}
-  })
+  let showPorts=true,w=0,h=0
   const marker=document.createElement('i');marker.className='probe';marker.hidden=true;target.appendChild(marker)
   let point:T.Vector3|undefined
   function project(p:T.Vector3){
     const v=p.clone().project(camera)
-    return [(v.x+1)*target.clientWidth/2,(1-v.y)*target.clientHeight/2]
+    return [(v.x+1)*w/2,(1-v.y)*h/2]
   }
   // Cache the floating controls in canvas CSS pixels, outside the rotation loop.
-  const overlays=target.parentElement!.querySelectorAll('.angles, .scale')
+  const overlays=Array.from(target.parentElement!.querySelectorAll('.angles, .scale, .triad'))
+  const scaleIndex=overlays.findIndex(el=>el.classList.contains('scale'))
   let reserved:number[][]=[]
   function render(){
     r!.render(scene,camera)
     axes.draw(camera)
-    const w=target.clientWidth,h=target.clientHeight,used=[[0,h-100,100,h],...reserved]
-    const corners=helpers.corners.map(p=>project(p.clone().add(root.position)))
-    const anchors=ports.map(({origin,end})=>{
-      const [x,y]=project(origin),[u,v]=project(end)
-      used.push([Math.min(x,u)-4,Math.min(y,v)-4,Math.max(x,u)+4,Math.max(y,v)+4])
-      return [x,y,u,v]
-    })
-    ports.forEach(({box,origin,end,inlet},i)=>{
-      const [x,y,u,v]=anchors[i]
-      const slot=showPorts&&x>=0&&x<=w&&y>=0&&y<=h&&chipSlot([x,y],[u,v],w,h,corners,used)
-      box.hidden=!slot
-      if(!slot)return
-      const [cx,cy]=slot
-      used.push([cx-38,cy-15,cx+38,cy+15]);box.style.transform=`translate(${cx}px,${cy}px) translate(-50%,-50%)`
-      const toward=end.clone().sub(origin).dot(camera.position)*(inlet?-1:1)>0
-      box.dataset.axial=Math.hypot(u-x,v-y)<3?(toward?'⊙':'⊗'):''
-    })
+    labels.draw(showPorts,camera,project,w,h,reserved)
     marker.hidden=!point
     if(point){const [x,y]=project(point);marker.style.left=x+'px';marker.style.top=y+'px'}
   }
@@ -97,14 +76,16 @@ export function viewport(target:HTMLDivElement,grid:Preview,onHit:(hit?:T.Inters
     camera.zoom=1;camera.updateProjectionMatrix();controls.update();render()
   }
   function resize(){
-    const w=target.clientWidth,h=target.clientHeight
+    w=target.clientWidth;h=target.clientHeight
     if(!w||!h)return
     const rect=target.getBoundingClientRect()
-    reserved=Array.from(overlays,el=>{
+    reserved=overlays.map(el=>{
       const b=el.getBoundingClientRect()
       return [b.left-rect.left-5,b.top-rect.top-5,b.right-rect.left+5,b.bottom-rect.top+5]
     })
-    const radius=.64*diag*Math.max(1,h/w)
+    // Keep the entire bounding sphere clear of the legend at the preset zoom.
+    const clearance=scaleIndex<0?w/2:reserved[scaleIndex][0]-w/2-10
+    const radius=diag*Math.max(.64,.64*h/w,h/(4*clearance))
     camera.left=-radius*w/h;camera.right=radius*w/h;camera.top=radius;camera.bottom=-radius
     const dpr=Math.min(devicePixelRatio,2)
     if(r!.getPixelRatio()!==dpr)r!.setPixelRatio(dpr)
@@ -146,8 +127,8 @@ export function viewport(target:HTMLDivElement,grid:Preview,onHit:(hit?:T.Inters
   orient(4);resize()
   if(testing)window.tm1Pixels=()=>{
     // Select a probe pixel on the data alone, never on a guide.
-    helpers.group.visible=false
-    try{r.render(scene,camera);return pixels(r)}finally{helpers.group.visible=true;render()}
+    helpers.lines.visible=false
+    try{r.render(scene,camera);return pixels(r)}finally{helpers.lines.visible=true;render()}
   }
   if(testing||benchmark)window.tm1GPU=()=>({...r.info.memory})
   if(benchmark)window.tm1Rotate=()=>{
@@ -164,7 +145,7 @@ export function viewport(target:HTMLDivElement,grid:Preview,onHit:(hit?:T.Inters
       canvas.removeEventListener('pointerdown',start,true);canvas.removeEventListener('click',click)
       canvas.removeEventListener('pointermove',move);canvas.removeEventListener('lostpointercapture',stop)
       canvas.removeEventListener('webglcontextlost',onLost)
-      for(const {box} of ports)box.remove()
+      labels.svg.remove()
       axes.svg.remove();helpers.dispose();marker.remove();canvas.remove();scene.clear();data.clear();r.renderLists.dispose()
     }}
 }

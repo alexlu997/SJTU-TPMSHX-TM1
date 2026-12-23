@@ -25,6 +25,10 @@ export function Header({session, preset, project, setProject, reset, selection, 
   const paused = job?.state === 'paused'
   const running = busy && job && ['submitted','running'].includes(job.state)
   const f = selection?.field
+  const progress = running && job.state === 'running' ? job.progress : null
+  const issue = f?.requirements.applicability === false ? '适用范围未通过' :
+    f?.status === 'rejected' ? '设计资格未通过' : f?.status !== 'eligible' ? '设计资格未核实' :
+    selection?.run.job.warnings.length ? '计算有警告' : null
   return <header>
     <div className="brand">TM</div><h1>{selection ? `计算结果 #${selection.run.number}` : '算例设置'}</h1><i/>
     {selection ? <strong>{selection.run.label} · {selection.run.topology}</strong> :
@@ -41,12 +45,13 @@ export function Header({session, preset, project, setProject, reset, selection, 
     <div className="grow"/>
     <div role="status" className="status">
       {selection && f ? <>
-        {paused && <span>{presets[preset]} 已暂停</span>}
-        <span className={f.converged ? 'green' : 'warn'}>{f.converged ? '已收敛' : '未收敛'}</span>
-        <span className={f.status === 'eligible' && !selection.run.job.warnings.length ? 'green' : 'warn'}>
-          {f.status !== 'eligible' ? '设计资格未通过' : selection.run.job.warnings.length ? '计算有警告' : '通过计算门槛'}
-        </span>
-      </> : message}
+        {paused && <span className="caution">{presets[preset]} 已暂停</span>}
+        <span className={f.converged ? 'ok' : 'caution'}>{f.converged ? '已收敛' : '未收敛'}</span>
+        <span className={issue ? 'caution' : 'ok'}>{issue ?? '通过计算门槛'}</span>
+      </> : <span className={busy ? 'active' : ready && session && !paused && message === '就绪' ? 'ok' : 'caution'}>
+        {message}
+        {progress != null && <><progress aria-label="计算进度" max={100} value={progress}/><b>{progress}%</b></>}
+      </span>}
     </div>
     {selection ? <button className="primary" onClick={() => files(selection.run.job.id)}><FolderOpen/>结果目录</button> :
       running ? <>

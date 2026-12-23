@@ -1,18 +1,14 @@
 import * as T from 'three'
-import {mergeGeometries} from 'three/examples/jsm/utils/BufferGeometryUtils.js'
-import {studioMaterial} from './geometry'
 import type {Preview} from './Plan'
+import {caption,flowSymbol,leaders,portColors} from './leaders'
 
-const portColors={A:'#D9531E',B:'#0EA5E9'}
 const axes=['x','y','z']
 const cube=Array.from({length:8},(_,i)=>[i&1,(i>>1)&1,(i>>2)&1])
 const loop=[[0,0],[1,0],[1,1],[0,1],[0,0]]
 export function guides(grid:Preview){
-  const size=grid.domain_m,diag=Math.hypot(...size),length=.125*diag
-  // Clear the projected half-depth at the isometric pose, including back ports.
-  const gap=Math.min(.17*diag,.55*Math.min(...size))
+  const size=grid.domain_m,diag=Math.hypot(...size)
   const corners=cube.map(bits=>new T.Vector3().fromArray(size.map((s,i)=>s*bits[i])))
-  const positions:number[]=[],colors:number[]=[],parts:T.BufferGeometry[]=[]
+  const positions:number[]=[],colors:number[]=[]
   function edge(a:T.Vector3,b:T.Vector3,color:string,opacity:number){
     const c=new T.Color(color).toArray()
     positions.push(...a.toArray(),...b.toArray());colors.push(...c,opacity,...c,opacity)
@@ -22,38 +18,23 @@ export function guides(grid:Preview){
   const ports=grid.ports.map(port=>{
     const {center_m,ranges_m}=port.physical_opening,color=portColors[port.side]
     const inlet=port.role==='inlet',flow=new T.Vector3().fromArray(port.flow_direction).normalize()
-    const out=flow.clone().multiplyScalar(inlet?-1:1),center=new T.Vector3().fromArray(center_m)
-    const inner=center.clone().addScaledVector(out,gap),outer=inner.clone().addScaledVector(out,length)
+    const center=new T.Vector3().fromArray(center_m)
     const outline=loop.map(bits=>{
-      const p=center.clone().addScaledVector(out,diag*.00035)
+      const p=center.clone().addScaledVector(flow,(inlet?-1:1)*diag*.00035)
       Object.entries(ranges_m).forEach(([axis,r],i)=>p.setComponent(axes.indexOf(axis),r[bits[i]]))
       return p
     })
     for(let i=0;i<4;i++)edge(outline[i],outline[i+1],color,.98)
-    const orientation=new T.Quaternion().setFromUnitVectors(new T.Vector3(0,1,0),flow)
-    const start=inlet?outer:inner
-    function part(g:T.BufferGeometry,dist:number){
-      const p=start.clone().addScaledVector(flow,length*dist),c=new T.Color(color)
-      g.applyQuaternion(orientation).translate(p.x,p.y,p.z)
-      const attr=new T.Float32BufferAttribute(new Float32Array(g.attributes.position.count*3),3)
-      for(let i=0;i<attr.count;i++)attr.setXYZ(i,c.r,c.g,c.b)
-      g.setAttribute('color',attr);parts.push(g)
-    }
-    part(new T.CylinderGeometry(.046*length,.046*length,.69*length,24),.345)
-    part(new T.ConeGeometry(.114*length,.31*length,24),.845)
-    return {port,inner,outer,inlet}
+    return {port,center,flow,inlet,color}
   })
-  const arrows=new T.Mesh(mergeGeometries(parts),studioMaterial('arrows'))
-  for(const g of parts)g.dispose()
   const portCount=positions.length/3
   // Reserve the final twelve segments for the three moving planes.
   for(let i=0;i<12;i++)edge(corners[0],corners[0],'#293e50',.82)
   const pos=new T.Float32BufferAttribute(positions,3),rgba=new T.Float32BufferAttribute(colors,4)
   const lines=new T.LineSegments(new T.BufferGeometry().setAttribute('position',pos).setAttribute('color',rgba),
     new T.LineBasicMaterial({vertexColors:true,transparent:true,depthWrite:false}))
-  arrows.frustumCulled=lines.frustumCulled=false
+  lines.frustumCulled=false
   function update(show:boolean,planes?:T.BufferGeometry){
-    arrows.visible=show
     for(let i=domainCount;i<portCount;i++)rgba.setW(i,show ? .98 : 0)
     rgba.needsUpdate=true
     let count=portCount
@@ -65,13 +46,45 @@ export function guides(grid:Preview){
     lines.geometry.setDrawRange(0,count)
   }
   update(true)
-  const group=new T.Group().add(arrows,lines)
-  return {group,ports,corners,update,dispose(){
-    for(const obj of [arrows,lines]){obj.geometry.dispose();obj.material.dispose()}
-  }}
+  return {lines,ports,corners,update,dispose(){lines.geometry.dispose();lines.material.dispose()}}
 }
 
 const ns='http://www.w3.org/2000/svg'
+export function portLeaders(helpers:ReturnType<typeof guides>,offset:T.Vector3){
+  const svg=document.createElementNS(ns,'svg')
+  svg.setAttribute('class','port-leaders');svg.setAttribute('pointer-events','none')
+  const corners=helpers.corners.map(p=>p.clone().add(offset))
+  const ports=helpers.ports.map(({port,center,flow,inlet,color})=>{
+    const g=document.createElementNS(ns,'g'),line=document.createElementNS(ns,'polyline')
+    const dot=document.createElementNS(ns,'circle'),text=document.createElementNS(ns,'text')
+    g.dataset.port=port.face;g.setAttribute('color',color)
+    dot.setAttribute('r','4.5');dot.setAttribute('fill','#ffffff');dot.setAttribute('stroke','currentColor');dot.setAttribute('stroke-width','2.1')
+    g.append(line,dot,text);svg.append(g)
+    const origin=center.clone().add(offset),end=origin.clone().addScaledVector(flow,offset.length()*.25)
+    return {g,line,dot,text,origin,end,inlet,flow,name:port.side+(inlet?' 入口':' 出口'),symbol:''}
+  })
+  function draw(show:boolean,camera:T.Camera,project:(p:T.Vector3)=>number[],w:number,h:number,reserved:number[][]){
+    if(!show){for(const {g} of ports)g.toggleAttribute('hidden',true);return}
+    const anchors=ports.map(({origin,end,inlet})=>{
+      const [x,y]=project(origin),[u,v]=project(end)
+      return {x,y,dx:u-x,dy:v-y,inlet}
+    })
+    const slots=leaders(anchors,w,h,corners.map(project),reserved)
+    ports.forEach((item,i)=>{
+      const {g,line,dot,text,flow,name,inlet}=item,slot=slots[i]
+      g.toggleAttribute('hidden',!slot)
+      if(!slot)return
+      const {x,y,dx,dy}=anchors[i],{k,e}=slot
+      dot.setAttribute('cx',String(x));dot.setAttribute('cy',String(y))
+      line.setAttribute('points',`${x},${y} ${k} ${e}`)
+      text.setAttribute('x',String((k[0]+e[0])/2));text.setAttribute('y',String(k[1]-6))
+      const symbol=flowSymbol(dx,dy,flow.dot(camera.position)>0,item.symbol)
+      if(symbol!==item.symbol){item.symbol=symbol;text.textContent=caption(name,symbol,inlet)}
+    })
+  }
+  return {svg,draw}
+}
+
 export function triad(){
   const svg=document.createElementNS(ns,'svg')
   svg.setAttribute('class','triad');svg.setAttribute('viewBox','-52 -52 104 104');svg.setAttribute('aria-label','空间方向')
@@ -93,24 +106,4 @@ export function triad(){
     for(const item of items)svg.append(item.g)
   }
   return {svg,draw}
-}
-
-// Find an outward slot clear of the projected box, arrow shafts and earlier chips.
-export function chipSlot([x,y]:number[],[u,v]:number[],width:number,height:number,corners:number[][],obstacles:number[][]){
-  const a=Math.atan2(v-y,u-x),halfW=38,halfH=15
-  let best:number[]|undefined,cost=Infinity
-  for(let j=0;j<16;j++){
-    const angle=a+j*Math.PI/8,dx=Math.cos(angle),dy=Math.sin(angle)
-    const pad=halfW*Math.abs(dx)+halfH*Math.abs(dy)
-    const bound=Math.max(...corners.map(([cx,cy])=>(cx-u)*dx+(cy-v)*dy))
-    const dist=pad+Math.max(5,bound+7)
-    for(let shift=0;shift<=96;shift+=24)for(const sign of [1,-1]){
-      const left=u+dx*dist-dy*shift*sign,top=v+dy*dist+dx*shift*sign
-      const score=dist+shift+28*(1-Math.cos(angle-a))
-      if(score>=cost||left<halfW||top<halfH||left>width-halfW||top>height-halfH)continue
-      if(obstacles.some(([l,t,r,b])=>l<left+halfW&&r>left-halfW&&t<top+halfH&&b>top-halfH))continue
-      best=[left,top];cost=score
-    }
-  }
-  return best
 }
