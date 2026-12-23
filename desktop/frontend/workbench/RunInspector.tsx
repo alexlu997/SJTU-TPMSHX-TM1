@@ -6,16 +6,24 @@ function Row({name, value, cls = ''}: {name: string; value: string; cls?: string
   return <div className="row"><span>{name}</span><strong className={cls}>{value}</strong></div>
 }
 
+function Temperature({name, kelvin, original = false}: {name: string; kelvin: number; original?: boolean}) {
+  return <div className="row"><span>{name}</span>
+    <strong className={original ? '' : 'green'} title={`${kelvin} K`} data-exact={original ? kelvin : undefined}>
+      {kelvin.toFixed(4)} K
+    </strong>
+  </div>
+}
+
 function Readings({f, probe}: {f: Field; probe: Probe}) {
   const position = probe.world ?? probe.cursor!
   return <>
     <Row name="光标 / mm" value={position.map(v => (1000*v).toFixed(4)).join('，')}/>
     <Row name="单元索引（从 0 起）" value={probe.slice(0,f.shape.length).join('，')}/>
-    {probe.vertex && <Row name={`${probe.vertex.field} 顶点插值`} value={probe.vertex.kelvin.toFixed(6)+' K'} cls="green"/>}
+    {probe.vertex && <Temperature name={`${probe.vertex.field} 顶点插值`} kelvin={probe.vertex.kelvin}/>}
     <Row name="中心 / mm" value={f.axes.map((a,i) => center(a,probe[i]).toFixed(4)).join('，')}/>
     {phases.map((s,i) => <div key={s}>
-      <Row name={s+' 原值'} value={f.values[i][idx(f,probe)]+' K'}/>
-      {probe.smooth && <Row cls="green" name="插值显示" value={interpolated(f,i,probe).toFixed(6)+' K'}/>}
+      <Temperature name={s+' 原值'} kelvin={f.values[i][idx(f,probe)]} original/>
+      {probe.smooth && <Temperature name="插值显示" kelvin={interpolated(f,i,probe)}/>}
     </div>)}
   </>
 }

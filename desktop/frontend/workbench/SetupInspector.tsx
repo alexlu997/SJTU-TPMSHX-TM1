@@ -31,6 +31,13 @@ type Props = {
 
 export function SetupInspector({session, preset, form, suggested, locked, paused, suggest, reset, change}: Props) {
   const c = session.cases[preset]
+  function fluid(side: 'A' | 'B') {
+    const inlet = side === 'A' ? c.fluid_A : c.fluid_B
+    return <>
+      <h3 className="split"><span className={side.toLowerCase()}>流体 {side} · {inlet.type === 'air' ? '空气' : '水'}</span></h3>
+      <div className="row"><span>入口压力（预设）</span><strong>{(inlet.P_in_Pa/1000).toFixed(3)} kPa</strong></div>
+    </>
+  }
   return <>
     <section>
       <h3>网格数量<button disabled={locked} onClick={suggest}>推荐网格</button></h3>
@@ -53,19 +60,12 @@ export function SetupInspector({session, preset, form, suggested, locked, paused
           aria-pressed={form.tpms === tpms} onClick={() => change({...form, tpms})}>{tpms}</button>)}
       </div></div>
       {inputs.map(([k,label,unit],i) => <div key={k}>
-        {(i === 2 || i === 4) && <h3 className="split">
-          <span className={i === 2 ? 'a' : 'b'}>{i === 2 ? '流体 A' : '流体 B'}</span>
-          {i === 4 && preset > 1 ? '水' : '空气'} · {((i === 2 ? c.fluid_A : c.fluid_B).P_in_Pa/1000).toFixed(3)} kPa
-        </h3>}
+        {i === 2 && fluid('A')}{i === 4 && fluid('B')}
         <label className="row"><span>{label}</span><div className="number">
           <input aria-label={label} type="number" min="0" step="any" disabled={locked} value={form[k]}
             onChange={e => change({...form, [k]: e.target.value})}/>{unit}
         </div></label>
       </div>)}
-    </section>
-    <section>
-      <div className="row">本机引擎<strong>{session.hello.package_version}</strong></div>
-      <div className="row">原生模块<strong className="green">{session.hello.native_libraries.length} 个已加载</strong></div>
     </section>
     <div className="grow"/>
     <div className="notice"><Info/>每次计算使用独立目录，不覆盖原始示例。{paused && '关闭窗口后不支持恢复。'}</div>

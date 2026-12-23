@@ -8,7 +8,7 @@ import {createServer} from 'vite'
 const root=fileURLToPath(new URL('../',import.meta.url))
 const server=await createServer({root,configFile:false,server:{middlewareMode:true,watch:null,hmr:false},optimizeDeps:{noDiscovery:true}})
 after(()=>server.close())
-const {maps,tables,colorIndex,extent}=await server.ssrLoadModule('/frontend/colormaps.ts')
+const {maps,defaultMap,tables,colorIndex,extent}=await server.ssrLoadModule('/frontend/colormaps.ts')
 const {guides}=await server.ssrLoadModule('/frontend/guides.ts')
 const {gridMaterial,lattice,pick,planes,setScale,updateLatticeScalars}=await server.ssrLoadModule('/frontend/geometry.ts')
 const {trilinearSampleCellField}=await server.ssrLoadModule('/frontend/recolor.ts')
@@ -24,7 +24,10 @@ function probe(obj,x,y){
 }
 
 test('scientific tables clamp and round sRGB samples, including a constant field',()=>{
-  assert.deepEqual(maps,['RdYlBu_r','Turbo','Viridis','Inferno'])
+  assert.equal(defaultMap,'Turbo')
+  assert.deepEqual(maps,['Turbo','Plasma','Inferno','Viridis','RdYlBu_r'])
+  assert.deepEqual([...tables.Plasma.bytes.slice(0,4)],[13,8,135,255])
+  assert.deepEqual([...tables.Plasma.bytes.slice(-4)],[240,249,33,255])
   for(const name of maps){
     const {bytes,css}=tables[name]
     assert.equal(bytes.length,1024);assert.equal(css.length,256)
@@ -40,6 +43,7 @@ test('scientific tables clamp and round sRGB samples, including a constant field
 
 test('changing the scale updates the LUT in place without touching grid data',()=>{
   const mat=gridMaterial(f,0),{lut,cells,limits}=mat.uniforms,tex=lut.value,grid=cells.value
+  assert.equal(tex.image.data,tables.Turbo.bytes)
   assert.equal(tex.colorSpace,T.SRGBColorSpace);assert.equal(tex.minFilter,T.NearestFilter)
   assert.equal(tex.generateMipmaps,false);assert.equal(mat.toneMapped,false)
   setScale(mat,'Inferno',[301,303]);const version=tex.version

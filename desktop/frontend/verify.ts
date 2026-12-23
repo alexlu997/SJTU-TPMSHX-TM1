@@ -1,5 +1,6 @@
 import {invoke} from '@tauri-apps/api/core'
 import {digest,holdNextDescriptor,transfers} from './mesh'
+import {defaultMap,type ColorMap} from './colormaps'
 import {bilinear,cell,idx,presets,weights,type Field,type Report} from './data'
 const q=(s:string)=>document.querySelector(s)
 const text=(s:string)=>q(s)?.textContent||''
@@ -32,12 +33,24 @@ async function capture(mode:number,phase='S',field=''){
   assert(shot.geometries===3&&shot.textures===(mode===1?Number(!!field):2),`GPU resources not retired: ${shot.geometries}/${shot.textures}`)
   const t=shot.transfers
   assert(!t.pending&&!t.errors&&t.opened===t.discarded+t.consumed,'unreleased mesh')
-  if(mode===1)assert(t.descriptor?.phase===phase&&t.geometryHash.length===64,'missing mesh provenance')
+  if(mode===1){
+    assert(t.descriptor?.phase===phase&&t.geometryHash.length===64,'missing mesh provenance')
+    assert(q('.scene')?.getAttribute('data-topology')===t.descriptor?.topology&&
+      Number(q('.scene')?.getAttribute('data-triangles'))===t.descriptor?.triangle_count,'wrong scene metadata')
+  }
+  const overlays=Array.from(document.querySelectorAll('.scene-frame .angles, .scene-frame .scale'),el=>el.getBoundingClientRect())
+  assert(overlays.length===(field?2:1),'missing scene overlay')
+  for(const tag of document.querySelectorAll('[data-port]:not([hidden])')){
+    const rect=tag.getBoundingClientRect()
+    assert(overlays.every(b=>rect.right<=b.left||rect.left>=b.right||rect.top>=b.bottom||rect.bottom<=b.top),'port label overlap')
+  }
   return shot
 }
 async function probe3D(shot:{x:number;y:number},lattice=false){
   const canvas=q('.surface canvas')!,box=canvas.getBoundingClientRect()
-  canvas.dispatchEvent(new MouseEvent('click',{bubbles:true,clientX:box.left+shot.x*box.width,clientY:box.top+shot.y*box.height}))
+  const clientX=box.left+shot.x*box.width,clientY=box.top+shot.y*box.height
+  assert(document.elementFromPoint(clientX,clientY)===canvas,'obscured 3D pick')
+  canvas.dispatchEvent(new MouseEvent('click',{bubbles:true,clientX,clientY}))
   await wait(()=>q('[data-probe]'),'3D pick')
   const p=JSON.parse(q('[data-probe]')!.getAttribute('data-probe')!)
   const f=(window as unknown as {tm1Field:Field}).tm1Field
@@ -49,8 +62,13 @@ async function probe3D(shot:{x:number;y:number},lattice=false){
     assert(index===p.index[d],'wrong picked cell')
     return index
   })
-  const values=f.values.map(a=>a[(i*f.shape[1]+j)*f.shape[2]+k])
-  for(const t of values)assert(text('[data-probe]').includes(String(t)+' K'),'wrong original value')
+  const rows=document.querySelectorAll<HTMLElement>('[data-probe] [data-exact]')
+  assert(rows.length===3,'missing original values')
+  const values=Array.from(rows,(row,n)=>{
+    const t=f.values[n][(i*f.shape[1]+j)*f.shape[2]+k]
+    assert(row.dataset.exact===String(t)&&row.title===`${t} K`&&row.textContent===`${t.toFixed(4)} K`,'wrong original value')
+    return Number(row.dataset.exact)
+  })
   assert(lattice?Number.isFinite(p.vertex?.kelvin)&&text('[data-probe]').includes('顶点插值'):!p.vertex,'vertex temperature')
   return {...p,values}
 }
@@ -64,19 +82,32 @@ async function checkScene(){
   const moved=await capture(2,'S','Ts'),sliceProbe=await probe3D(moved)
   choose('三维模式','TPMS 晶格')
   const solid=await capture(1,'S','Ts'),meshProbe=await probe3D(solid,true)
-  async function changeScale(name:string,value:string){
-    const el=q(`select[aria-label="${name}"]`) as HTMLSelectElement
-    el.value=value;el.dispatchEvent(new Event('change',{bubbles:true}))
+  const palette=q('button[aria-haspopup=listbox]') as HTMLButtonElement
+  assert(palette.dataset.colormap==='Turbo','wrong default palette')
+  async function changeScale(value:ColorMap|'all'|'field'){
+    if(value==='all'||value==='field'){
+      const el=q('select[aria-label="色阶范围"]') as HTMLSelectElement
+      el.value=value;el.dispatchEvent(new Event('change',{bubbles:true}))
+    }else{
+      palette.click()
+      const option=`[role=option][data-colormap="${value}"]`
+      await wait(()=>q(option),'open palette')
+      const button=q(option) as HTMLButtonElement,b=button.getBoundingClientRect()
+      assert(button.contains(document.elementFromPoint(b.left+b.width/2,b.top+b.height/2)),'obscured palette option')
+      button.click()
+      await wait(()=>palette.dataset.colormap===value&&!q(option),'select palette')
+    }
     await new Promise(requestAnimationFrame)
     const shot=await capture(1,'S','Ts')
     for(const k of ['described','opened','consumed','geometryRebuilds','recolorCount','displayHash'] as const)
       assert(shot.transfers[k]===solid.transfers[k],'scale changed mesh: '+k)
     return shot.hash
   }
-  assert(await changeScale('色图','Viridis')!==solid.hash,'palette unchanged')
-  await changeScale('色阶范围','field')
-  await changeScale('色图','RdYlBu_r')
-  assert(await changeScale('色阶范围','all')===solid.hash,'unstable scale restore')
+  const viridis=await changeScale('Viridis'),plasma=await changeScale('Plasma')
+  assert(new Set([solid.hash,viridis,plasma]).size===3,'palette unchanged')
+  await changeScale('field')
+  await changeScale(defaultMap)
+  assert(await changeScale('all')===solid.hash,'unstable scale restore')
   assert(solid.hash!==shell.hash&&solid.hash!==slices.hash,'identical mesh and shell or slices')
   click('流体 A')
   const recolored=await capture(1,'S','Ta'),recoloredProbe=await probe3D(recolored,true)
@@ -158,7 +189,6 @@ export async function verify(){
       if(i>=2){
         const range=JSON.parse(q('[data-face=y_max]')!.getAttribute('data-range')!).x
         assert(Math.abs(range[0]-.133)<1e-12&&Math.abs(range[1]-.175)<1e-12,'physical B inlet')
-        if(dim3)assert(text('.diagnostics').includes('y 方向仅 14 格')&&text('.diagnostics').includes('未对齐'),'stream warning')
       }
       click('TPMS 晶格')
       if(!dim3)await wait(()=>text('.plan').includes('二维算例没有三维晶格')&&!q('.scene'),'2D setup')
@@ -166,7 +196,7 @@ export async function verify(){
         const gyroid=await capture(1)
         assert(document.querySelectorAll('[data-port]').length===4,'3D port labels')
         click('Diamond')
-        await wait(()=>text('.mesh-info').includes('Diamond'),'Diamond topology')
+        await wait(()=>q('.scene[data-ready=true][data-topology=Diamond]'),'Diamond topology')
         const diamond=await capture(1)
         assert(gyroid.hash!==diamond.hash,'topology did not change pixels')
         choose('晶格相','流体 A');const a=await capture(1,'A')
@@ -185,13 +215,12 @@ export async function verify(){
           assert(transfers.discarded===before+1&&fresh.transfers.lastHash===a.transfers.lastHash,'stale mesh release')
           report.stale=fresh
         }
-        if(!isDiamond){click('Gyroid');await wait(()=>text('.mesh-info').includes('Gyroid'),'restore topology')}
+        if(!isDiamond){click('Gyroid');await wait(()=>q('.scene[data-ready=true][data-topology=Gyroid]'),'restore topology')}
         else choose('晶格相','固体 S')
         const final=await capture(1)
         report[label+' setup']={gyroid,diamond,a,b,final}
       }
-      click('求解网格');await wait(()=>q('.plan > svg path[stroke="#526765"]')?.getAttribute('d'),'grid lines')
-      const diagnostics=text('.diagnostics')
+      click('求解网格');await wait(()=>q('.plan > svg path[data-grid-lines]')?.getAttribute('d'),'grid lines')
       click('开始计算')
       if(dim3){
         await wait(()=>q('.surface canvas')||text('.surface').includes('WebGL'),label+' WebGL')
@@ -229,7 +258,12 @@ export async function verify(){
       await wait(()=>text('aside').includes('插值显示')&&pixel().some((v,j)=>v!==original[j]),'continuous mode')
       const {tm1Check:wire,tm1Field:{grid}}=current()
       assert(wire.descriptor.cell_shape.join()===shape.join(),'wire shape')
-      cases.push({label,wire,grid,diagnostics,summary:text('footer'),status:text('.status'),probe:text('.scroll section:nth-child(2)'),width:box.width,height:box.height})
+      if(i===3){
+        const inlet=grid.ports.find(p=>p.side==='B'&&p.role==='inlet')!.discrete_coverage.axes.x
+        assert(inlet.cell_count===22&&inlet.aligned_edges===false,'B inlet coverage')
+        assert(grid.warnings.some(({code,details:d})=>code==='grid.stream_under_resolved'&&d.side==='B'&&d.axis==='y'&&d.cells===14),'stream warning')
+      }
+      cases.push({label,wire,grid,summary:text('footer'),status:text('.status'),probe:text('.scroll section:nth-child(2)'),width:box.width,height:box.height})
       click('算例');await wait(()=>q('.plan > svg'),'setup')
     }
     report.history=await historyCheck()

@@ -68,7 +68,7 @@ export function lattice(data:SurfaceData,f?:Field){
     g.setAttribute('kelvin',new T.BufferAttribute(data.scalars.slice(),1))
     return new T.Mesh(g,studioMaterial(f))
   }
-  const color={A:0xe67b42,B:0x479fdb,S:0x6ab4aa}[data.descriptor.phase as 'A'|'B'|'S']
+  const color={A:0xe67b42,B:0x479fdb,S:0x6b8db8}[data.descriptor.phase as 'A'|'B'|'S']
   return new T.Mesh(g,studioMaterial(color))
 }
 

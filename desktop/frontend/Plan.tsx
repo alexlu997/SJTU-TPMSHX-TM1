@@ -10,18 +10,14 @@ export type Preview={format:string;dimension:number;domain_m:number[];requested_
   cell_count:number;grid_kind:string|null;axes:Record<string,{edges:number[];breaks:number[]}>|null;
   ports:Port[];warnings:Diagnostic[];errors:Diagnostic[]}
 const mm=(x:number)=>+(x*1000).toFixed(5)
-function message({code,details:d}:Diagnostic){
+export function gridErrorMessage({code,details:d}:Diagnostic){
   const side=`${d.side} 侧${d.role?(d.role==='inlet'?'入口':'出口'):''}`
   switch(code){
-    case 'grid.stream_under_resolved':return `${side}沿 ${d.axis} 方向仅 ${d.cells} 格，建议至少 ${d.minimum} 格。`
-    case 'grid.port_under_resolved':return `${side}沿 ${d.axis} 仅覆盖 ${d.cells} 格，建议至少 ${d.minimum} 格。`
     case 'grid.port_pair_incomplete':return `${side}的 ${d.axis} 中心和宽度须成对设置。`
     case 'grid.port_zero_coverage':return `${side}在 ${d.axis} 轴没有覆盖单元。`
     case 'grid.port_out_of_domain':return `${side}超出 ${d.axis} 轴范围。`
     case 'grid.build_failed':return '无法生成分段网格，请增加网格数量。'
-    case 'grid.richardson_large':return `加密后将有 ${d.fine_cells} 个单元，请注意计算开销。`
     case 'geometry.invalid':return '结构尺寸无效，请核查胞元和壁厚。'
-    case 'geometry.warning':return '几何参数超出推荐范围，请核查。'
     default:return `请核查网格和几何参数（${code}）。`
   }
 }
@@ -38,9 +34,9 @@ function Diagram({p,mesh,c}:{p:Preview;mesh:boolean;c:Case}){
       p.axes![names[b]].edges.map(v=>`M${pos(0,v)}L${pos(A,v)}`).join(''):''
     const breaks=mesh?p.axes![names[a]].breaks.map(u=>`M${pos(u,0)}L${pos(u,B)}`).join('')+
       p.axes![names[b]].breaks.map(v=>`M${pos(0,v)}L${pos(A,v)}`).join(''):''
-    return <g><polygon points={[pos(0,0),pos(A,0),pos(A,B),pos(0,B)].join(' ')} fill={a===2?'#b5c7cf':b===2?'#f0f6f8':'#dae6eb'} stroke="#536b79" strokeWidth="1.4"/>
-      <path d={lines} fill="none" stroke="#526765" strokeWidth=".65" opacity=".66"/>
-      <path d={breaks} fill="none" stroke="#006a67" strokeWidth="1.8"/></g>
+    return <g><polygon points={[pos(0,0),pos(A,0),pos(A,B),pos(0,B)].join(' ')} fill={a===2?'#b7c9e0':b===2?'#edf3fc':'#d9e5f4'} stroke="#526987" strokeWidth="1.4"/>
+      <path data-grid-lines="" d={lines} fill="none" stroke="#526985" strokeWidth=".65" opacity=".66"/>
+      <path d={breaks} fill="none" stroke="var(--accent-main)" strokeWidth="1.8"/></g>
   }
   const [left]=xy([0,0]),[right]=xy([L,0])
   return <svg viewBox="0 0 760 426" role="img" aria-label={mesh?'求解网格':'物理端口布局'}>
@@ -69,21 +65,16 @@ function Diagram({p,mesh,c}:{p:Preview;mesh:boolean;c:Case}){
       <path d="M0 0V-36m-3 6 3 -6 3 6" stroke="#2e8f43" strokeWidth="2" fill="none"/><text x="-3" y="-42" fill="#2e8f43">y</text>
       {Z>0&&<><path d="M0 0L-26 -24m2 7 -2 -7 7 1" stroke="#2b62b8" strokeWidth="2" fill="none"/><text x="-36" y="-26" fill="#2b62b8">z</text></>}
     </g>
-    <path d={`M${left} 7v12m0 -6H${right}m0 -6v12`} fill="none" stroke="#708892"/>
+    <path d={`M${left} 7v12m0 -6H${right}m0 -6v12`} fill="none" stroke="#7185a1"/>
     <rect x={(left+right)/2-51} y="1" width="102" height="24" fill="var(--surface-panel)"/>
-    <text x={(left+right)/2} y="18" textAnchor="middle" fill="#354c58" fontSize="14">L = {mm(L)} mm</text>
-    <text x="380" y="411" textAnchor="middle" fontSize="13" fill="#506561">{names.slice(0,p.dimension).join(' × ')}　{p.domain_m.map(mm).join(' × ')} mm　{types[p.grid_kind!]}　{p.actual_shape!.join(' × ')}</text>
+    <text x={(left+right)/2} y="18" textAnchor="middle" fill="var(--text-secondary)" fontSize="14">L = {mm(L)} mm</text>
+    <text x="380" y="411" textAnchor="middle" fontSize="13" fill="var(--text-muted)">{names.slice(0,p.dimension).join(' × ')}　{p.domain_m.map(mm).join(' × ')} mm　{types[p.grid_kind!]}　{p.actual_shape!.join(' × ')}</text>
   </svg>
 }
-export function Plan({p,input,locked,c,error}:{p?:Preview;input?:Input;locked:boolean;c:Case;error:string}){
+export function Plan({p,input,locked,c,invalid}:{p?:Preview;input?:Input;locked:boolean;c:Case;invalid:boolean}){
   const [mode,setMode]=useState(0)
   return <><div className="tools"><div className="seg">{['端口布局','求解网格','TPMS 晶格'].map((s,i)=><button key={s} onClick={()=>setMode(i)} aria-pressed={i===mode}>{s}</button>)}</div><div className="grow"/><span className="muted">{input?.tpms??'—'}　/　{p?.cell_count.toLocaleString()??'—'} 单元</span></div>
-    <div className="plan">{error?<p className="warn">{error}</p>:!p||!input?<p>正在更新网格…</p>:!p.axes?<p>网格无效，请检查参数。</p>:mode!==2?<Diagram c={c} p={p} mesh={mode===1}/>:p.dimension!==3?<p>二维算例没有三维晶格，请切换到三维算例。</p>:locked?<p>计算期间暂停晶格预览。</p>:
+    <div className="plan">{invalid?null:!p||!input?<p>正在更新网格…</p>:mode!==2?<Diagram c={c} p={p} mesh={mode===1}/>:p.dimension!==3?<p>二维算例没有三维晶格，请切换到三维算例。</p>:locked?<p>计算期间暂停晶格预览。</p>:
       <Suspense fallback={<p>正在准备晶格…</p>}><Surface grid={p} input={input}/></Suspense>}</div>
-    {mode!==2&&p&&<div className="diagnostics">
-      {p.ports.filter(v=>!v.full_face).map(port=><p key={port.side+port.role}>{port.side} {port.role==='inlet'?'入口':'出口'}　{Object.entries(port.physical_opening.ranges_m).map(([a,range])=>{const cov=port.discrete_coverage.axes[a];return `${a}: ${range.map(mm).join('–')} mm · ${cov.cell_count} 格${cov.aligned_edges?'':'（未对齐）'}`}).join('　')}</p>)}
-      {[...p.errors,...p.warnings].map((d,i)=><p key={i} className="warn">{message(d)}</p>)}
-      {p.ports.length>0&&p.ports.every(v=>v.full_face)&&<p>两侧均为整面开口 · {p.dimension===2?'二维换热量按单位深度报告':'虚线表示背面端口'}</p>}
-    </div>}
   </>
 }

@@ -65,10 +65,13 @@ export function viewport(target:HTMLDivElement,grid:Preview,onHit:(hit?:T.Inters
     const v=p.clone().project(camera)
     return [(v.x+1)*target.clientWidth/2,(1-v.y)*target.clientHeight/2]
   }
+  // Cache the floating controls in canvas CSS pixels, outside the rotation loop.
+  const overlays=target.parentElement!.querySelectorAll('.angles, .scale')
+  let reserved:number[][]=[]
   function render(){
     r!.render(scene,camera)
     axes.draw(camera)
-    const w=target.clientWidth,h=target.clientHeight,used=[[0,h-100,100,h]]
+    const w=target.clientWidth,h=target.clientHeight,used=[[0,h-100,100,h],...reserved]
     const corners=helpers.corners.map(p=>project(p.clone().add(root.position)))
     const anchors=ports.map(({origin,end})=>{
       const [x,y]=project(origin),[u,v]=project(end)
@@ -96,6 +99,11 @@ export function viewport(target:HTMLDivElement,grid:Preview,onHit:(hit?:T.Inters
   function resize(){
     const w=target.clientWidth,h=target.clientHeight
     if(!w||!h)return
+    const rect=target.getBoundingClientRect()
+    reserved=Array.from(overlays,el=>{
+      const b=el.getBoundingClientRect()
+      return [b.left-rect.left-5,b.top-rect.top-5,b.right-rect.left+5,b.bottom-rect.top+5]
+    })
     const radius=.64*diag*Math.max(1,h/w)
     camera.left=-radius*w/h;camera.right=radius*w/h;camera.top=radius;camera.bottom=-radius
     const dpr=Math.min(devicePixelRatio,2)
