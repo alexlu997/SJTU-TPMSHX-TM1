@@ -4,7 +4,7 @@ import {CircleAlert, PanelRight, X} from 'lucide-react'
 import {benchmark, call, open} from './bridge'
 import {presets, type Job, type Probe, type Session} from './data'
 import {Fields} from './Fields'
-import {Plan} from './Plan'
+import {gridErrorMessage, Plan} from './Plan'
 import {Header} from './workbench/Header'
 import {HistoryRail} from './workbench/HistoryRail'
 import {SetupInspector, request} from './workbench/SetupInspector'
@@ -31,6 +31,10 @@ function App() {
   const draft = useDraft(session, () => {setErr(''); setMsg('参数已更改')}, setErr)
   const {preset, form, c, snapshot} = draft
   const grid = snapshot?.grid
+  const ready = !!grid?.axes && !grid.errors.length
+  const gridError = draft.gridError || grid?.errors.map(gridErrorMessage).join(' ') ||
+    (grid && !grid.axes ? '网格无效，请检查参数。' : '')
+  const alert = offline || err || (!selection && gridError)
   const paused = job?.state === 'paused'
   const locked = busy || paused
 
@@ -100,7 +104,7 @@ function App() {
     setMsg('计算完成')
   }
   async function execute(previous?: Run) {
-    if (busy || (!previous && !grid?.axes)) return
+    if (busy || (!previous && !ready)) return
     const current = epoch.current
     setBusy(true)
     setErr('')
@@ -141,18 +145,18 @@ function App() {
   const report = (e: unknown) => setErr(String(e))
   return <div className="app" onClick={() => setProject(false)}>
     <Header session={session} preset={preset} project={project} setProject={setProject} reset={reset}
-      selection={selection} job={job} busy={busy} ready={!!grid?.axes} message={msg} panel={panel} setPanel={setPanel}
+      selection={selection} job={job} busy={busy} ready={ready} message={msg} panel={panel} setPanel={setPanel}
       run={() => execute()} control={action => call('job', {action}).catch(report)}
       files={jobId => call('show_files', {jobId}).catch(report)}/>
     <main>
-      <HistoryRail generation={session?.generation} runs={runs} selected={selection?.run} busy={busy} setup={setup} select={execute}/>
+      <HistoryRail version={session?.hello.package_version} runs={runs} selected={selection?.run} busy={busy} setup={setup} select={execute}/>
       <article>
-        {(offline || err) && <div className="error" role="alert"><CircleAlert/><span>{offline || err}</span>
+        {alert && <div className="error" role="alert"><CircleAlert/><span>{alert}</span>
           {!session ? <button onClick={connect}>{form.tpms ? '重新连接' : '重试'}</button> :
-            <button aria-label="关闭提示" onClick={() => setErr('')}><X/></button>}
+            err && <button aria-label="关闭提示" onClick={() => setErr('')}><X/></button>}
         </div>}
         {selection ? <Fields key={selection.run.job.id} f={selection.field} probe={probe} onPick={setProbe}/> :
-          c ? <Plan p={grid} input={snapshot?.input} locked={locked} c={c} error={draft.gridError}/> : <div className="grow"/>}
+          c ? <Plan p={grid} input={snapshot?.input} locked={locked} c={c} invalid={!!gridError}/> : <div className="grow"/>}
         <footer>{selection ? readouts.map(([key,label]) => {
           const m = selection.field.metrics[key]
           return <div key={key}><small>{label}</small><strong>{m.value?.toFixed(2) ?? '—'}</strong> {m.unit}</div>
@@ -166,10 +170,7 @@ function App() {
         <div className="tools"><PanelRight/><strong>{panel}</strong><div className="grow"/>
           <button aria-label="收起面板" onClick={() => setPanel('')}><X/></button>
         </div>
-        <div className="scroll">{panel === '助手' ? <section>
-          <h3>智能设计助手</h3><p>尚未接入模型。输入参数和计算结果均保留在本机。</p>
-          <button onClick={() => setPanel('检查器')}>返回检查器</button>
-        </section> : selection ? <RunInspector selection={selection} probe={probe}/> : session &&
+        <div className="scroll">{selection ? <RunInspector selection={selection} probe={probe}/> : session &&
           <SetupInspector session={session} preset={preset} form={form} suggested={draft.suggested} locked={locked}
             paused={paused} suggest={draft.suggest} reset={() => reset(preset)} change={draft.change}/>}
         </div>

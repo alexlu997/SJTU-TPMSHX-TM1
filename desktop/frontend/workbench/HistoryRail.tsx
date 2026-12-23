@@ -2,7 +2,7 @@ import {Box, Cpu, History} from 'lucide-react'
 import {qualification, type Run} from './history'
 
 type Props = {
-  generation?: number
+  version?: string
   runs: Run[]
   selected?: Run
   busy: boolean
@@ -10,7 +10,7 @@ type Props = {
   select: (run: Run) => void
 }
 
-export function HistoryRail({generation, runs, selected, busy, setup, select}: Props) {
+export function HistoryRail({version, runs, selected, busy, setup, select}: Props) {
   return <nav aria-label="算例导航">
     <button className="setup" aria-label="算例设置" aria-pressed={!selected} disabled={busy} onClick={setup}>
       <Box/>算例
@@ -35,6 +35,6 @@ export function HistoryRail({generation, runs, selected, busy, setup, select}: P
       })}
     </div>
     <small>{busy ? '任务处理中，暂不可切换' : '仅限当前会话，断线或重启后不可恢复。'}</small>
-    <strong className={generation ? 'green' : 'warn'}><Cpu/>{generation ? `本机已连接 · 会话 ${generation}` : '本机未连接'}</strong>
+    <strong className={version ? 'green' : 'warn'}><Cpu/>{version ? `本机已连接 · v${version}` : '本机未连接'}</strong>
   </nav>
 }

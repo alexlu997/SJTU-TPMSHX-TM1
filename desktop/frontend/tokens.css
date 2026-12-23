@@ -1,17 +1,17 @@
 :root {
-  --bg-app: #e9edea;
-  --bg-hover: #17231c0c;
-  --surface-panel: #fcfdfb;
-  --surface-input: #fff;
-  --surface-muted: #edf1ee;
-  --border-panel: #cfd8d3;
-  --border-divider: #dfe5e1;
-  --text-primary: #1a2b27;
-  --text-secondary: #40524c;
-  --text-muted: #52665e;
-  --accent-main: #006a67;
-  --accent-focus: #008482;
-  --accent-soft: #e0f1ed;
+  --bg-app: #e8eef5;
+  --bg-hover: #1420330c;
+  --surface-panel: #f9fbfe;
+  --surface-input: #ffffff;
+  --surface-muted: #edf2f8;
+  --border-panel: #cad5e3;
+  --border-divider: #dde5ef;
+  --text-primary: #142033;
+  --text-secondary: #3b4c63;
+  --text-muted: #5a6c82;
+  --accent-main: #2563eb;
+  --accent-focus: #1d4ed8;
+  --accent-soft: #e6effe;
   --ok: #086338;
   --warn: #8c4a00;
   --err: #993313;
@@ -23,8 +23,8 @@
   --space-sm: 8px;
   --space-md: 12px;
   --space-lg: 16px;
-  --shadow-panel: 0 1px 2px #212b2310, 0 4px 12px #212b2307;
-  --shadow-menu: 0 10px 30px #222b2320, 0 1px 4px #0001;
+  --shadow-panel: 0 1px 2px #14203310, 0 4px 12px #14203307;
+  --shadow-menu: 0 10px 30px #14203320, 0 1px 4px #0001;
 
   font: 13px var(--font-sans);
   font-variant-numeric: tabular-nums;

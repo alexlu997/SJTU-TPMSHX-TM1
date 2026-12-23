@@ -1,4 +1,4 @@
-import {useLayoutEffect,useRef,useState} from 'react'
+import {useLayoutEffect,useRef,useState,type ReactNode} from 'react'
 import * as T from 'three'
 import {cell,center,type Probe} from './data'
 import {gridMaterial,lattice,pick,planes,setScale,updateLatticeScalars} from './geometry'
@@ -15,7 +15,7 @@ function Options({items,index,select,name}:{items:string[];index:number;select:(
   return <div role="group" aria-label={name} className="seg">{items.map((item,i)=><button key={item} aria-pressed={index===i} onClick={()=>select(i)}>{item}</button>)}</div>
 }
 
-type Props=Source & {map?:ColorMap;independent?:boolean;probe?:Probe|null;onPick?:(p:Probe|null)=>void}
+type Props=Source & {legend?:ReactNode;map?:ColorMap;independent?:boolean;probe?:Probe|null;onPick?:(p:Probe|null)=>void}
 export default function Surface(props:Props){
   const {grid,f,field,onPick,probe,map=defaultMap,independent}=props
   const [showPorts,setShowPorts]=useState(true)
@@ -104,25 +104,25 @@ export default function Surface(props:Props){
   },[grid,mode,mesh,f,field,failed,cuts,map,independent,showPorts])
   function change(set:(i:number)=>void,i:number){onPick?.(null);set(i)}
   const status=error||(!d?'正在提取晶格…':!d.vertex_count?'此相为空，未生成网格':'')
-  return <div className="scene" data-mode={mode} data-ready={ready&&!failed} data-phase={phaseCodes[phase]} data-field={field===undefined?'':fieldCodes[field]}>
+  return <div className="scene" data-triangles={d?.triangle_count} data-topology={d?.topology} data-mode={mode} data-ready={ready&&!failed} data-phase={phaseCodes[phase]} data-field={field===undefined?'':fieldCodes[field]}>
     <div className="scene-tools">
       {f&&<Options name="三维模式" items={modes} index={mode} select={i=>change(setMode,i)}/>}
+      {mode===1&&<>
+        <Options name="晶格相" items={labels} index={phase} select={i=>change(setPhase,i)}/>
+        <Options name="精细度" items={['低','中','高']} index={detail} select={i=>change(setDetail,i)}/>
+      </>}
+      {mode===2&&f&&<div className="cuts">{[2,1,0].map(axis=><label key={axis}><span>{['YZ','XZ','XY'][axis]} · </span>{'xyz'[axis]} = {+center(f.axes[axis],cuts[axis]).toFixed(3)} mm
+        <input type="range" aria-label={'xyz'[axis]+' 切面'} min="0" max={f.shape[axis]-1} value={cuts[axis]} onChange={e=>{
+          onPick?.(null);const next=cuts.slice();next[axis]=+e.target.value;setCuts(next)
+        }}/></label>)}</div>}
       <label className="port-switch"><input type="checkbox" checked={showPorts} onChange={e=>setShowPorts(e.target.checked)}/>端口标注</label>
-      <div className="angles">{views.map((v,i)=><button key={v} onClick={()=>view.current?.orient(i)}>{v}</button>)}</div>
     </div>
-    {mode===1&&<div className="scene-tools">
-      <Options name="晶格相" items={labels} index={phase} select={i=>change(setPhase,i)}/>
-      <Options name="精细度" items={['低','中','高']} index={detail} select={i=>change(setDetail,i)}/>
-      {field!==undefined&&<span>着色：{fieldCodes[field]}</span>}
-    </div>}
-    {mode===2&&f&&<div className="cuts">{[2,1,0].map(axis=><label key={axis}>{['YZ','XZ','XY'][axis]} · {'xyz'[axis]} = {+center(f.axes[axis],cuts[axis]).toFixed(3)} mm
-      <input type="range" aria-label={'xyz'[axis]+' 切面'} min="0" max={f.shape[axis]-1} value={cuts[axis]} onChange={e=>{
-        onPick?.(null);const next=cuts.slice();next[axis]=+e.target.value;setCuts(next)
-      }}/></label>)}</div>}
-    <div className="surface" ref={target}/>
+    <div className="scene-frame">
+      <div className="surface" ref={target}/>
+      <div className="angles" role="group" aria-label="视角">{views.map((v,i)=><button key={v} onClick={()=>view.current?.orient(i)}>{v}</button>)}</div>
+      {props.legend}
+    </div>
     {failed?<div className="scene-status">当前设备无法使用 WebGL 2，{f?'请切换到二维切片。':'请使用端口布局或求解网格。'}</div>:
       mode===1&&status&&<div className="scene-status" role={error?'alert':'status'}>{status}</div>}
-    {mode===2&&<div className="mesh-info">按住 Shift 拖动切面，或使用上方滑块</div>}
-    {mode===1&&d&&<div className="mesh-info" data-triangles={d.triangle_count}>{d.topology} · {d.phase_rule}　{d.vertex_count.toLocaleString()} 顶点 / {d.triangle_count.toLocaleString()} 三角面</div>}
   </div>
 }

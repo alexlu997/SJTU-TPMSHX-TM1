@@ -1,16 +1,49 @@
 import {lazy,Suspense,useLayoutEffect,useRef,useState,type MouseEvent} from 'react'
 import {observeSize,relative} from './dpi'
-import {Crosshair,Thermometer} from 'lucide-react'
+import {ChevronDown,Crosshair,Thermometer} from 'lucide-react'
 import {bilinear,weights,cell,center,idx,phases,span,type Field,type Probe} from './data'
-import {colorIndex,defaultMap,maps,tables,type ColorMap,type Limits} from './colormaps'
+import {colorIndex,defaultMap,mapNames,maps,tables,type ColorMap,type Limits} from './colormaps'
 import {fieldCodes} from './recolor'
 const Surface=lazy(()=>import('./Surface'))
+
+function Palette({map,select}:{map:ColorMap;select:(m:ColorMap)=>void}){
+  const [open,setOpen]=useState(false)
+  const root=useRef<HTMLDivElement>(null),trigger=useRef<HTMLButtonElement>(null)
+  useLayoutEffect(()=>{
+    if(!open)return
+    root.current!.querySelector<HTMLButtonElement>('[aria-selected=true]')!.focus()
+    function outside(e:PointerEvent){if(!root.current!.contains(e.target as Node))setOpen(false)}
+    document.addEventListener('pointerdown',outside)
+    return ()=>document.removeEventListener('pointerdown',outside)
+  },[open])
+  function close(){setOpen(false);trigger.current!.focus()}
+  const swatch=(m:ColorMap)=><><i style={{background:tables[m].preview}}/>{mapNames[m]}</>
+  return <div ref={root} className="palette" onBlur={e=>{
+    if(!e.currentTarget.contains(e.relatedTarget))setOpen(false)
+  }} onKeyDown={e=>{
+    if(open&&(e.key==='Escape'||e.key==='Tab')){close();return}
+    if(!['ArrowDown','ArrowUp','Home','End'].includes(e.key))return
+    e.preventDefault()
+    if(!open){setOpen(true);return}
+    const options=Array.from(e.currentTarget.querySelectorAll<HTMLButtonElement>('[role=option]'))
+    const index=options.indexOf(e.target as HTMLButtonElement),last=options.length-1
+    const next=e.key==='ArrowDown'?Math.min(last,index+1):Math.max(0,index-1)
+    options[e.key==='Home'?0:e.key==='End'?last:next].focus()
+  }}>
+    <button ref={trigger} aria-label={`色图：${mapNames[map]}`} data-colormap={map} aria-haspopup="listbox"
+      aria-expanded={open} aria-controls={open?'colormaps':undefined} onClick={()=>setOpen(!open)}>{swatch(map)}<ChevronDown/></button>
+    {open&&<div role="listbox" id="colormaps" aria-label="色图">
+      {maps.map(m=><button key={m} role="option" tabIndex={-1} aria-selected={m===map} data-colormap={m}
+        onClick={()=>{select(m);close()}}>{swatch(m)}</button>)}
+    </div>}
+  </div>
+}
 
 type Colors={map:ColorMap;independent:boolean}
 function Scale({map,independent,limits:[lo,hi],small=false}:Colors & {limits:Limits;small?:boolean}){
   const table=tables[map],steps=lo===hi?0:small?2:4
   return <div className={'scale'+(small?' compact':'')}>
-    <b>T / K</b><small>{independent?'独立':'三相统一'}</small>
+    <b>T / K</b><small>{independent?'单场自动':'三相共用'}</small>
     <div style={{background:lo===hi?table.css[128]:table.gradient}}>
       {Array.from({length:steps+1},(_,i)=>{
         const t=steps?i/steps:.5
@@ -99,27 +132,33 @@ export function Fields({f,probe,onPick}:{f:Field;probe:Probe|null;onPick:(p:Prob
     obs.observe(bounds.current);return ()=>obs.disconnect()
   },[surface,n,ratio])
   const colors={map,independent},limits=independent?f.ranges[phase]:f.limits
+  const dimensions=`　/　${f.axes.map(a=>+(1000*span(a)).toFixed(3)).join(' × ')} mm`
   return <>
     <div className="tools field-tools"><Thermometer/><strong>温度</strong><i/>
       <div className="seg">{!surface&&<button aria-pressed={sel===-1} onClick={()=>setSel(-1)}>三相</button>}
       {phases.map((label,i)=><button key={i} aria-pressed={(surface?phase:sel)===i} onClick={()=>{setPhase(i);if(surface)onPick(null);else setSel(i)}}>{label}</button>)}</div>
       {dim3&&<div className="seg">{['切片','三维'].map((s,i)=><button key={s} aria-pressed={Number(surface)===i} onClick={()=>{setSurface(!!i);onPick(null)}}>{s}</button>)}</div>}
+      {surface&&<span className="field-head" title={f.topology+dimensions}>{f.topology}<span>{dimensions}</span></span>}
       <div className="grow"/>{!surface&&<div className="seg">{['原始单元','连续插值'].map((s,i)=><button key={s} aria-pressed={smooth===!!i} onClick={()=>{setSmooth(!!i);if(probe){const next:Probe=[probe[0],probe[1],probe[2]];next.cursor=probe.cursor;next.smooth=!!i;onPick(next)}}}>{s}</button>)}</div>}
-      <select aria-label="色图" value={map} onChange={e=>setMap(e.target.value as ColorMap)}>{maps.map(m=><option key={m}>{m}</option>)}</select>
-      <select aria-label="色阶范围" value={independent?'field':'all'} onChange={e=>setIndependent(e.target.value==='field')}>
-        <option value="all">统一三相</option><option value="field">当前场独立</option>
-      </select>
+      <div className="color-tools">
+        <Palette map={map} select={setMap}/>
+        <select aria-label="色阶范围" value={independent?'field':'all'} onChange={e=>setIndependent(e.target.value==='field')}>
+          <option value="all">三相共用色阶</option><option value="field">单场自动色阶</option>
+        </select>
+      </div>
     </div>
-    <div className="field-head"><strong>{surface?phases[phase]+'温度':dim3?'XY 温度切片':'二维温度场'}</strong><span>{f.topology}　/　{f.axes.map(a=>+(1000*span(a)).toFixed(3)).join(' × ')} mm</span>
-      {dim3&&!surface&&<label>z = {center(f.axes[2],k).toFixed(2)} mm<input aria-label="切片位置" type="range" min={0} max={f.shape[2]-1} value={k} onChange={e=>{setK(+e.target.value);onPick(null)}}/></label>}
-    </div>
+    {!surface&&<div className="field-head"><strong>{dim3?'XY 温度切片':'二维温度场'}</strong><span>{f.topology}{dimensions}</span>
+      {dim3&&<label>z = {center(f.axes[2],k).toFixed(2)} mm<input aria-label="切片位置" type="range" min={0} max={f.shape[2]-1} value={k} onChange={e=>{setK(+e.target.value);onPick(null)}}/></label>}
+    </div>}
     <div className="field-body" ref={bounds}>
-      {surface?<><Suspense fallback={<p>正在准备三维视图…</p>}><Surface grid={f.grid} f={f} field={phase} onPick={onPick} probe={probe} {...colors}/></Suspense><Scale {...colors} limits={limits}/></>:
+      {surface?<Suspense fallback={<p>正在准备三维视图…</p>}>
+        <Surface grid={f.grid} f={f} field={phase} onPick={onPick} probe={probe} {...colors} legend={<Scale {...colors} limits={limits}/>}/>
+      </Suspense>:
       <div className="plots" style={{width:w}}>
         {phases.map((_,i)=>(sel===-1||sel===i)&&<Grid key={i} smooth={smooth} p={i} f={f} k={k} probe={probe} onPick={onPick} {...colors} multi={n===3} width={w}/>)}
         {(!independent||n===1)&&<Scale {...colors} limits={limits}/>}
       </div>}
     </div>
-    <div className="hint"><Crosshair/>{surface?(probe?.world?<><span>单元 ({probe.join(', ')}) · {probe.world.map(v=>+(1000*v).toFixed(4)).join('，')} mm</span><button onClick={()=>onPick(null)}>清除</button></>:'拖动旋转 · 滚轮缩放 · 点击读取三相单元原值'):probe?<>原始单元（从 0 起）　{probe.slice(0,f.shape.length).join('，')}　{phases.map((s,i)=>s+' '+f.values[i][idx(f,probe)].toFixed(2)+' K').join('　')}<button onClick={()=>onPick(null)}>清除</button></>:smooth?'单元中心双线性插值 · 边界保持最近中心值 · 点击对照原值':'橙色条：A 侧端口 · 蓝色条：B 侧端口 · 点击读取原始单元温度'}</div>
+    <div className="hint"><Crosshair/>{surface?(probe?.world?<><span>单元 ({probe.join(', ')}) · {probe.world.map(v=>+(1000*v).toFixed(4)).join('，')} mm</span><button onClick={()=>onPick(null)}>清除</button></>:<>拖动旋转 · 滚轮缩放 · 点击读取三相单元原值<span className="slice-help"> · 按住 Shift 拖动切面</span></>):probe?<>原始单元（从 0 起）　{probe.slice(0,f.shape.length).join('，')}　{phases.map((s,i)=>s+' '+f.values[i][idx(f,probe)].toFixed(2)+' K').join('　')}<button onClick={()=>onPick(null)}>清除</button></>:smooth?'单元中心双线性插值 · 边界保持最近中心值 · 点击对照原值':'橙色条：A 侧端口 · 蓝色条：B 侧端口 · 点击读取原始单元温度'}</div>
   </>
 }

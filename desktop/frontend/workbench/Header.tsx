@@ -1,4 +1,4 @@
-import {Box, Check, ChevronDown, FolderOpen, PanelRight, Pause, Play, Sparkles, Square} from 'lucide-react'
+import {Box, Check, ChevronDown, FolderOpen, PanelRight, Pause, Play, Square} from 'lucide-react'
 import {presets, type Job, type Session} from '../data'
 import type {Selection} from './history'
 
@@ -34,7 +34,7 @@ export function Header({session, preset, project, setProject, reset, selection, 
         </button>
         {project && session && <div className="menu"><small>本地预设 · 切换将重置输入</small>
           {session.cases.map((a,i) => <button key={i} onClick={() => reset(i)}>
-            <Box/>{presets[i]}　{Object.values(a.solver).slice(0,i%2+2).join(' × ')}{i === preset && <Check/>}
+            <Box/><span>{presets[i]}</span><span>{Object.values(a.solver).slice(0,i%2+2).join(' × ')}</span>{i === preset && <Check/>}
           </button>)}
         </div>}
       </div>}
@@ -53,7 +53,6 @@ export function Header({session, preset, project, setProject, reset, selection, 
         <button onClick={() => control('pause')}><Pause/>暂停</button>
         <button className="primary" onClick={() => control('cancel')}><Square/>取消</button>
       </> : <button className="primary" disabled={!ready || busy} onClick={run}><Play/>{paused ? '恢复计算' : '开始计算'}</button>}
-    <i/>{['检查器','助手'].map((name,i) => <button key={name} aria-pressed={panel === name}
-      onClick={() => setPanel(panel === name ? '' : name)}>{i ? <Sparkles/> : <PanelRight/>}{name}</button>)}
+    <i/><button aria-pressed={!!panel} onClick={() => setPanel(panel ? '' : '检查器')}><PanelRight/>检查器</button>
   </header>
 }

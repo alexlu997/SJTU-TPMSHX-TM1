@@ -6,25 +6,31 @@
   gap: 5px;
   min-height: 0;
 }
-.field-body .scene {
-  right: 117px;
-}
-.scene + .scale {
-  left: auto;
-  right: 18px;
-  height: min(62%, 350px);
-  top: 57%;
-}
-.scene .surface {
+.scene-frame {
   position: relative;
-  inset: auto;
   flex: 1;
   min-height: 0;
-  display: block;
+}
+.scene-frame .scale, .angles {
+  position: absolute;
+  background: #ffffffdc;
+  border: 1px solid var(--border-panel);
+  box-shadow: var(--shadow-panel);
+}
+.scene-frame .scale {
+  left: auto;
+  right: 12px;
+  height: clamp(220px, 66%, 540px);
+  max-height: calc(100% - 24px);
+  pointer-events: none;
+}
+.scene .surface {
+  position: absolute;
+  inset: 0;
   isolation: isolate;
   border-radius: 10px;
-  background: radial-gradient(ellipse at 44% 36%, #fff, #f1f5f5);
-  box-shadow: inset 0 0 0 1px #dfe6e6;
+  background: linear-gradient(180deg, #f3f6fb 0%, #dce6f2 100%);
+  box-shadow: inset 0 0 0 1px #cfdbe9;
   overflow: hidden;
 }
 .surface canvas {
@@ -37,15 +43,19 @@
   display: flex;
   align-items: center;
   gap: var(--space-sm);
-  flex-wrap: wrap;
+  white-space: nowrap;
 }
-.scene-tools, .cuts {
+.scene-tools {
+  min-height: 38px;
   padding: 0 6px;
   font-size: 12px;
   color: var(--text-muted);
 }
 .angles {
-  margin-left: auto;
+  top: 12px;
+  left: 12px;
+  padding: 3px;
+  border-radius: 18px;
   gap: 0;
 }
 .angles button, .scene-tools .seg button {
@@ -54,28 +64,30 @@
   padding: 0 var(--space-sm);
 }
 .angles button {
-  color: var(--accent-main);
+  color: var(--accent-focus);
+  border-radius: 14px;
 }
-.cuts label {
+.cuts, .cuts label {
   flex: 1;
-  min-width: 100px;
+  min-width: 0;
 }
 .cuts input {
   display: block;
   accent-color: var(--accent-main);
   width: 95%;
+  margin: 0;
 }
-.scene-status, .mesh-info {
+.slice-help {display: none;}
+.field-body:has(.scene[data-mode="2"]) + .hint .slice-help {display: inline;}
+.scene-status {
   text-align: center;
   font-size: 12px;
   color: var(--text-muted);
   line-height: 1.8;
-}
-.scene-status {
   position: absolute;
   top: 56%;
   align-self: center;
-  background: #fcfcfaeb;
+  background: #f9fbfeeb;
   border-radius: var(--radius-control);
   padding: 6px var(--space-md);
 }
@@ -91,12 +103,12 @@
   pointer-events: none;
   white-space: nowrap;
   background: #fffffff5;
-  color: #263d4b;
+  color: var(--text-secondary);
   line-height: 23px;
   padding: 0 7px;
-  border: 1px solid #d2dde1;
+  border: 1px solid var(--border-panel);
   border-radius: 15px;
-  box-shadow: 0 2px 5px #142d4010;
+  box-shadow: 0 2px 5px #14203310;
 }
 .port-tag:before {
   display: inline-block;
@@ -122,7 +134,7 @@
 }
 .triad text {paint-order: stroke; stroke: #fff; stroke-width: 3px;}
 
-@media (max-width: 1100px) {
+@container (max-width: 740px) {
   .scene-tools {
     gap: var(--space-xs);
     padding: 0;
@@ -132,7 +144,13 @@
     min-width: 24px;
     font-size: 11px;
   }
-  .field-body .scene {
-    right: 107px;
-  }
+  .cuts label span {display: none;}
+  .scene-tools {font-size: 11px;}
+}
+@container (max-width: 590px) {
+  .scene-tools .seg button {padding: 0 2px; min-width: 20px;}
+  .scene-tools .seg {padding: 2px;}
+  .cuts {gap: 2px;}
+  .angles button {min-width: 23px;}
+  .port-switch {gap: 0;}
 }

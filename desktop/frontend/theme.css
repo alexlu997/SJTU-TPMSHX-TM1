@@ -44,20 +44,20 @@ button:disabled {
   opacity: .46;
   cursor: default;
 }
-button:focus-visible, input:focus-visible, summary:focus-visible {
+button:focus-visible, input:focus-visible, select:focus-visible, summary:focus-visible {
   outline: 2px solid var(--accent-focus);
   outline-offset: 2px;
 }
 button.primary {
-  background: linear-gradient(#303633, #1d211e);
+  background: linear-gradient(var(--accent-main), var(--accent-focus));
   color: var(--surface-input);
   font-weight: 600;
-  border-color: #20241f;
-  box-shadow: 0 2px 4px #1f27251c;
+  border-color: var(--accent-focus);
+  box-shadow: 0 2px 4px #1d4ed824;
   padding: 0 13px;
 }
 button.primary:hover:not(:disabled) {
-  background: #0f1713;
+  background: #1e40af;
   color: var(--surface-input);
 }
 svg.lucide {
@@ -97,7 +97,7 @@ header h1 {
   margin: 0 3px 0 15px;
   display: grid;
   place-items: center;
-  background: #203734;
+  background: linear-gradient(145deg, #2563eb, #1e3284);
   color: var(--surface-input);
   border-radius: var(--radius-panel);
   font-weight: 650;
@@ -117,7 +117,7 @@ header > i, .tools > i {
 .project strong {
   color: var(--text-primary);
 }
-.project button svg:last-child {
+.project > button svg:last-child {
   margin-left: 6px;
   width: 14px;
 }
@@ -130,7 +130,7 @@ header > i, .tools > i {
   box-shadow: var(--shadow-menu);
   border-radius: var(--radius-panel);
   z-index: 4;
-  min-width: 235px;
+  min-width: 275px;
   border: 1px solid var(--border-divider);
 }
 .menu small {
@@ -139,12 +139,18 @@ header > i, .tools > i {
   padding: 9px 10px 7px;
 }
 .menu button {
+  display: grid;
+  grid-template-columns: 16px 1fr auto 16px;
+  text-align: left;
   width: 100%;
-  justify-content: flex-start;
   height: 39px;
 }
+.menu button span + span {
+  color: var(--text-muted);
+  font-family: var(--font-mono);
+  text-align: right;
+}
 .menu button svg:last-child {
-  margin-left: auto;
   color: var(--accent-main);
 }
 .status {
@@ -191,6 +197,7 @@ article, aside {
   overflow: hidden;
 }
 article {
+  container-type: inline-size;
   flex: 1;
   min-width: 0;
   position: relative;
@@ -202,7 +209,7 @@ aside {
 .scroll {
   overflow-y: auto;
   scrollbar-width: thin;
-  scrollbar-color: #d1d5ce transparent;
+  scrollbar-color: var(--border-panel) transparent;
   display: flex;
   flex-direction: column;
   flex: auto;
@@ -307,18 +314,61 @@ aside {
 .plot canvas {
   display: block;
   width: 100%;
-  outline: 1px solid #26393166;
+  outline: 1px solid #14203366;
   cursor: crosshair;
   height: auto;
 }
-.tools.field-tools {height: auto; min-height: 48px; flex-wrap: wrap; padding: 6px 12px;}
-.field-tools select {
-  background: white;
+.tools.field-tools {height: auto; min-height: 48px; flex-wrap: wrap; padding: 6px 12px; overflow: visible;}
+.field-tools:has(.field-head) {flex-wrap: nowrap;}
+.field-tools .field-head {
+  display: block;
+  flex: 0 1 auto;
+  min-width: 0;
+  padding: 0;
+  color: var(--text-muted);
+  font-size: 12px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.color-tools {display: flex; gap: inherit;}
+.palette {position: relative;}
+.palette > button, .field-tools select {
+  background: var(--surface-input);
   color: var(--text-secondary);
   border: 1px solid var(--border-panel);
   font: inherit;
-  border-radius: 6px;
+  border-radius: var(--radius-control);
+  padding: 0 6px;
+  height: 30px;
+}
+.palette i {width: 46px; height: 10px; border-radius: 3px;}
+.palette [role=listbox] {
+  display: grid;
+  width: max-content;
+  position: absolute;
+  top: calc(100% + 5px);
+  left: 0;
+  background: var(--surface-input);
+  border: 1px solid var(--border-panel);
+  border-radius: var(--radius-panel);
+  box-shadow: var(--shadow-menu);
+  z-index: 5;
   padding: 5px;
+}
+.palette [role=option] {width: 100%; height: 35px; justify-content: flex-start; gap: 10px;}
+.palette [role=option] i {width: 90px;}
+.palette [aria-selected=true] {background: var(--accent-soft); color: var(--accent-focus);}
+@container (max-width: 800px) {
+  .tools.field-tools {gap: 4px; padding-inline: 6px; font-size: 12px;}
+  .tools.field-tools > :is(svg,i) {display: none;}
+  .tools.field-tools .seg button {min-width: 0; padding: 0 4px;}
+  .palette > button i {width: 30px;}
+}
+@container (max-width: 680px) {
+  .field-tools .field-head span {display: none;}
+}
+@container (max-width: 610px) {
+  .field-tools > strong, .palette > button svg {display: none;}
 }
 .field-tools .seg button {min-width: 40px; padding: 0 8px;}
 .plot-title {
@@ -344,7 +394,7 @@ aside {
 .port-bar.y_min {bottom: -6px; height: 4px;}
 .port-bar.y_max {top: -6px; height: 4px;}
 .cursor {inset: 0; overflow: hidden;}
-.cursor:before, .cursor:after {content: ''; background: #fffc; box-shadow: 0 0 2px #14222bbe;}
+.cursor:before, .cursor:after {content: ''; background: #fffc; box-shadow: 0 0 2px #142033be;}
 .cursor:before {left: var(--x); height: 100%; width: 1px;}
 .cursor:after {top: var(--y); height: 1px; width: 100%;}
 .cursor span {
@@ -353,7 +403,7 @@ aside {
   padding: 3px 6px;
   font: 12px var(--font-mono);
   white-space: nowrap;
-  background: #172d39e0;
+  background: #142033e0;
   color: white;
   border-radius: 4px;
 }
@@ -364,11 +414,11 @@ aside {
   transform: translate(-50%, -50%);
   border: 2px solid var(--surface-input);
   border-radius: 50%;
-  box-shadow: 0 0 0 1px #151c17, 0 1px 6px #0006;
+  box-shadow: 0 0 0 1px #142033, 0 1px 6px #0006;
   width: 9px;
   height: 9px;
   pointer-events: none;
-  background: #212825;
+  background: #142033;
 }
 .x-axis, .y-axis {
   position: absolute;
@@ -382,13 +432,13 @@ aside {
 .y-axis span {right: calc(100% + 14px); transform: translateY(50%);}
 .x-axis em {top: calc(100% + 26px); left: 50%; transform: translateX(-50%);}
 .y-axis em {right: calc(100% + 36px); top: 50%; transform: translateY(-50%) rotate(-90deg);}
-.x-axis span:before, .y-axis span:before {content: ''; position: absolute; background: #71827f;}
+.x-axis span:before, .y-axis span:before {content: ''; position: absolute; background: #71849c;}
 .x-axis span:before {width: 1px; height: 4px; top: -6px; left: 50%;}
 .y-axis span:before {height: 1px; width: 4px; top: 50%; right: -6px;}
 .scale {
   height: clamp(130px, 100%, 360px);
   position: absolute;
-  width: 85px;
+  width: 88px;
   left: calc(100% + 24px);
   top: 50%;
   transform: translateY(-50%);
@@ -404,25 +454,25 @@ aside {
 .scale > div {
   position: relative;
   height: calc(100% - 48px);
-  width: 13px;
-  border-radius: 3px;
+  width: 15px;
+  border: 1px solid #334155;
 }
 .scale.compact {height: calc(100% + 26px); top: calc(50% - 13px); padding: 7px 9px 10px; font-size: 11px;}
-.scale.compact small {display: inline; margin-left: 6px;}
+.scale.compact small {display: inline; margin-left: 4px; font-size: 10px;}
 .scale.compact > div {margin-top: 9px; height: calc(100% - 20px);}
 .scale span {
   position: absolute;
-  left: 24px;
+  left: 23px;
   transform: translateY(-50%);
   font: 12px var(--font-mono);
 }
 .scale span:before {
   content: '';
   position: absolute;
-  width: 5px;
+  width: 6px;
   top: 50%;
-  left: -8px;
-  border-bottom: 1px solid #9aaba1;
+  left: -10px;
+  border-bottom: 1px solid #334155;
 }
 .surface canvas {
   cursor: grab;
@@ -518,30 +568,36 @@ h3.split {
   overflow-wrap: anywhere;
 }
 .number {
-  width: 138px;
+  width: 192px;
   gap: 5px;
   border-radius: var(--radius-control);
   border: 1px solid var(--border-panel);
   background: var(--surface-input);
   padding: 0 var(--space-sm);
   font-size: 12px;
-  box-shadow: 0 1px 2px #313c3307;
+  box-shadow: 0 1px 2px #14203307;
 }
 .number input {
   width: 0;
   flex: 1;
   height: 29px;
-  font-size: 14px;
+  font-size: 13px;
   border: 0;
   background: transparent;
   color: var(--text-primary);
+}
+.number input::-webkit-inner-spin-button {appearance: none; margin: 0;}
+@media (max-width: 1280px) {
+  .number {width: 172px; flex: none; padding-inline: 4px;}
+  .number input {font-size: 12px;}
+  label.row {font-size: 12px; gap: 4px;}
 }
 .number input:focus {
   outline: 0;
 }
 .number:focus-within {
   border-color: var(--accent-focus);
-  box-shadow: 0 0 0 2px #00787b1c;
+  box-shadow: 0 0 0 2px #2563eb1c;
 }
 label.row {
   min-height: 39px;
@@ -617,16 +673,7 @@ details p {
 }
 .counts input:disabled {
   background: var(--surface-muted);
-  color: #757c77;
-}
-.diagnostics {
-  padding: var(--space-sm) 18px var(--space-lg);
-  text-align: center;
   color: var(--text-muted);
-  font-size: 12px;
-  line-height: 1.8;
-  max-height: 26%;
-  overflow: auto;
 }
 .recommend {
   font-size: 12px;
