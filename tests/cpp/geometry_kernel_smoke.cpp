@@ -12,6 +12,7 @@
 #include <algorithm>
 #include <array>
 #include <atomic>
+#include <chrono>
 #include <cmath>
 #include <cstdint>
 #include <cstring>
@@ -569,19 +570,33 @@ void check_lattice_surface() {
                     big_sphere[(i * big + j) * big + k] = static_cast<float>(r2 - (dx * dx + dy * dy + dz * dz));
                 }
         std::atomic<bool> mid_cancel{false};
+        std::atomic<bool> stop_done{false};
         std::atomic<std::size_t> slices_started{0};
-        std::thread stopper([&] {
-            while (slices_started.load(std::memory_order_relaxed) < 1) {
+        struct ThreadGuard {
+            std::atomic<bool>& done;
+            std::thread worker;
+            ~ThreadGuard() {
+                done.store(true, std::memory_order_release);
+                if (worker.joinable()) worker.join();
+            }
+        } guard{stop_done, std::thread([&] {
+            const auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(5);
+            while (slices_started.load(std::memory_order_acquire) < 1
+                   && !stop_done.load(std::memory_order_acquire)
+                   && std::chrono::steady_clock::now() < deadline) {
                 std::this_thread::yield();
             }
-            mid_cancel.store(true, std::memory_order_relaxed);
-        });
+            if (!stop_done.load(std::memory_order_acquire)) {
+                mid_cancel.store(true, std::memory_order_release);
+            }
+        })};
         rejects<std::runtime_error>([&] {
             g::marching_cubes::mesh_bounded(
                 big_sphere.data(), big, big, big, 0.0, {10'000'000, 10'000'000, &mid_cancel, &slices_started});
         }, "mid-loop Z-slice cancel inside mesh_bounded did not stop");
-        stopper.join();
-        const std::size_t scanned = slices_started.load(std::memory_order_relaxed);
+        stop_done.store(true, std::memory_order_release);
+        guard.worker.join();
+        const std::size_t scanned = slices_started.load(std::memory_order_acquire);
         check(scanned >= 1 && scanned < big - 1,
               "mid-loop Z-slice cancel did not stop inside the Z loop before completion");
     }
