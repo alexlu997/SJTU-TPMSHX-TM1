@@ -85,25 +85,61 @@ export function portLeaders(helpers:ReturnType<typeof guides>,offset:T.Vector3){
   return {svg,draw}
 }
 
-export function triad(){
+export type AxisView=`${'+'|'-'}${'X'|'Y'|'Z'}`
+
+export function projectAxis(camera:T.Camera,i:number,p:T.Vector3){
+  p.set(0,0,0).setComponent(i,1).transformDirection(camera.matrixWorldInverse)
+  return p.set(27*p.x,-27*p.y,p.z)
+}
+
+// A pole hides its antipode. Activate the front button again to reverse the view.
+export function axisTarget(view:AxisView,depth:number):AxisView|undefined{
+  if(depth<-.999)return
+  if(depth>.999)return ((view[0]==='+'?'-':'+')+view[1]) as AxisView
+  return view
+}
+
+export function gizmo(dial:HTMLElement,orient:(view:AxisView)=>void){
   const svg=document.createElementNS(ns,'svg')
-  svg.setAttribute('class','triad');svg.setAttribute('viewBox','-52 -52 104 104');svg.setAttribute('aria-label','空间方向')
-  const items=['#C23B3B','#2E8F43','#2B62B8'].map((color,i)=>{
-    const g=document.createElementNS(ns,'g'),line=document.createElementNS(ns,'path'),label=document.createElementNS(ns,'text')
-    label.textContent=axes[i].toUpperCase();g.setAttribute('fill',color);g.append(line,label)
-    return {i,g,line,label,p:new T.Vector3()}
+  svg.setAttribute('viewBox','-38 -38 76 76');svg.setAttribute('aria-hidden','true');dial.append(svg)
+  const items=['#c23b3b','#2e8f43','#2b62b8'].map((color,i)=>{
+    const line=document.createElementNS(ns,'line'),axis=axes[i].toUpperCase(),plane=['YZ','XZ','XY'][i]
+    line.setAttribute('stroke',color);svg.append(line)
+    const ends=[1,-1].map(sign=>{
+      const button=document.createElement('button'),view=((sign>0?'+':'-')+axis) as AxisView
+      button.type='button';button.dataset.view=view;button.style.setProperty('--axis',color)
+      if(sign>0)button.textContent=axis
+      button.hidden=true;dial.append(button)
+      let target:AxisView|undefined
+      button.onclick=()=>{
+        const destination=target
+        if(!destination)return
+        orient(destination)
+        if(button.hidden)dial.querySelector<HTMLButtonElement>(`[data-view="${destination}"]`)!.focus({preventScroll:true})
+      }
+      return (p:T.Vector3)=>{
+        const depth=sign*p.z,next=axisTarget(view,depth)
+        if(next!==target){
+          target=next;button.hidden=!target
+          if(target){
+            button.title=`沿 ${target} 轴查看（${plane} 平面）`
+            button.setAttribute('aria-label',button.title)
+          }
+        }
+        if(!target)return
+        button.style.transform=`translate(${sign*p.x}px,${sign*p.y}px) translate(-50%,-50%)`
+        button.style.zIndex=String(1001+Math.round(depth*1000))
+      }
+    })
+    return {i,line,ends,p:new T.Vector3()}
   })
   function draw(camera:T.Camera){
-    for(const {i,p,line,label} of items){
-      p.set(0,0,0).setComponent(i,1).transformDirection(camera.matrixWorldInverse)
-      const x=p.x,y=-p.y,l=Math.hypot(x,y),angle=Math.atan2(y,x)*180/Math.PI
-      line.setAttribute('transform',`rotate(${angle})`)
-      const d=34*l
-      line.setAttribute('d',d<7?'M-3 0a3 3 0 1 0 6 0a3 3 0 1 0 -6 0':`M0 -1.5H${d-7}v-2.5l8 4 -8 4v-2.5H0Z`)
-      label.setAttribute('x',String(l<.2?-10:44*x));label.setAttribute('y',String(l<.2?13:44*y+4))
+    for(const {i,line,ends,p} of items){
+      projectAxis(camera,i,p)
+      line.setAttribute('x1',String(-p.x));line.setAttribute('y1',String(-p.y))
+      line.setAttribute('x2',String(p.x));line.setAttribute('y2',String(p.y))
+      for(const update of ends)update(p)
     }
-    items.sort((a,b)=>a.p.z-b.p.z)
-    for(const item of items)svg.append(item.g)
   }
-  return {svg,draw}
+  return {draw,dispose(){dial.replaceChildren()}}
 }

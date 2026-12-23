@@ -5,7 +5,8 @@ import {gridMaterial,lattice,pick,planes,setScale,updateLatticeScalars} from './
 import {defaultMap,type ColorMap} from './colormaps'
 import {digest,phaseCodes,testing,transfers,useMesh,type Source} from './mesh'
 import {fieldCodes} from './recolor'
-import {views,viewport} from './viewport'
+import {RotateCcw} from 'lucide-react'
+import {viewport} from './viewport'
 import {benchmark,fieldTimings} from './bridge'
 import './surface.css'
 
@@ -103,6 +104,7 @@ export default function Surface(props:Props){
     if(benchmark&&obj&&f&&mode===0&&fieldTimings.unpacked&&!fieldTimings.submitted)fieldTimings.submitted=performance.now()
   },[grid,mode,mesh,f,field,failed,cuts,map,independent,showPorts])
   function change(set:(i:number)=>void,i:number){onPick?.(null);set(i)}
+  function stop(e:React.SyntheticEvent){e.stopPropagation()}
   const status=error||(!d?'正在提取晶格…':!d.vertex_count?'此相为空，未生成网格':'')
   return <div className="scene" data-triangles={d?.triangle_count} data-topology={d?.topology} data-mode={mode} data-ready={ready&&!failed} data-phase={phaseCodes[phase]} data-field={field===undefined?'':fieldCodes[field]}>
     <div className="scene-tools">
@@ -119,7 +121,11 @@ export default function Surface(props:Props){
     </div>
     <div className="scene-frame">
       <div className="surface" ref={target}/>
-      <div className="angles" role="group" aria-label="视角">{views.map((v,i)=><button key={v} onClick={()=>view.current?.orient(i)}>{v}</button>)}</div>
+      <div className="gizmo" role="group" aria-label="视角" onPointerDown={stop} onPointerUp={stop} onClick={stop} onWheel={stop}>
+        <div className="gizmo-dial"/>
+        <button title="切换到等轴视图" onClick={()=>view.current?.orient('iso')}>等轴</button>
+        <button title="复位视角和缩放" onClick={()=>view.current?.orient('reset')}><RotateCcw size={13} aria-hidden/>复位</button>
+      </div>
       {props.legend}
     </div>
     {failed?<div className="scene-status">当前设备无法使用 WebGL 2，{f?'请切换到二维切片。':'请使用端口布局或求解网格。'}</div>:

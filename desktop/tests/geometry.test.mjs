@@ -9,7 +9,7 @@ const root=fileURLToPath(new URL('../',import.meta.url))
 const server=await createServer({root,configFile:false,server:{middlewareMode:true,watch:null,hmr:false},optimizeDeps:{noDiscovery:true}})
 after(()=>server.close())
 const {maps,defaultMap,tables,colorIndex,extent}=await server.ssrLoadModule('/frontend/colormaps.ts')
-const {guides}=await server.ssrLoadModule('/frontend/guides.ts')
+const {axisTarget,guides,projectAxis}=await server.ssrLoadModule('/frontend/guides.ts')
 const {flowSymbol,leaders,crosses,overlap}=await server.ssrLoadModule('/frontend/leaders.ts')
 const {gridMaterial,lattice,pick,planes,setScale,updateLatticeScalars}=await server.ssrLoadModule('/frontend/geometry.ts')
 const {trilinearSampleCellField}=await server.ssrLoadModule('/frontend/recolor.ts')
@@ -70,16 +70,43 @@ test('shell normals follow winding and slice triangles keep axis order',()=>{
 
 test('overlapping axial ports use separate labels and avoid controls',()=>{
   const ports=[true,false].map(inlet=>({x:200,y:150,dx:0,dy:0,inlet}))
-  const reserved=[[0,0,200,45],[0,200,100,300],[300,15,400,285]]
-  const slots=leaders(ports,400,300,[[120,65],[280,235]],reserved)
-  assert.ok(!overlap(slots[0].label,slots[1].label))
-  for(const {k,e,label} of slots)for(const rect of reserved){
-    assert.ok(!overlap(label,rect)&&!crosses([200,150],k,rect)&&!crosses(k,e,rect))
+  const gizmo=[7,209,201,295],scale=[295,15,393,285]
+  for(const reserved of [[gizmo],[gizmo,scale]]){
+    const slots=leaders(ports,400,300,[[120,65],[280,235]],reserved)
+    assert.ok(!overlap(slots[0].label,slots[1].label))
+    for(const {k,e,label} of slots)for(const rect of reserved){
+      assert.ok(!overlap(label,rect)&&!crosses([200,150],k,rect)&&!crosses(k,e,rect))
+    }
   }
   assert.equal(flowSymbol(0,0,true),'⊙');assert.equal(flowSymbol(0,0,false),'⊗')
   assert.equal(flowSymbol(3,0,true,'⊙'),'⊙');assert.equal(flowSymbol(10,10.2,false,'→'),'→')
   assert.equal(flowSymbol(-10,0,false),'←');assert.equal(flowSymbol(0,-10,false),'↑')
   assert.equal(flowSymbol(0,10,false),'↓')
+})
+
+test('gizmo axes follow the camera and the front pole flips to its hidden antipode',()=>{
+  const camera=new T.OrthographicCamera(),p=new T.Vector3()
+  camera.up.set(0,0,1)
+  function look(x,y,z){
+    camera.position.set(x,y,z);camera.lookAt(0,0,0);camera.updateMatrixWorld()
+  }
+  look(1,-1,1)
+  for(const [i,axis] of ['X','Y','Z'].entries()){
+    projectAxis(camera,i,p)
+    assert.ok(Math.abs(p.z-(i===1?-1:1)/Math.sqrt(3))<1e-12)
+    assert.ok(Math.abs(Math.hypot(p.x,p.y)-27*Math.sqrt(2/3))<1e-12)
+    assert.equal(axisTarget('+'+axis,p.z),'+'+axis)
+    assert.equal(axisTarget('-'+axis,-p.z),'-'+axis)
+  }
+  assert.ok(p.y<0)
+  for(const [i,axis] of ['X','Y','Z'].entries())for(const sign of [1,-1]){
+    look(i===0?sign:0,i===1?sign:i===2?-1e-6:0,i===2?sign:0)
+    projectAxis(camera,i,p)
+    assert.ok(Math.hypot(p.x,p.y)<.001)
+    const front=(sign>0?'+':'-')+axis,back=(sign>0?'-':'+')+axis
+    assert.equal(axisTarget(front,sign*p.z),back)
+    assert.equal(axisTarget(back,-sign*p.z),undefined)
+  }
 })
 
 test('port outlines toggle in place and slice frames reuse the same buffer',()=>{

@@ -117,7 +117,7 @@ export async function run(replay:()=>Promise<Field>){
         renderSubmitMs:marks.submitted-marks.unpacked,throughSubmitMs:marks.submitted-marks.start,throughRafMs:nextFrame-marks.start}
       report.label=q('.field-head')?.textContent
       report.shell=await rotate()
-      click('XY');await frame()
+      q('.gizmo [data-view="+Z"]')!.click();await frame()
       const canvas=q('.surface canvas')!,rect=canvas.getBoundingClientRect()
       report.probeMs=await latency(()=>canvas.dispatchEvent(new MouseEvent('click',{bubbles:true,clientX:rect.left+.47*rect.width,clientY:rect.top+.53*rect.height})),()=>q('.hint button'))
       report.cachedFieldMs=await latency(()=>click('流体 A','.tools'),()=>scene(0,'Ta'))

@@ -4,7 +4,7 @@ import type {Preview} from './Plan'
 import {testing,transfers} from './mesh'
 import {benchmark} from './bridge'
 import {observeSize,relative} from './dpi'
-import {guides,triad,portLeaders} from './guides'
+import {gizmo,guides,portLeaders,type AxisView} from './guides'
 
 let renderer:T.WebGLRenderer|undefined
 function sharedRenderer(){
@@ -16,8 +16,11 @@ function sharedRenderer(){
   return renderer
 }
 window.addEventListener('pagehide',()=>{renderer?.dispose();renderer?.forceContextLoss();renderer=undefined})
-export const views=['等轴','XY','XZ','YZ','复位']
-const directions=[[1,-1,1],[0,-1e-6,1],[0,-1,0],[1,0,0]]
+// Keep the same azimuth at both poles and look across the pores on reset.
+const directions={
+  '+X':[1,0,0],'-X':[-1,0,0],'+Y':[0,1,0],'-Y':[0,-1,0],'+Z':[0,-1e-6,1],'-Z':[0,-1e-6,-1],
+  iso:[1,-1,1],reset:[.57,-1,.97],
+}
 
 function pixels(r:T.WebGLRenderer){
   const gl=r.getContext(),w=gl.drawingBufferWidth,h=gl.drawingBufferHeight
@@ -45,10 +48,11 @@ export function viewport(target:HTMLDivElement,grid:Preview,onHit:(hit?:T.Inters
   const canvas=r.domElement
   target.prepend(canvas)
   const scene=new T.Scene(),root=new T.Group(),data=new T.Group(),camera=new T.OrthographicCamera()
-  const diag=Math.hypot(...grid.domain_m),helpers=guides(grid),axes=triad()
+  const diag=Math.hypot(...grid.domain_m),helpers=guides(grid)
+  const axes=gizmo(target.parentElement!.querySelector<HTMLElement>('.gizmo-dial')!,orient)
   root.position.fromArray(grid.domain_m).multiplyScalar(-.5)
   const labels=portLeaders(helpers,root.position)
-  root.add(data,helpers.lines);scene.add(root,camera);target.append(labels.svg,axes.svg)
+  root.add(data,helpers.lines);scene.add(root,camera);target.append(labels.svg)
   camera.up.set(0,0,1);camera.near=.01*diag;camera.far=6*diag
   const controls=new OrbitControls(camera,canvas)
   controls.enablePan=false;controls.minZoom=.4;controls.maxZoom=8
@@ -60,7 +64,7 @@ export function viewport(target:HTMLDivElement,grid:Preview,onHit:(hit?:T.Inters
     return [(v.x+1)*w/2,(1-v.y)*h/2]
   }
   // Cache the floating controls in canvas CSS pixels, outside the rotation loop.
-  const overlays=Array.from(target.parentElement!.querySelectorAll('.angles, .scale, .triad'))
+  const overlays=Array.from(target.parentElement!.querySelectorAll('.gizmo, .scale'))
   const scaleIndex=overlays.findIndex(el=>el.classList.contains('scale'))
   let reserved:number[][]=[]
   function render(){
@@ -70,9 +74,8 @@ export function viewport(target:HTMLDivElement,grid:Preview,onHit:(hit?:T.Inters
     marker.hidden=!point
     if(point){const [x,y]=project(point);marker.style.left=x+'px';marker.style.top=y+'px'}
   }
-  function orient(index:number){
-    // Look across the pores instead of straight down the lattice diagonal.
-    camera.position.fromArray(directions[index]??[.57,-1,.97]).normalize().multiplyScalar(3*diag)
+  function orient(view:AxisView|'iso'|'reset'){
+    camera.position.fromArray(directions[view]).normalize().multiplyScalar(3*diag)
     camera.zoom=1;camera.updateProjectionMatrix();controls.update();render()
   }
   function resize(){
@@ -124,7 +127,7 @@ export function viewport(target:HTMLDivElement,grid:Preview,onHit:(hit?:T.Inters
   canvas.addEventListener('pointerdown',start,true);canvas.addEventListener('click',click)
   canvas.addEventListener('pointermove',move);canvas.addEventListener('lostpointercapture',stop)
   canvas.addEventListener('webglcontextlost',onLost)
-  orient(4);resize()
+  orient('reset');resize()
   if(testing)window.tm1Pixels=()=>{
     // Select a probe pixel on the data alone, never on a guide.
     helpers.lines.visible=false
@@ -146,6 +149,6 @@ export function viewport(target:HTMLDivElement,grid:Preview,onHit:(hit?:T.Inters
       canvas.removeEventListener('pointermove',move);canvas.removeEventListener('lostpointercapture',stop)
       canvas.removeEventListener('webglcontextlost',onLost)
       labels.svg.remove()
-      axes.svg.remove();helpers.dispose();marker.remove();canvas.remove();scene.clear();data.clear();r.renderLists.dispose()
+      axes.dispose();helpers.dispose();marker.remove();canvas.remove();scene.clear();data.clear();r.renderLists.dispose()
     }}
 }

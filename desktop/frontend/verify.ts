@@ -31,8 +31,8 @@ function checkLeaders(hasLegend:boolean,view='等轴'){
     const b=el.getBoundingClientRect()
     return [b.left-origin.left,b.top-origin.top,b.right-origin.left,b.bottom-origin.top]
   }
-  const obstacles=Array.from(document.querySelectorAll('.scene-frame .angles,.scene-frame .scale,.triad'),bounds)
-  assert(obstacles.length===(hasLegend?3:2),'missing scene overlay')
+  const obstacles=Array.from(document.querySelectorAll('.scene-frame .gizmo,.scene-frame .scale'),bounds)
+  assert(obstacles.length===(hasLegend?2:1),'missing scene overlay')
   const tags=[...svg.querySelectorAll('g[data-port]:not([hidden])')]
   assert(tags.length===4,'missing port: '+view)
   const labels=tags.map(tag=>bounds(tag.querySelector('text')!))
@@ -48,7 +48,10 @@ function checkLeaders(hasLegend:boolean,view='等轴'){
       for(const [p,q] of [[a,k],[k,e]])assert(!intersect(p,q,points[0],points[1])&&!intersect(p,q,points[1],points[2]),'crossing leaders')
     }
     const face=tag.getAttribute('data-port')!
-    if(view==='XZ'&&face.startsWith('y')||view==='YZ'&&face.startsWith('x'))assert(tag.textContent?.includes('⊙'),'axial direction')
+    if(view[1]?.toLowerCase()===face[0]){
+      const symbol=view==='+X'||view==='-Y'?'⊙':'⊗'
+      assert(tag.textContent?.includes(symbol),'axial direction: '+view+face)
+    }
   })
 }
 async function capture(mode:number,phase='S',field=''){
@@ -170,9 +173,21 @@ async function checkScene(){
   const toggle=q('.port-switch input') as HTMLInputElement
   toggle.click();await wait(()=>document.querySelectorAll('[data-port][hidden]').length===4,'hide ports')
   toggle.click();await wait(()=>!q('[data-port][hidden]'),'restore ports')
-  for(const view of ['XY','XZ','YZ','复位']){
-    click(view);assert(window.tm1Pixels!().occupied>50,'blank '+view);checkLeaders(true,view)
+  const ball=(id:string)=>q(`.gizmo [data-view="${id}"]`) as HTMLButtonElement
+  function checkAxis(id:string,front:string,back:string){
+    const button=ball(id),b=button.getBoundingClientRect()
+    assert(document.elementFromPoint(b.x+b.width/2,b.y+b.height/2)===button,'obscured axis: '+id)
+    button.click()
+    assert(!ball(front).hidden&&ball(back).hidden&&window.tm1Pixels!().occupied>50,'wrong view: '+front)
+    checkLeaders(true,front)
   }
+  for(const axis of ['X','Y','Z'])for(const sign of ['+','-']){
+    const view=sign+axis,reverse=(sign==='+'?'-':'+')+axis
+    click('等轴')
+    checkAxis(view,view,reverse)
+    checkAxis(view,reverse,view)
+  }
+  click('复位');assert(window.tm1Pixels!().occupied>50,'blank reset');checkLeaders(true,'复位')
   return {shell,shellProbe,slices,moved,sliceProbe,solid,meshProbe,recolored,recoloredProbe,restored,repeated,b,again}
 }
 type Wire = Report & {sha256:string}
