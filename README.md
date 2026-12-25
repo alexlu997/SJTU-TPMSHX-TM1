@@ -49,6 +49,10 @@ python main.py design ...       # Quick Design sizing
 python main.py optimize ...     # Multi-condition / parametric BO
 ```
 
+## Desktop studio
+
+The Tauri desktop studio and AI report harness moved to the standalone repository [`alexlu997/SJTU-TPMSHX-Studio`](https://github.com/alexlu997/SJTU-TPMSHX-Studio).
+
 ## Documentation
 
 - [First run & build](docs/first-run.md) · [GUI guide](docs/gui-guide.md)
